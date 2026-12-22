@@ -1,12 +1,18 @@
+import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
+import { useRef, useState } from 'react';
 import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useRateMessage } from '@/api/conversations';
+import { canManageProject } from '@/lib/roles';
 import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
 import { ChatComposer } from './ChatComposer';
+import { RepositoryPicker } from './RepositoryPicker';
+import { McpPicker } from './McpPicker';
+import { SkillPicker } from './SkillPicker';
 import { ConversationSidebar } from './ConversationSidebar';
 import { ChatProgress } from './ToolActivity';
 import { PermissionsDialog } from './PermissionsDialog';
@@ -15,41 +21,168 @@ import { ContextInspector, MissingInspector } from './ContextInspector';
 import { PaneDivider } from './PaneDivider';
 import { useProjectChatController } from './useProjectChatController';
 
+function DraftMessages({
+	chat,
+	failed = false,
+}: {
+	chat: Pick<
+		ReturnType<typeof useProjectChatController>,
+		'queue' | 'failed' | 'draftOccupied' | 'restore' | 'retry' | 'canSend' | 'removeQueued'
+	>;
+	failed?: boolean;
+}) {
+	const items = failed ? chat.failed : chat.queue;
+	if (items.length === 0) return null;
+	return (
+		<section
+			aria-label={failed ? 'Failed messages' : 'Queued messages'}
+			className="mx-auto mb-2 max-w-3xl rounded-lg border bg-muted/40 p-3 text-sm"
+		>
+			<p className="mb-2 text-xs font-medium text-muted-foreground">
+				{failed
+					? items.some((item) => item.recovery === 'restore')
+						? 'Messages to recover'
+						: 'Couldn’t send'
+					: 'Queued · sends after this response'}
+			</p>
+			<ul className="space-y-2">
+				{items.map((item, index) => (
+					<li key={item.id} className="flex flex-wrap items-start gap-2">
+						<span className="min-w-0 basis-full whitespace-pre-wrap break-words sm:flex-1">
+							{item.draft.text}
+							{item.draft.skills.length > 0 && (
+								<small className="block text-muted-foreground">
+									{item.draft.skills.map((s) => `/${s.name}`).join(' ')}
+								</small>
+							)}
+							{item.draft.attachments.length > 0 && (
+								<small className="block text-muted-foreground">
+									{item.draft.attachments.map((file) => file.upload.name).join(', ')}
+								</small>
+							)}
+							{item.recovery === 'restore' && (
+								<small className="block text-muted-foreground">
+									{chat.draftOccupied
+										? 'Clear your current draft to restore this message.'
+										: 'Check the conversation before sending again.'}
+								</small>
+							)}
+						</span>
+						{item.recovery === 'restore' && (
+							<Button size="sm" isDisabled={chat.draftOccupied} onPress={() => chat.restore(item)}>
+								Restore draft
+							</Button>
+						)}
+						{item.recovery === 'retry' && (
+							<Button size="sm" isDisabled={!chat.canSend} onPress={() => chat.retry(item)}>
+								Retry message
+							</Button>
+						)}
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label={`Remove ${failed ? 'failed' : 'queued'} message ${index + 1}`}
+							onPress={() => chat.removeQueued(item.id)}
+						>
+							Remove
+						</Button>
+					</li>
+				))}
+			</ul>
+		</section>
+	);
+}
+
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
+	const [picker, setPicker] = useState<'mcp' | 'skills' | 'github' | SkillDraft>();
+	const addContext = useRef<HTMLButtonElement>(null);
+	const closePicker = () => {
+		setPicker(undefined);
+		// Loading an empty conversation replaces the trigger React Aria would restore.
+		requestAnimationFrame(() => {
+			if (document.activeElement === document.body) addContext.current?.focus();
+		});
+	};
 	const cid = c.cid;
 	if (c.capabilities && !c.capabilities.chat.available)
 		return <Navigate to={`/projects/${encodeURIComponent(pid)}`} replace />;
+	const issue = c.skillIssue;
+	const unavailable = issue?.reason === 'unavailable' ? new Set(issue.names) : undefined;
+	const invalid = unavailable
+		? c.messages.at(-2)?.metadata?.requested_skills?.filter((pin) => unavailable.has(pin.name))
+		: undefined;
 	const composerElement = (
-		<ChatComposer
-			home={c.home}
-			attachments={c.attachments}
-			reading={c.reading}
-			addFiles={(files) => void c.addFiles(files)}
-			removeFile={c.removeFile}
-			onToggleNotebook={() => void c.openPane()}
-			notebookOpen={c.paneOpen && !c.inspect}
-			notebookDisabled={c.creating || Boolean(c.cid && (c.detail.isPending || c.detail.isError))}
-			notebookTitle={
-				c.conversation?.working_notebook
-					? (c.notebooks.find((notebook) => notebook.id === c.conversation?.working_notebook)
-							?.title ?? 'Notebook')
-					: undefined
-			}
-			error={c.error ?? c.conversation?.last_error}
-			composer={c.composer}
-			draft={c.draft}
-			onDraftChange={c.setDraft}
-			onSubmit={() => void c.submit()}
-			canSubmit={c.canSubmit}
-			queueing={!c.canSend && c.canQueue}
-			onStop={c.live && c.cid ? () => void c.stopTurn() : undefined}
-		/>
+		<>
+			<DraftMessages chat={c} failed />
+			<ChatComposer
+				home={c.home}
+				addContextRef={addContext}
+				onOpenPicker={setPicker}
+				pid={pid}
+				skills={c.skills}
+				repositories={c.conversation?.repositories ?? []}
+				repositoryBusy={c.repositoryBusy}
+				removeRepository={c.removeRepository}
+				unavailableSkills={[...(invalid ?? []), ...c.review]}
+				onSelectSkill={c.addSkill}
+				removeSkill={c.removeSkill}
+				attachments={c.attachments}
+				reading={c.reading}
+				addFiles={(files) => void c.addFiles(files)}
+				removeFile={c.removeFile}
+				onToggleNotebook={() => void c.openPane()}
+				notebookOpen={c.paneOpen && !c.inspect}
+				notebookDisabled={c.creating || Boolean(c.cid && (c.detail.isPending || c.detail.isError))}
+				notebookTitle={
+					c.conversation?.working_notebook
+						? (c.notebooks.find((notebook) => notebook.id === c.conversation?.working_notebook)
+								?.title ?? 'Notebook')
+						: undefined
+				}
+				error={c.error}
+				composer={c.composer}
+				draft={c.draft}
+				onDraftChange={c.setDraft}
+				onSubmit={() => void c.submit()}
+				canSubmit={c.canSubmit}
+				queueing={!c.canSend && c.canQueue}
+				onStop={c.live && c.cid ? () => void c.stopTurn() : undefined}
+			/>
+		</>
 	);
 	return (
 		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
 			<PageTitle>Chat</PageTitle>
+			{picker === 'github' && (
+				<RepositoryPicker
+					key={cid}
+					pid={pid}
+					busy={c.repositoryBusy}
+					onClose={closePicker}
+					onAdd={c.addRepository}
+				/>
+			)}
+			{picker === 'mcp' && (
+				<McpPicker
+					pid={pid}
+					cid={cid}
+					creating={c.creating}
+					onClose={closePicker}
+					onChange={c.setMcpExcluded}
+				/>
+			)}
+			{(picker === 'skills' || typeof picker === 'object') && (
+				<SkillPicker
+					pid={pid}
+					transcript={c.transcript}
+					draft={typeof picker === 'object' ? picker : undefined}
+					onClose={closePicker}
+					onSelect={c.addSkill}
+					onSaved={c.skillsSaved}
+				/>
+			)}
 			{c.permissionsOpen && (
 				<PermissionsDialog pid={pid} onClose={() => c.setPermissionsOpen(false)} />
 			)}
@@ -151,14 +284,22 @@ function ProjectChat({ pid }: { pid: string }) {
 								>
 									<ChatMessages
 										messages={c.messages}
+										repositories={c.conversation?.repositories}
+										onSaveSkill={
+											!c.busy &&
+											c.capabilities?.integrations.available &&
+											canManageProject(c.project.your_role)
+												? setPicker
+												: undefined
+										}
 										onRate={
 											cid && c.capabilities?.chat.feedback !== false
 												? (mid, rating) => rate.mutate({ cid, mid, rating })
 												: undefined
 										}
 										ratingDisabled={c.busy || rate.isPending}
-										onReuse={(text) => c.pickPrompt(text)}
-										canReuse={!c.draft}
+										onReuse={c.pickPrompt}
+										canReuse={!c.draft && c.skills.length === 0}
 										onDecide={c.decidePermission}
 										onInspect={c.setInspect}
 										inspecting={c.inspect}
@@ -166,6 +307,7 @@ function ProjectChat({ pid }: { pid: string }) {
 									{!c.busy ? (
 										<ContinuationControls
 											continuation={c.conversation?.continuation}
+											skillIssue={Boolean(issue)}
 											busy={c.busy}
 											onResume={c.resume}
 											onDismiss={c.dismissTask}
@@ -174,40 +316,7 @@ function ProjectChat({ pid }: { pid: string }) {
 									{c.busy ? (
 										<ChatProgress calls={c.latestTools} writing={c.live && c.latestWriting} />
 									) : null}
-									{c.queue.length > 0 ? (
-										<section
-											aria-label="Queued messages"
-											className="rounded-lg border bg-muted/40 p-3 text-sm"
-										>
-											<p className="mb-2 text-xs font-medium text-muted-foreground">
-												Queued · sends after this response
-											</p>
-											<ul className="space-y-2">
-												{c.queue.map((item, index) => (
-													<li key={item.id} className="flex items-start justify-between gap-3">
-														<span className="min-w-0 whitespace-pre-wrap break-words">
-															{item.draft.text}
-															{item.draft.attachments.length > 0 && (
-																<small className="block text-muted-foreground">
-																	{item.draft.attachments
-																		.map((file) => file.upload.name)
-																		.join(', ')}
-																</small>
-															)}
-														</span>
-														<Button
-															variant="ghost"
-															size="sm"
-															aria-label={`Remove queued message ${index + 1}`}
-															onPress={() => c.removeQueued(item.id)}
-														>
-															Remove
-														</Button>
-													</li>
-												))}
-											</ul>
-										</section>
-									) : null}
+									<DraftMessages chat={c} />
 								</div>
 							)}
 						</section>

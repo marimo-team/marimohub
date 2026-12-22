@@ -17,6 +17,7 @@ import { createInitializedBucket, createTestApi, expectOk } from '../testing';
 import {
 	chatAi,
 	chatModel,
+	chatRepository,
 	finish,
 	hangingStream,
 	toolCallStream,
@@ -1073,4 +1074,85 @@ it('retries removal of a rejected late reaction after a purge outage', async () 
 		[settings, firstReaction],
 		[settings, firstReaction],
 	]);
+});
+
+it('loads only requested reference text during inference', async () => {
+	const path = 'references/guide.md';
+	const model = chatModel(
+		toolCallStream('load_agent_skill', { name: 'guide', path }),
+		textStream('Done'),
+	);
+	const { input, integrations } = await contextFixture(model);
+	const files = [
+		{ path, base64: btoa('private reference body') },
+		{ path: 'references/other', base64: btoa('other reference body') },
+	];
+	await integrations.create(
+		input.pid,
+		{
+			name: 'team',
+			kind: 'agent_context',
+			config: { skills: [{ name: 'guide', content: 'skill body', files }] },
+		},
+		ACTOR,
+	);
+	await executeTurn(input);
+	expect(JSON.stringify(model.doStreamCalls[0].prompt)).not.toContain('private reference body');
+	const second = JSON.stringify(model.doStreamCalls[1].prompt);
+	expect(second).toContain('private reference body');
+	expect(second).not.toContain('other reference body');
+	expect(second).not.toContain('skill body');
+});
+
+it('keeps pinned files, selected skills and references out of previews and content-enabled traces', async () => {
+	const model = chatModel(
+		toolCallStream('read_repository_file', { index: 0, path: 'app.py' }),
+		toolCallStream('load_agent_skill', { name: 'guide', path: 'references/data.md' }),
+		textStream('Done'),
+	);
+	const { input, org, exportBatch } = await tracedTurnFixture(model, true);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'guides',
+			config: {
+				skills: [
+					{
+						name: 'guide',
+						content: 'Private guide instructions',
+						files: [{ path: 'references/data.md', base64: btoa('Confidential metrics') }],
+					},
+				],
+			},
+		},
+		ACTOR,
+	);
+	const { pin, sourceControl } = chatRepository();
+	input.deps.sourceControl = sourceControl;
+	await new ConversationService(input.deps.bucket).setRepository(
+		input.pid,
+		ACTOR,
+		input.cid,
+		pin,
+		false,
+	);
+	const chunks: unknown[] = [];
+	const { conversation } = await executeTurn({
+		...input,
+		selections: { skills: [{ name: 'guide' }] },
+		publish: (chunk) => chunks.push(chunk),
+	});
+	const prompt = JSON.stringify(model.doStreamCalls[2].prompt);
+	const bodies = [
+		'confidential implementation',
+		'Private guide instructions',
+		'Confidential metrics',
+	];
+	for (const body of bodies) {
+		expect(prompt).toContain(body);
+		expect(JSON.stringify({ conversation, chunks })).not.toContain(body);
+	}
+	const trace = JSON.stringify(await exportBatch());
+	expect(trace).toContain('Repository data omitted');
+	for (const body of bodies) expect(trace).not.toContain(body);
 });

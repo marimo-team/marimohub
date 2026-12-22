@@ -12,7 +12,7 @@ import {
 import { ChatTurnStoppedError, ConversationService } from './ConversationService';
 import type { CompleteTurn, TurnContext } from './ConversationService';
 import { CHAT_LIMITS, messageText } from './schema';
-import type { ConversationMessagePart, ConversationPermission } from './schema';
+import type { ChatRepository, ConversationMessagePart, ConversationPermission } from './schema';
 
 const pid = ProjectId.parse('proj-0000000000000000');
 const alice = UserId.parse('alice');
@@ -53,6 +53,29 @@ function heldTurn() {
 }
 
 describe('ConversationService', () => {
+	it('merges concurrent MCP exclusions and preserves the working notebook', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		const first = 'intg-0000000000000001';
+		const second = 'intg-0000000000000002';
+		const notebook = NotebookId.create();
+		await Promise.all([
+			service.setMcpServerExcluded(pid, alice, id, first, true),
+			service.setMcpServerExcluded(pid, alice, id, second, true),
+			service.setWorkingNotebook(pid, alice, id, notebook),
+		]);
+		expect((await service.get(pid, alice, id)).excluded_mcp_servers?.sort()).toEqual([
+			first,
+			second,
+		]);
+		expect(await service.setMcpServerExcluded(pid, alice, id, first, false)).toMatchObject({
+			working_notebook: notebook,
+			excluded_mcp_servers: [second],
+		});
+		await expect(service.setMcpServerExcluded(pid, bob, id, second, false)).rejects.toThrow(
+			NotFoundError,
+		);
+	});
 	it.each(['before write', 'after write'])(
 		'cleans staged files after a storage error %s and allows a retry',
 		async (failure) => {
@@ -229,6 +252,16 @@ describe('ConversationService', () => {
 			expect((await service.list(pid, alice))[0]?.title).toBe(title);
 		},
 	);
+
+	it('does not copy attachment names into automatic titles or summaries', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		const file = { name: 'Ada-private-payroll.csv', mediaType: 'text/csv' as const, data: 'YQ==' };
+		const saved = await service.send(pid, alice, id, '', answer('Done'), { attachments: [file] });
+		expect(saved.messages[0].metadata.attachments?.[0].name).toBe(file.name);
+		expect(saved.title).not.toContain('payroll');
+		expect(JSON.stringify(await service.list(pid, alice))).not.toContain('payroll');
+	});
 
 	it('titles a conversation from its first message and summarizes it in listings', async () => {
 		const service = new ConversationService(new MemoryBucket());
@@ -852,8 +885,102 @@ describe('ConversationService', () => {
 			return { created, turn, context, card, held };
 		}
 
+		const review = {
+			integration_id: 'intg-0000000000000000',
+			source_name: 'team',
+			skill_name: 'reports',
+			previous_content: 'monthly',
+			content: 'quarterly\n',
+			expected_revision: '1',
+			reason: 'Use fiscal quarters',
+			review_id: crypto.randomUUID(),
+		};
+
+		it('ignores an ordinary grant with the same request id even on another replica', async () => {
+			const bucket = new MemoryBucket();
+			const owner = new ConversationService(bucket);
+			const replica = new ConversationService(bucket);
+			const { created, context, card, held, turn } = await openCard(owner);
+			const args = [pid, alice, created.id, card.id] as const;
+			expect(await owner.decidePermission(...args, 'always')).toBe('accepted');
+			for (const [data, expected] of [
+				[{ ...card, kind: 'skill_update' }, 'cancelled'],
+				[{ ...card, skill_review: review }, 'cancelled'],
+				[{ ...card, kind: 'skill_update', skill_review: review }, undefined],
+			] as const) {
+				await context.saveParts([{ type: 'data-permission', id: card.id, data }]);
+				expect(await replica.decidePermission(...args, 'always')).toBe('rejected');
+				expect(await replica.permissionDecision(...args)).toBe(expected);
+				expect(await replica.permissionDecision(...args, review)).toBe(expected);
+				await expect(
+					context.checkpoint({
+						type: 'tool_started',
+						name: 'propose_skill_update',
+						id: card.id,
+						skillReview: review,
+					}),
+				).rejects.toThrow(ConflictError);
+			}
+			held.release.resolve([text('done')]);
+			await turn;
+		});
+
+		it('claims only the exact approved diff, once, and releases the claim on completion', async () => {
+			const bucket = new MemoryBucket();
+			const service = new ConversationService(bucket);
+			const { created, context, card, held, turn } = await openCard(service);
+			await context.saveParts([
+				{
+					type: 'data-permission',
+					id: card.id,
+					data: { ...card, kind: 'skill_update', can_remember: false, skill_review: review },
+				},
+			]);
+			const claim = {
+				type: 'tool_started',
+				name: 'propose_skill_update',
+				id: card.id,
+				skillReview: review,
+			} as const;
+			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
+			const approval = { action: 'approve', review_id: review.review_id } as const;
+			const args = [pid, alice, created.id, card.id, approval] as const;
+			expect(await service.decidePermission(...args)).toBe('rejected');
+			const authorize = vi.fn().mockResolvedValue(undefined);
+			expect(await service.decidePermission(...args, authorize)).toBe('accepted');
+			expect(authorize).toHaveBeenCalledOnce();
+			const key = paths.conversation(pid, alice, created.id);
+			const saved: unknown = JSON.parse(await (await bucket.get(key))!.text());
+			expect(saved).not.toHaveProperty('permission_decisions');
+			expect(saved).toMatchObject({ skill_decisions: [{ request_id: card.id, answer: approval }] });
+			const replica = new ConversationService(bucket);
+			expect(await replica.permissionDecision(pid, alice, created.id, card.id)).toBeUndefined();
+			expect(await replica.permissionDecision(pid, alice, created.id, card.id, review)).toEqual(
+				approval,
+			);
+			for (const field of Object.keys(review)) {
+				await expect(
+					context.checkpoint({ ...claim, skillReview: { ...review, [field]: 'substituted' } }),
+				).rejects.toThrow(ConflictError);
+			}
+			await context.checkpoint(claim);
+			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
+			await context.checkpoint({
+				type: 'tool_completed',
+				id: card.id,
+				name: claim.name,
+				result: 'saved',
+			});
+			await expect(context.checkpoint(claim)).rejects.toThrow(ConflictError);
+			expect(await replica.requestStop(pid, alice, created.id)).toBe(true);
+			held.release.resolve([text('done')]);
+			await turn;
+			expect(await (await bucket.get(key))!.text()).not.toContain('skill_decisions');
+		});
+
 		it('accepts one decision per card and exposes it to the turn owner', async () => {
-			const service = new ConversationService(new MemoryBucket());
+			const bucket = new MemoryBucket();
+			const service = new ConversationService(bucket);
 			const { created, card, held, turn } = await openCard(service);
 			expect(await service.permissionDecision(pid, alice, created.id, card.id)).toBeUndefined();
 			expect(await service.decidePermission(pid, alice, created.id, card.id, 'always')).toBe(
@@ -865,6 +992,10 @@ describe('ConversationService', () => {
 			expect(await service.decidePermission(pid, alice, created.id, card.id, 'deny')).toBe(
 				'rejected',
 			);
+			const raw = await bucket.get(paths.conversation(pid, alice, created.id));
+			expect(JSON.parse(await raw!.text())).toMatchObject({
+				permission_decisions: [{ request_id: card.id, decision: 'always' }],
+			});
 			expect(await service.permissionDecision(pid, alice, created.id, card.id)).toBe('always');
 			held.release.resolve([text('done')]);
 			const saved = await turn;
@@ -930,5 +1061,273 @@ describe('ConversationService', () => {
 			() => new ConversationService(new MemoryBucket(), Date.now, { leaseDurationMs: 1 }),
 		).toThrow(ValidationError);
 		vi.restoreAllMocks();
+	});
+
+	it('retains private selections across replicas and partial reselection, then clears them on completion', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const selections = {
+			skills: [{ name: 'analysis', revision: 'v1' }],
+			repositories: [{ repository: 'private/repo', ref: 'main' }],
+		};
+		const paused = await service.send(
+			pid,
+			alice,
+			id,
+			'Task',
+			async (_, turn) => {
+				await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+				return [text('Paused')];
+			},
+			{ selections },
+		);
+		expect(paused.continuation).not.toHaveProperty('selections');
+		expect(paused.continuation).not.toHaveProperty('origin_message_id');
+		const replica = new ConversationService(bucket);
+		expect((await replica.get(pid, alice, id)).continuation).not.toHaveProperty('selections');
+		const skills = [{ name: 'analysis', revision: 'v2' }];
+		await expect(
+			replica.resume(
+				pid,
+				alice,
+				id,
+				async (_, turn) => {
+					expect(turn.selections).toEqual({ ...selections, skills });
+					expect(turn.resumeMessageId).toBe(paused.messages[0].id);
+					expect(turn.continuation).not.toHaveProperty('selections');
+					throw new Error('interrupted');
+				},
+				{ selections: { skills } },
+			),
+		).rejects.toThrow('interrupted');
+		const done = await service.resume(pid, alice, id, async (_, turn) => {
+			expect(turn.selections).toEqual({ ...selections, skills });
+			expect(turn.resumeMessageId).toBe(paused.messages[0].id);
+			return [text('Done')];
+		});
+		expect(done.continuation).toBeUndefined();
+		const raw = await bucket.get(paths.conversation(pid, alice, id));
+		expect(await raw!.text()).not.toContain('private/repo');
+	});
+
+	it.each([
+		{ name: 'no selections', followup: undefined },
+		{
+			name: 'other selections',
+			followup: {
+				skills: [{ name: 'other' }],
+				repositories: [{ repository: 'org/other', ref: 'topic' }],
+			},
+		},
+	])('keeps the review task separate from a follow-up with $name', async ({ followup }) => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const original = {
+			skills: [{ name: 'analysis', revision: 'v1' }],
+			repositories: [{ repository: 'org/original', ref: 'main' }],
+		};
+		await service.send(
+			pid,
+			alice,
+			id,
+			'Task',
+			async (_, turn) => {
+				await turn.checkpoint({ type: 'tool_started', name: 'create_notebook', id: 'one' });
+				return [text('Check')];
+			},
+			{ selections: original },
+		);
+		await service.send(
+			pid,
+			alice,
+			id,
+			'Inspect',
+			async (_, turn) => {
+				expect(turn.selections).toEqual(followup);
+				expect(turn.resumeMessageId).toBeUndefined();
+				expect(turn.review?.task).toBe('Task');
+				expect(turn.review).not.toHaveProperty('selections');
+				return [text('Done')];
+			},
+			{ selections: followup },
+		);
+		const done = await new ConversationService(bucket).resume(
+			pid,
+			alice,
+			id,
+			async (messages, turn) => {
+				expect(turn.resumeMessageId).toBe(messages[0].id);
+				expect(turn.continuation?.task).toBe('Task');
+				expect(turn.selections).toEqual(original);
+				return [text('Resumed')];
+			},
+			{ acknowledgeUncertain: true },
+		);
+		expect(done.continuation).toBeUndefined();
+	});
+
+	it.each(['failure', 'lease expiry'])('closes a persisted open card on %s', async (outcome) => {
+		let now = Date.now();
+		const service = new ConversationService(new MemoryBucket(), () => now, {
+			leaseDurationMs: 60_000,
+		});
+		const { id } = await service.create(pid, alice);
+		const card = permission('write');
+		await expect(
+			service.send(pid, alice, id, 'Task', async (_, turn) => {
+				await turn.saveParts([{ type: 'data-permission', id: card.id, data: card }]);
+				if (outcome === 'lease expiry') now += 61_000;
+				throw new Error('lost stream');
+			}),
+		).rejects.toThrow('lost stream');
+		const saved = await service.get(pid, alice, id);
+		expect(saved.messages.at(-1)?.parts).toMatchObject([
+			{ type: 'data-permission', data: { status: 'cancelled' } },
+		]);
+	});
+});
+
+it('keeps requested and loaded pins across reload and resume without applying them to follow-ups', async () => {
+	const bucket = new MemoryBucket();
+	const service = new ConversationService(bucket);
+	const { id } = await service.create(pid, alice);
+	const skills = [{ name: 'audit', ref: 'project:source:audit', revision: '2' }];
+	await service.send(
+		pid,
+		alice,
+		id,
+		'Check',
+		async (_, turn) => {
+			await turn.checkpoint({ type: 'loaded_skills', value: skills, confirm: async () => {} });
+			await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+			return [text('Paused')];
+		},
+		{ selections: { skills } },
+	);
+	const replica = new ConversationService(bucket);
+	const resumed = await replica.resume(pid, alice, id, async () => [text('Done')]);
+	expect(resumed.messages[0].metadata.requested_skills).toEqual(skills);
+	expect(resumed.messages[1].metadata.loaded_skills).toEqual(skills);
+	expect(resumed.messages[2].metadata.requested_skills).toEqual(skills);
+	const next = await replica.send(pid, alice, id, 'Next', async () => [text('Done')]);
+	expect(next.messages[4].metadata.requested_skills).toBeUndefined();
+});
+
+it('keeps pins private across reload and never restores a removed selection on resume', async () => {
+	const bucket = new MemoryBucket();
+	const service = new ConversationService(bucket);
+	const pin = { repository: 'https://github.com/team/repo', ref: 'a'.repeat(40), paths: [] };
+	const { id } = await service.create(pid, alice);
+	await service.setRepository(pid, alice, id, pin, false);
+	const replica = new ConversationService(bucket);
+	expect((await replica.get(pid, alice, id)).repositories).toEqual([pin]);
+	expect(await replica.list(pid, alice)).not.toContainEqual(
+		expect.objectContaining({ repositories: expect.anything() }),
+	);
+	await expect(replica.get(pid, bob, id)).rejects.toBeInstanceOf(NotFoundError);
+	await replica.send(pid, alice, id, 'Read', async (_, turn) => {
+		expect(turn.selections?.repositories).toEqual([pin]);
+		await expect(service.setRepository(pid, alice, id, pin, true)).rejects.toBeInstanceOf(
+			ConflictError,
+		);
+		await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+		return [text('Paused')];
+	});
+	await service.setRepository(pid, alice, id, pin, true);
+	await service.setRepository(pid, alice, id, { ...pin, ref: 'b'.repeat(40) }, false);
+	await replica.resume(pid, alice, id, async (_, turn) => {
+		expect(turn.selections?.repositories).toBeUndefined();
+		return [text('Done')];
+	});
+	for (let index = 0; index < CHAT_LIMITS.repositories - 1; index++)
+		await service.setRepository(pid, alice, id, { ...pin, ref: String(index).repeat(40) }, false);
+	await expect(service.setRepository(pid, alice, id, pin, false)).rejects.toBeInstanceOf(
+		ValidationError,
+	);
+});
+
+describe('saved repository selections', () => {
+	const repository = 'https://github.com/team/analytics';
+	const legacy = { repository: 'team/analytics', ref: 'main' };
+	const whole = { repository, ref: 'a'.repeat(40), paths: [] };
+	const scoped: ChatRepository = {
+		repository,
+		ref: 'b'.repeat(40),
+		paths: [
+			{ type: 'directory', path: 'src' },
+			{ type: 'file', path: 'README' },
+		],
+	};
+
+	it('preserves absent, empty and scoped paths through a pause and reload', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const pins = [whole, scoped];
+		for (const pin of pins) await service.setRepository(pid, alice, id, pin, false);
+		const repositories = [legacy, ...pins];
+		await service.send(
+			pid,
+			alice,
+			id,
+			'Task',
+			async (_, turn) => {
+				await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+				return [text('Paused')];
+			},
+			{ selections: { repositories } },
+		);
+		const saved = await bucket.get(paths.conversation(pid, alice, id));
+		expect(await saved!.json()).toMatchObject({
+			repositories: pins,
+			continuation: { selections: { repositories } },
+		});
+		const replica = new ConversationService(bucket);
+		await replica.resume(pid, alice, id, async (_, turn) => {
+			expect(turn.selections?.repositories).toStrictEqual(repositories);
+			return [text('Done')];
+		});
+		expect((await replica.get(pid, alice, id)).repositories).toEqual(pins);
+	});
+
+	it.each([
+		{ ref: legacy.ref },
+		{ repository },
+		{ ...legacy, paths: [] },
+		{ ...whole, ref: 'main' },
+		{ ...whole, repository: 'https://token@github.com/team/analytics' },
+		{ ...whole, paths: null },
+		{ ...whole, paths: {} },
+		{ ...whole, paths: [{ type: 'file', path: '../private' }] },
+		{ ...whole, paths: [{ type: 'file', path: 'src/run', page: 1 }] },
+		{
+			...whole,
+			paths: Array(CHAT_LIMITS.repositoryPaths + 1).fill({ type: 'file', path: 'src/run' }),
+		},
+	])('refuses to resume a malformed stored selection (%#)', async (item) => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const chat = await service.create(pid, alice);
+		const key = paths.conversation(pid, alice, chat.id);
+		const stored = JSON.stringify({
+			...chat,
+			repositories: [whole],
+			continuation: {
+				status: 'paused',
+				task: 'Read',
+				observations: [],
+				unresolved_calls: [],
+				selections: { repositories: [legacy, item] },
+			},
+		});
+		await bucket.put(key, stored);
+		const complete = vi.fn<CompleteTurn>();
+		await expect(service.resume(pid, alice, chat.id, complete)).rejects.toMatchObject({
+			reason: 'schema_mismatch',
+		});
+		expect(complete).not.toHaveBeenCalled();
+		expect(await (await bucket.get(key))!.text()).toBe(stored);
 	});
 });

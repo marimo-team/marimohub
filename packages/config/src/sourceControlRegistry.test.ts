@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ProjectId } from '@marimo-hub/core/ids';
+import { ProjectId, UserId } from '@marimo-hub/core/ids';
 import type {
 	OpenChangeRequestInput,
 	SourceControlPublisher,
@@ -327,4 +327,41 @@ describe('multiple source-control registrations', () => {
 				]),
 		).toThrow('conflicting providers');
 	});
+});
+
+it('exposes only personal reads with working branches disabled and rechecks project policy', async () => {
+	const userId = UserId.parse('alice');
+	const publisher = new Provider();
+	const repositoryReader = { browse: vi.fn(), readFile: vi.fn() };
+	const personalPublisher = vi.fn(() => Object.assign(new Provider(), { repositoryReader }));
+	const authorize = vi.fn();
+	const registration = { publisher, personalPublisher, authorize };
+	const app = new ConfiguredSourceControlRegistry([registration]);
+	await expect(app.getUserRepositoryReader('test', projectId, userId)).resolves.toBeUndefined();
+	expect(personalPublisher).not.toHaveBeenCalled();
+	const registry = new ConfiguredSourceControlRegistry([
+		{
+			...registration,
+			publicationActor: async () => ({
+				kind: 'user',
+				userId,
+				accountId: '123',
+				connectionId: 'id',
+				generation: '1',
+				verification: 'required',
+			}),
+		},
+	]);
+	const reader = await registry.getUserRepositoryReader('test', projectId, userId);
+	expect(Object.keys(reader!)).toEqual(['browse', 'readFile']);
+	const repository = 'team/private';
+	await reader!.browse({ repository, selection: { operation: 'branches', page: 1 } });
+	expect(authorize).toHaveBeenCalledWith(repository, projectId);
+	authorize.mockImplementation(() => {
+		throw new Error('denied');
+	});
+	await expect(
+		reader!.readFile({ repository, commit: 'a'.repeat(40), path: 'file' }),
+	).rejects.toThrow('denied');
+	expect(repositoryReader.readFile).not.toHaveBeenCalled();
 });

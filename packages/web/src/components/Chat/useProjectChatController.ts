@@ -1,3 +1,5 @@
+import type { SavedSkills } from '@/lib/agentSkills';
+import { CHAT_LIMITS } from '@marimo-hub/core/chat/limits';
 import { CHAT_FILE_COUNT } from '@marimo-hub/core/chat/attachments';
 import { attachmentLimitMessage, emptyDraft, readChatFile } from '@/lib/chatFiles';
 import type { ChatDraft } from '@/lib/chatFiles';
@@ -5,7 +7,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
-	chatErrorMessage,
 	conversationKeys,
 	toUIMessages,
 	useConversations,
@@ -15,7 +16,13 @@ import {
 	useDismissContinuation,
 	useUpdateConversation,
 } from '@/api/conversations';
-import type { ConversationSummary } from '@/api/conversations';
+import type {
+	AddRepository,
+	ChatRepository,
+	ChatSkillPin,
+	ConversationSummary,
+	PermissionDecision,
+} from '@/api/conversations';
 import { useCapabilitiesQuery, useProjectContentQueries } from '@/api/hooks';
 import { lastConversation } from './lastConversation';
 import { findToolEntry, messageToolEntries } from './toolActivityModel';
@@ -23,6 +30,10 @@ import { useTranscriptScroll } from './useTranscriptScroll';
 import { useProjectChatSession } from './useProjectChatSession';
 
 const PANE_WIDTH_KEY = 'marimohub.chat.notebook-pane-width';
+
+function hasDraft({ text, skills, attachments }: ChatDraft) {
+	return Boolean(text || skills.length > 0 || attachments.length > 0);
+}
 
 function storedPaneWidth(): number {
 	try {
@@ -48,7 +59,10 @@ export function useProjectChatController(pid: string) {
 	const decide = useDecidePermission(pid);
 	const update = useUpdateConversation(pid);
 	const dismiss = useDismissContinuation(pid);
-	const [{ text: draft, attachments }, setMessage] = useState(emptyDraft);
+	const [messageDraft, setMessage] = useState<ChatDraft & { review?: ReadonlySet<ChatSkillPin> }>(
+		emptyDraft,
+	);
+	const { text: draft, attachments, skills } = messageDraft;
 	const setDraft = (text: string) => setMessage((current) => ({ ...current, text }));
 
 	const [reading, setReading] = useState(false);
@@ -58,11 +72,9 @@ export function useProjectChatController(pid: string) {
 		setReading(false);
 		setMessage(emptyDraft);
 	};
-	const restoreDraft = (message: ChatDraft) => {
-		if (!fileRead.current)
-			setMessage((current) => (current.text || current.attachments.length > 0 ? current : message));
-	};
-	const [error, setError] = useState<string | null>(null);
+	const [error, setMessageError] = useState<{ message: string; assistantId?: string } | null>(null);
+	const setError = (message: string | null, assistantId?: string) =>
+		setMessageError(message ? { message, assistantId } : null);
 	const [historyOpen, setHistoryOpen] = useState(false);
 	const [permissionsOpen, setPermissionsOpen] = useState(false);
 	const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
@@ -96,12 +108,19 @@ export function useProjectChatController(pid: string) {
 		else next.set(key, value);
 		setParams(next, { replace });
 	};
-	const chat = useProjectChatSession(pid, cid, create.isPending, {
-		onError: (cause, lastSent) => {
-			if (!mounted.current) return;
-			restoreDraft(lastSent);
-			setError(chatErrorMessage(cause, 'Unable to send your message.'));
-		},
+	const draftOccupied = reading || hasDraft(messageDraft);
+	const occupied = useRef(draftOccupied);
+	useLayoutEffect(() => {
+		occupied.current = draftOccupied;
+	}, [draftOccupied]);
+	const restoreDraft = (message: ChatDraft) => {
+		if (occupied.current || fileRead.current) return false;
+		setMessage(message);
+		return true;
+	};
+	const chat = useProjectChatSession(pid, cid, create.isPending || update.isPending, {
+		onRestore: restoreDraft,
+		onError: setError,
 		onWorkingNotebook: () => {
 			if (cid) void client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid) });
 			if (params.get('notebook') === '0') setParam('notebook', null, true);
@@ -143,6 +162,8 @@ export function useProjectChatController(pid: string) {
 	useEffect(() => {
 		alignTranscript();
 	}, [cid, messages, busy, alignTranscript]);
+	const last = messages.at(-1);
+	const skillIssue = last?.metadata?.skill_issue;
 	const latestAssistant = messages.findLast((message) => message.role === 'assistant');
 	const latestTools = latestAssistant ? messageToolEntries(latestAssistant) : [];
 	const latestWriting = Boolean(
@@ -150,7 +171,8 @@ export function useProjectChatController(pid: string) {
 	);
 	const conversations = list.data?.conversations ?? [];
 	const home = !cid || (chat.ready && messages.length === 0 && !busy);
-	const canSubmit = !reading && (canSend || canQueue);
+	const review = skills.filter((pin) => messageDraft.review?.has(pin));
+	const canSubmit = review.length === 0 && !reading && (canSend || canQueue);
 	const addFiles = async (files: File[]) => {
 		if (files.length === 0 || fileRead.current) return;
 		if (files.length + attachments.length > CHAT_FILE_COUNT) {
@@ -193,8 +215,15 @@ export function useProjectChatController(pid: string) {
 			report(cause, 'Could not stop the response.');
 		}
 	};
+	const enterCreated = (id: string, notebook = false) => {
+		chat.attachDrafts(id);
+		activeCid.current = id;
+		setParams(notebook ? { conversation: id, notebook: '1' } : { conversation: id }, {
+			replace: !notebook,
+		});
+	};
 	const submit = async () => {
-		const message = { text: draft.trim(), attachments };
+		const message = { text: draft.trim(), attachments, skills };
 		if ((!message.text && attachments.length === 0) || !canSubmit || fileRead.current) return;
 		clearDraft();
 		setError(null);
@@ -208,18 +237,15 @@ export function useProjectChatController(pid: string) {
 			return;
 		}
 		try {
-			const created = await create.mutateAsync(
-				message.text || attachments.map((file) => file.upload.name).join(', '),
-			);
+			const created = await create.mutateAsync(message.text || {});
 			if (!mounted.current || activeCid.current !== cid) return;
 			// The new conversation's session mounts on the next render; the queue
 			// delivers the message once it is ready.
 			chat.enqueue(message, created.conversation.id);
-			activeCid.current = created.conversation.id;
-			setParams({ conversation: created.conversation.id }, { replace: true });
+			enterCreated(created.conversation.id);
 		} catch (cause) {
 			if (mounted.current && activeCid.current === cid) {
-				restoreDraft(message);
+				if (!restoreDraft(message)) chat.enqueue(message, null, 'restore');
 				setError(cause instanceof Error ? cause.message : 'Unable to send your message.');
 			}
 		}
@@ -265,6 +291,29 @@ export function useProjectChatController(pid: string) {
 			throw cause;
 		}
 	};
+	const createWithContext = async (
+		input: { add_repository: AddRepository } | { exclude_mcp_server: string },
+	) => {
+		const { conversation } = await create.mutateAsync(input);
+		if (!mounted.current || activeCid.current !== cid) return;
+		enterCreated(conversation.id);
+	};
+	const addRepository = async (pin: AddRepository) => {
+		if (cid) await update.mutateAsync({ cid, add_repository: pin });
+		else await createWithContext({ add_repository: pin });
+	};
+	const removeRepository = async (pin: ChatRepository) => {
+		if (!cid) return;
+		try {
+			await update.mutateAsync({ cid, remove_repository: pin });
+		} catch {
+			report(undefined, 'Could not remove the repository.');
+		}
+	};
+	const setMcpExcluded = async (id: string, excluded: boolean) => {
+		if (cid) await update.mutateAsync({ cid, mcp_server: { id, excluded } });
+		else if (excluded) await createWithContext({ exclude_mcp_server: id });
+	};
 	const openPane = async () => {
 		if (cid) {
 			const next = new URLSearchParams(params);
@@ -276,8 +325,7 @@ export function useProjectChatController(pid: string) {
 		try {
 			const created = await create.mutateAsync('Notebook chat');
 			if (!mounted.current || activeCid.current !== cid) return;
-			activeCid.current = created.conversation.id;
-			setParams({ conversation: created.conversation.id, notebook: '1' });
+			enterCreated(created.conversation.id, true);
 		} catch (cause) {
 			report(cause, 'Could not create conversation.');
 		}
@@ -315,6 +363,49 @@ export function useProjectChatController(pid: string) {
 		latestWriting,
 		draft,
 		setDraft,
+		skills,
+		review,
+		skillsSaved: (saved: SavedSkills, refs: ReadonlySet<string>) => {
+			setMessage((current) => {
+				const review = new Set<ChatSkillPin>();
+				const skills = current.skills.map((pin) => {
+					if (!current.review?.has(pin)) {
+						if (!refs.has(pin.ref)) return pin;
+						if (pin.revision === saved.baseline && saved.unchanged.has(pin.name))
+							return { ...pin, revision: saved.revision };
+					}
+					review.add(pin);
+					return pin;
+				});
+				return { ...current, skills, review };
+			});
+		},
+		addSkill: ({ name, ref, revision }: ChatSkillPin) => {
+			const selected = skills.find((skill) => skill.name === name);
+			if (!selected && skills.length >= CHAT_LIMITS.skillsPerTurn) {
+				setError(`Select up to ${CHAT_LIMITS.skillsPerTurn} skills per message.`);
+				return;
+			}
+			if (selected && (selected.ref !== ref || selected.revision === revision)) {
+				setError('Remove the selected skill before selecting it again.');
+				return;
+			}
+			setError(null);
+			setMessage((current) => ({
+				...current,
+				skills: selected
+					? current.skills.map((skill) => (skill.ref === ref ? { name, ref, revision } : skill))
+					: [...current.skills, { name, ref, revision }],
+			}));
+			requestAnimationFrame(() => composer.current?.focus());
+		},
+		removeSkill: (ref: string) => {
+			setError(null);
+			setMessage((current) => ({
+				...current,
+				skills: current.skills.filter((skill) => skill.ref !== ref),
+			}));
+		},
 		attachments,
 		reading,
 		addFiles,
@@ -323,8 +414,15 @@ export function useProjectChatController(pid: string) {
 				...current,
 				attachments: current.attachments.filter((_, i) => i !== index),
 			})),
-		error,
+		skillIssue,
+		error:
+			review.length > 0
+				? 'Remove or reselect changed skills before sending.'
+				: skillIssue && error?.assistantId === last?.id
+					? null
+					: (error?.message ?? (skillIssue ? null : conversation?.last_error)),
 		composer,
+		transcript,
 		scroll,
 		historyOpen,
 		setHistoryOpen,
@@ -347,19 +445,36 @@ export function useProjectChatController(pid: string) {
 		paneWidth,
 		setPaneWidth,
 		openPane,
+		setMcpExcluded,
+		addRepository,
+		removeRepository,
+		repositoryBusy: busy || update.isPending || create.isPending || Boolean(cid && !conversation),
 		setWorkingNotebook,
 		creating: create.isPending,
+		failed: chat.failed,
+		draftOccupied,
+		restore: (item: (typeof chat.failed)[number]) => {
+			if (item.recovery !== 'restore' || item.cid !== cid || !restoreDraft(item.draft)) return;
+			chat.removeQueued(item.id);
+			setError(null);
+			composer.current?.focus();
+		},
+		retry: (item: (typeof chat.failed)[number]) => {
+			if (item.recovery !== 'retry' || !canSend || item.cid !== cid) return;
+			setError(null);
+			chat.retry(item);
+		},
 		removeQueued: chat.removeQueued,
 		select,
 		stopTurn,
 		submit,
 		resume,
 		dismissTask,
-		pickPrompt: (prompt: string) => {
-			setDraft(prompt);
+		pickPrompt: (prompt: string, pins?: ChatSkillPin[]) => {
+			setMessage((current) => ({ ...current, text: prompt, skills: pins ?? current.skills }));
 			composer.current?.focus();
 		},
-		decidePermission: (rid: string, decision: 'allow' | 'always' | 'deny') => {
+		decidePermission: (rid: string, decision: PermissionDecision) => {
 			if (!cid) return Promise.resolve({ accepted: false });
 			return decide.mutateAsync({ cid, rid, decision });
 		},

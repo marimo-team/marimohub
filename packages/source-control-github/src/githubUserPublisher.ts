@@ -1,8 +1,10 @@
+import { readGitHubFile } from './githubBrowse';
 import { GitHubPullRequests } from './githubPullRequests';
 import { ConflictError, ValidationError } from '@marimo-hub/core/errors';
 import type {
 	OpenChangeRequestInput,
 	OpenChangeRequestResult,
+	RepositoryReader,
 	SourceControlPublisher,
 	UpdateChangeRequestInput,
 } from '@marimo-hub/core/ports/source-control';
@@ -15,6 +17,7 @@ import { parseRepository, validateOpenInput, validateUpdateInput } from './githu
 
 export class GitHubUserPublisher implements SourceControlPublisher {
 	readonly provider = 'github';
+	readonly repositoryReader: RepositoryReader;
 	readonly workingBranches: GitHubWorkingBranches;
 	private readonly client: GitHubClient;
 	constructor(
@@ -24,6 +27,14 @@ export class GitHubUserPublisher implements SourceControlPublisher {
 	) {
 		this.client = new GitHubClient(options, runtime);
 		this.workingBranches = new GitHubWorkingBranches(this.client, credential);
+		this.repositoryReader = {
+			browse: (input) => this.workingBranches.browse(input),
+			readFile: async ({ repository, commit, path, signal }) => {
+				const { owner, repo } = parseRepository(repository, this.client.origin);
+				const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+				return readGitHubFile(this.client, base, await credential.token(), commit, path, signal);
+			},
+		};
 	}
 	private async prepare(input: OpenChangeRequestInput) {
 		validateOpenInput(input);

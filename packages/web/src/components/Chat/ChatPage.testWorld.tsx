@@ -119,12 +119,18 @@ export function setup(
 	options: {
 		route?: string;
 		listFails?: boolean;
+		integrationResponse?: (request: Request) => Response | Promise<Response>;
+		projectRole?: () => string;
+		githubResponse?: () => Response;
+		repositoryResponse?: (body: unknown) => Response;
+		mcpResponse?: () => Response;
+		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
 		conversations?: { id: string; title: string }[];
-		createResponse?: Promise<Response>;
+		createResponse?: Promise<Response> | (() => Response | Promise<Response>);
 		streamResponse?: Promise<Response> | (() => Response | Promise<Response>);
 		reconnectResponse?: () => Response;
-		patchResponse?: () => Response;
+		patchResponse?: () => Response | Promise<Response>;
 		workingNotebook?: string;
 	} = {},
 ) {
@@ -143,6 +149,11 @@ export function setup(
 					? input
 					: new Request(new URL(String(input), window.location.origin), init);
 			const path = new URL(request.url).pathname;
+			if (path.includes('/integrations') && options.integrationResponse)
+				return options.integrationResponse(request);
+			if (path.endsWith('/me/github') && options.githubResponse) return options.githubResponse();
+			if (path.endsWith('/chat-repository') && options.repositoryResponse)
+				return options.repositoryResponse(await request.json());
 			if (request.method === 'GET' && path.endsWith('/stream'))
 				return options.reconnectResponse?.() ?? new Response(null, { status: 204 });
 			if (request.method !== 'GET') {
@@ -164,8 +175,10 @@ export function setup(
 				if (path.endsWith('/stop')) return jsonOk({ stopped: true });
 				if (path.endsWith('/dismiss')) return jsonOk({ conversation: current });
 				if (path.includes('/permissions/')) return jsonOk({ accepted: true });
-				if (path.endsWith('/conversations'))
+				if (path.endsWith('/conversations')) {
+					if (typeof options.createResponse === 'function') return options.createResponse();
 					return options.createResponse ?? jsonOk({ conversation: current });
+				}
 				if (path.endsWith('/stream')) {
 					if (typeof options.streamResponse === 'function') return options.streamResponse();
 					if (options.streamResponse) return options.streamResponse;
@@ -186,7 +199,16 @@ export function setup(
 			}
 			if (path === '/api/v1/me') return jsonOk({ id: 'user-1', name: 'Ada Lovelace' });
 			if (path.endsWith('/capabilities'))
-				return jsonOk(makeCapabilities({ chat: { available: true }, jobs: { available: true } }));
+				return jsonOk(
+					makeCapabilities({
+						integrations: { available: !!options.integrationResponse },
+						chat: { available: true },
+						jobs: { available: true },
+					}),
+				);
+			if (path.endsWith('/chat-mcp-servers') && options.mcpResponse) return options.mcpResponse();
+			if (path.includes('/chat-skills') && options.skillResponse)
+				return options.skillResponse(path);
 			if (path.endsWith('/chat-permissions')) return jsonOk({ grants: [] });
 			if (path.endsWith('/notebooks'))
 				return jsonOk({
@@ -220,7 +242,7 @@ export function setup(
 				id: path.split('/').at(-1),
 				name: path.includes('finance') ? 'Finance' : 'Sales',
 				description: '',
-				your_role: 'manager',
+				your_role: options.projectRole?.() ?? 'manager',
 			});
 		}),
 	);

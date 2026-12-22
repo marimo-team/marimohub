@@ -1,30 +1,14 @@
 import { z } from 'zod';
 import { ChatAttachmentSchema, CHAT_FILE_COUNT } from './attachments';
-import { NotebookId } from '../../ids';
+import { skillUpdateInput } from '../integrations/skillUpdate';
+import { AGENT_SKILL_NAME, MAX_AGENT_SKILL_BYTES } from '../integrations/agentSkill';
+import { MAX_INTEGRATIONS_PER_SCOPE } from '../../schema';
+import { IntegrationId, NotebookId } from '../../ids';
 
-/** Hard ceilings shared by the service, the API turn runner, and the UI. */
-export const CHAT_LIMITS = {
-	/** User message length. */
-	messageCharacters: 8000,
-	/** Visible assistant text per message. */
-	answerCharacters: 24000,
-	/** Total visible text per conversation before sends are refused. */
-	conversationCharacters: 96000,
-	/** Messages per conversation before sends are refused; the schema allows one more turn. */
-	messagesPerConversation: 78,
-	/** Tool calls per assistant turn. One number so the model, tools, and storage agree. */
-	toolCallsPerTurn: 24,
-	/** Conversations per person per project. */
-	conversationsPerProject: 50,
-	/** Redacted tool input/output preview length. */
-	previewCharacters: 2000,
-	/** One field on a consent card, enough to read the code being approved. */
-	consentDetailCharacters: 20_000,
-	/** Everything stored for a conversation: text, tool previews, and consent details. */
-	conversationRecordCharacters: 480_000,
-	/** Remembered "always allow" grants per person per project. */
-	rememberedGrants: 200,
-} as const;
+import { gitHubRepository, GITHUB_ORIGIN } from '../../integrations/gitRepo';
+import { isSafeWorkspaceRootPath } from '../../integrations/remoteWorkspace';
+import { CHAT_LIMITS } from './limits';
+export { CHAT_LIMITS } from './limits';
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 /** Provider tool-call ids; checkpoint ids prefix them with a ULID claim id and a colon. */
@@ -44,6 +28,13 @@ export const PermissionStatusSchema = z.enum([
 ]);
 export type PermissionStatus = z.infer<typeof PermissionStatusSchema>;
 
+export const SkillReviewSchema = skillUpdateInput.extend({
+	review_id: z.uuid(),
+	source_name: z.string(),
+	previous_content: z.string().max(MAX_AGENT_SKILL_BYTES),
+});
+export type SkillReview = z.infer<typeof SkillReviewSchema>;
+
 /** One consent request for a gated tool call, stored as a `data-permission` part. */
 export const ConversationPermissionSchema = z.object({
 	id: z.uuid(),
@@ -61,6 +52,9 @@ export const ConversationPermissionSchema = z.object({
 	scope: z.object({ key: z.string().max(200), label: z.string().max(120) }),
 	/** Whether "always allow" is offered; destructive actions ask every time. */
 	can_remember: z.boolean(),
+	skill_review: SkillReviewSchema.optional(),
+	saved_revision: z.string().optional(),
+	skill_error: z.enum(['conflict', 'blocked', 'failed']).optional(),
 	status: PermissionStatusSchema,
 	expires_at: z.iso.datetime(),
 });
@@ -68,6 +62,16 @@ export type ConversationPermission = z.infer<typeof ConversationPermissionSchema
 
 export const PermissionDecisionSchema = z.enum(['allow', 'always', 'deny']);
 export type PermissionDecision = z.infer<typeof PermissionDecisionSchema>;
+
+export const SkillReviewDecisionSchema = z.union([
+	z.strictObject({ action: z.enum(['approve', 'reject']), review_id: z.uuid() }),
+	z.strictObject({
+		action: z.literal('edit'),
+		review_id: z.uuid(),
+		content: skillUpdateInput.shape.content,
+	}),
+]);
+export type ConsentDecision = PermissionDecision | z.infer<typeof SkillReviewDecisionSchema>;
 
 // Parts mirror the AI SDK UI message parts so the client renders stored and
 // streamed messages through one code path. Tool input and output hold redacted
@@ -107,8 +111,40 @@ export type ConversationMessagePart = z.infer<typeof ConversationMessagePartSche
 export const ChatRatingSchema = z.enum(['up', 'down']);
 export type ChatRating = z.infer<typeof ChatRatingSchema>;
 
+export function integrationSkillRef(scope: 'project' | 'org', id: string, name: string) {
+	return `${scope}:${id}:${name}`;
+}
+
+export const ChatSkillPinSchema = z.strictObject({
+	name: z.string().regex(AGENT_SKILL_NAME),
+	ref: z.string().min(1).max(200),
+	revision: z.string().min(1).max(64),
+});
+export type ChatSkillPin = z.infer<typeof ChatSkillPinSchema>;
+export const ChatSkillPinsSchema = z
+	.array(ChatSkillPinSchema)
+	.max(CHAT_LIMITS.skillsPerTurn)
+	.refine(
+		(skills) => new Set(skills.map((skill) => skill.name)).size === skills.length,
+		'Select each skill only once',
+	);
+
 export const ConversationMessageMetadataSchema = z.object({
 	rating: ChatRatingSchema.optional(),
+	requested_skills: ChatSkillPinsSchema.optional(),
+	loaded_skills: z
+		.array(ChatSkillPinSchema)
+		.max(CHAT_LIMITS.skillsPerTurn + CHAT_LIMITS.toolCallsPerTurn)
+		.optional(),
+	skill_issue: z
+		.discriminatedUnion('reason', [
+			z.object({ reason: z.literal('context_limit') }),
+			z.object({
+				reason: z.literal('unavailable'),
+				names: z.array(ChatSkillPinSchema.shape.name).max(CHAT_LIMITS.skillsPerTurn),
+			}),
+		])
+		.optional(),
 	attachments: z.array(ChatAttachmentSchema).max(CHAT_FILE_COUNT).optional(),
 	created_at: z.iso.datetime(),
 });
@@ -134,10 +170,12 @@ export function messageToolParts(message: Pick<ConversationMessage, 'parts'>) {
 export function conversationTextLength(messages: readonly Pick<ConversationMessage, 'parts'>[]) {
 	return messages.reduce((total, message) => total + messageText(message).length, 0);
 }
-/** Stored size of every part, not just visible text: previews and consent cards count too. */
-export function conversationRecordLength(messages: readonly Pick<ConversationMessage, 'parts'>[]) {
+export function conversationRecordLength(messages: readonly ConversationMessage[]) {
 	let total = 0;
-	for (const message of messages)
+	for (const message of messages) {
+		const { requested_skills, loaded_skills, skill_issue } = message.metadata;
+		for (const field of [requested_skills, loaded_skills, skill_issue])
+			if (field) total += JSON.stringify(field).length;
 		for (const part of message.parts) {
 			if (part.type === 'text') total += part.text.length;
 			else if (part.type === 'dynamic-tool')
@@ -146,9 +184,10 @@ export function conversationRecordLength(messages: readonly Pick<ConversationMes
 			else
 				total += part.data.details.reduce(
 					(size, detail) => size + detail.label.length + detail.value.length,
-					0,
+					part.data.skill_review ? JSON.stringify(part.data.skill_review).length : 0,
 				);
 		}
+	}
 	return total;
 }
 
@@ -190,6 +229,41 @@ export const ConversationPendingSchema = z.object({
 	stop_requested: z.boolean().optional(),
 });
 
+export const RepositoryPathSchema = z.strictObject({
+	type: z.enum(['file', 'directory']),
+	path: z
+		.string()
+		.min(1)
+		.max(CHAT_LIMITS.repositoryPathCharacters)
+		.refine((path) => path === path.trim() && isSafeWorkspaceRootPath(path)),
+});
+export const ChatRepositorySchema = z.strictObject({
+	repository: z
+		.string()
+		.max(200)
+		.refine((value) => gitHubRepository(value, GITHUB_ORIGIN)?.url === value),
+	ref: z.string().regex(/^[a-f0-9]{40}$/),
+	paths: z.array(RepositoryPathSchema).max(CHAT_LIMITS.repositoryPaths),
+});
+export type ChatRepository = z.infer<typeof ChatRepositorySchema>;
+
+// An omitted paths field is a legacy reference. Defaulting it to [] would grant whole-tree scope.
+const SavedRepositorySchema = z
+	.strictObject({
+		repository: z.string(),
+		ref: z.string(),
+		paths: ChatRepositorySchema.shape.paths.optional(),
+	})
+	.refine((item) => item.paths === undefined || ChatRepositorySchema.safeParse(item).success);
+
+export type ChatRepositorySelection = z.infer<typeof SavedRepositorySchema>;
+
+export function isPinnedRepository(item: ChatRepositorySelection): item is ChatRepository {
+	return item.paths !== undefined;
+}
+
+export const MAX_EXCLUDED_MCP_SERVERS = 2 * MAX_INTEGRATIONS_PER_SCOPE;
+export const McpServerIdSchema = z.string().regex(IntegrationId.regex);
 export const ConversationSchema = z.object({
 	schema_version: z.literal(1),
 	id: ConversationIdSchema,
@@ -206,12 +280,16 @@ export const ConversationSchema = z.object({
 	pending: ConversationPendingSchema.optional(),
 	last_error: z.string().max(400).optional(),
 	continuation: ConversationContinuationSchema.optional(),
+	repositories: z.array(ChatRepositorySchema).max(CHAT_LIMITS.repositories).optional(),
+	excluded_mcp_servers: z.array(McpServerIdSchema).max(MAX_EXCLUDED_MCP_SERVERS).optional(),
 	/** The notebook shown beside this conversation, when one is open. */
 	working_notebook: z.string().regex(NotebookId.regex).transform(NotebookId.parse).optional(),
 });
 export type Conversation = z.infer<typeof ConversationSchema>;
 
 export const ConversationSummarySchema = ConversationSchema.omit({
+	repositories: true,
+	excluded_mcp_servers: true,
 	messages: true,
 	continuation: true,
 }).extend({
@@ -242,16 +320,39 @@ const FeedbackTargetSchema = z.object({
 });
 export type FeedbackTarget = z.infer<typeof FeedbackTargetSchema>;
 
+export const ConversationSelectionsSchema = z.object({
+	skills: z
+		.array(
+			z.object({ name: z.string(), ref: z.string().optional(), revision: z.string().optional() }),
+		)
+		.readonly()
+		.optional(),
+	repositories: z.array(SavedRepositorySchema).readonly().optional(),
+});
+export type ConversationSelections = z.infer<typeof ConversationSelectionsSchema>;
+
+const DecisionKey = z.object({ turn_id: ConversationIdSchema, request_id: z.uuid() });
+
 export const StoredConversationSchema = ConversationSchema.extend({
+	pending: ConversationPendingSchema.extend({
+		loaded_skills: ConversationMessageMetadataSchema.shape.loaded_skills,
+	}).optional(),
+	continuation: ConversationContinuationSchema.extend({
+		origin_message_id: ConversationMessageSchema.shape.id.optional(),
+		selections: ConversationSelectionsSchema.optional(),
+	}).optional(),
 	feedback_targets: z.array(FeedbackTargetSchema).optional(),
 	auto_title: z.boolean().optional(),
 	/** Consent decisions for the active turn only; cleared on claim and on finish. */
 	permission_decisions: z
+		.array(DecisionKey.extend({ decision: PermissionDecisionSchema }))
+		.max(CHAT_LIMITS.toolCallsPerTurn)
+		.optional(),
+	skill_decisions: z
 		.array(
-			z.object({
-				turn_id: ConversationIdSchema,
-				request_id: z.uuid(),
-				decision: PermissionDecisionSchema,
+			DecisionKey.extend({
+				answer: SkillReviewDecisionSchema,
+				publication: z.enum(['publishing', 'settled']).optional(),
 			}),
 		)
 		.max(CHAT_LIMITS.toolCallsPerTurn)

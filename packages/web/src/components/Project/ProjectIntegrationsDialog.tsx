@@ -1,24 +1,18 @@
+import { IntegrationEditor, SkillsEditor } from './IntegrationEditor';
+import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
 import { hasInheritedSettings } from '@marimo-hub/core/ports/integrations';
-import { asRecord } from '@marimo-hub/core/validation';
 import {
 	IntegrationEditorGuard,
 	useIntegrationGuard,
 	useIntegrationDirty,
 } from './IntegrationEditorGuard';
-import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
-import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
-import { useMemo, useRef, useState } from 'react';
-import {
-	AMBIENT_ENV_CONFLICT_HELP,
-	INTEGRATION_TEST_HELP,
-	validateIntegrations,
-} from '@marimo-hub/core/integration-validation';
+import { Suspense, useState } from 'react';
+import { validateIntegrations } from '@marimo-hub/core/integration-validation';
 import { toast } from 'sonner';
 import {
 	ArrowLeft,
 	Braces,
 	Database,
-	FlaskConical,
 	FolderInput,
 	HardDrive,
 	Library,
@@ -43,39 +37,21 @@ import {
 } from '@/components/ui';
 import { Callout } from '@/components/ui/Callout';
 import {
-	SchemaForm,
-	buildDefaults,
-	pruneForSubmit,
-	redactSecretsForRequest,
-	validateValue,
-} from '@/components/form/schema-form';
-import type { JsonSchemaNode, UiHints } from '@/components/form/schema-form';
-import {
-	useCreateIntegration,
 	useDeleteIntegration,
 	useCopyIntegration,
-	useIntegrationDetailQuery,
 	useInheritedSettingsQuery,
 	useIntegrationKindsQuery,
 	useIntegrationsQuery,
 	useProjectPickerQuery,
 	useProjectRoleQuery,
-	useQueryReadinessQuery,
-	useTestIntegration,
 	useUpdateIntegration,
 } from '@/api/hooks';
-import { ApiRequestError } from '@/api/client';
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
-import { SqlReadinessChecklist } from './SqlReadinessChecklist';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { canManageProject } from '@/lib/roles';
 import { filterBySearch } from '@/lib/search';
 import type { IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
-
-// Mirrors the server's `assertValidIntegrationName` for instant feedback.
-const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
 
 type IntegrationCategory = IntegrationKind['category'];
 
@@ -154,11 +130,6 @@ function getKindPresentation(kind: IntegrationKind | undefined) {
 	return { ...presentation, Icon, iconStyle };
 }
 
-function exportsAmbientEnv(schema: JsonSchemaNode, config: Record<string, unknown>): boolean {
-	const property = schema.properties?.ambient_env;
-	return property !== undefined && (config.ambient_env ?? property.default) === true;
-}
-
 type View =
 	| { mode: 'list' }
 	| { mode: 'catalog' }
@@ -215,19 +186,6 @@ function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
 		>
 			<IntegrationsContent key={String(isOpen)} scope="org" canManage enabled={isOpen} />
 		</DialogModal>
-	);
-}
-
-function blocksIntegrationEditor(query: {
-	isError: boolean;
-	isRefetchError: boolean;
-	error: unknown;
-}) {
-	if (!query.isRefetchError) return query.isError;
-	const { error } = query;
-	return !(
-		error instanceof TypeError ||
-		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
 	);
 }
 
@@ -324,7 +282,7 @@ function IntegrationsContent({
 		);
 	}
 
-	const editor = (
+	const editor = canManage && view.mode !== 'list' && (
 		<div className="flex flex-col gap-4 text-sm">
 			{header}
 			{view.mode === 'catalog' ? (
@@ -338,9 +296,9 @@ function IntegrationsContent({
 					<CopyView pid={scope.pid} kinds={kinds} onDone={closeEditor} />
 				) : null
 			) : view.mode === 'create' ? (
-				<EditorView scope={scope} kind={view.kind} onDone={closeEditor} />
+				<IntegrationEditor scope={scope} kind={view.kind} onDone={closeEditor} />
 			) : view.mode === 'edit' ? (
-				<EditorView
+				<IntegrationEditor
 					key={view.entry.id}
 					scope={scope}
 					kind={kinds.find((k) => k.kind === view.entry.kind)}
@@ -354,7 +312,7 @@ function IntegrationsContent({
 	return (
 		<div className="flex flex-col gap-4 text-sm">
 			{!modalEditor && editor}
-			{(modalEditor || view.mode === 'list') && (
+			{(modalEditor || !editor) && (
 				<ListView
 					scope={scope}
 					entries={entries}
@@ -364,7 +322,7 @@ function IntegrationsContent({
 					onEdit={(entry) => setView({ mode: 'edit', entry })}
 				/>
 			)}
-			{modalEditor && view.mode !== 'list' && (
+			{modalEditor && editor && (
 				<DialogModal
 					isOpen
 					onClose={() => guard.requestLeave(closeEditor)}
@@ -408,17 +366,9 @@ function InheritedSettings({ pid, iid }: { pid: string; iid: string }) {
 					<pre className="whitespace-pre-wrap break-words">
 						{settings.instructions || 'No instructions configured.'}
 					</pre>
-					<h3 className="font-medium">Skills</h3>
-					{settings.skills?.length ? (
-						settings.skills.map((skill) => (
-							<details key={skill.name}>
-								<summary className="cursor-pointer">{skill.name}</summary>
-								<pre className="whitespace-pre-wrap break-words">{skill.content}</pre>
-							</details>
-						))
-					) : (
-						<p>No skills configured.</p>
-					)}
+					<Suspense fallback={<Skeleton className="h-24" />}>
+						<SkillsEditor skills={settings.skills ?? []} />
+					</Suspense>
 				</>
 			)}
 		</div>
@@ -840,7 +790,7 @@ function CopyView({
 	const submit = async () => {
 		if (!sourcePid || !sourceEntry) return;
 		const trimmed = name.trim();
-		if (!NAME_RE.test(trimmed)) {
+		if (!INTEGRATION_NAME_RE.test(trimmed)) {
 			setNameError('Lowercase letters, digits, and hyphens; starting with a letter.');
 			return;
 		}
@@ -966,211 +916,58 @@ function CopyView({
 	);
 }
 
-function EditorView({
-	scope,
-	kind,
-	entry,
-	onDone,
-}: {
+interface FocusedEditorProps {
 	scope: IntegrationsScope;
-	kind: IntegrationKind | undefined;
-	entry?: IntegrationEntry;
-	onDone: () => void;
-}) {
-	const editing = entry !== undefined;
-	const detailQuery = useIntegrationDetailQuery(scope, entry?.id);
-	const [opened, setOpened] = useState<typeof detailQuery.data>();
-	if (opened && blocksIntegrationEditor(detailQuery)) {
-		setOpened(undefined);
-	} else if (!opened && detailQuery.isFetchedAfterMount && detailQuery.isSuccess) {
-		setOpened(detailQuery.data);
-	}
-	const detail = opened?.detail;
-	if (!kind) {
-		// A stored custom kind may be unavailable after a deployment change.
-		return <p className="text-muted-foreground">This integration&apos;s kind is not available.</p>;
-	}
-	if (editing && detailQuery.isError && !opened) {
-		return <p className="text-destructive">Could not load this integration. Go back and retry.</p>;
-	}
-	if (editing && detail === undefined) return <Skeleton className="h-40" />;
+	kind: string;
+	entryId?: string;
+	onClose: () => void;
+}
+
+export function FocusedIntegrationEditor(props: FocusedEditorProps) {
 	return (
-		<EditorForm
-			key={detail?.id ?? kind.kind}
-			scope={scope}
-			kind={kind}
-			initialName={detail?.name ?? ''}
-			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
-			entryId={detail?.id}
-			etag={opened?.etag}
-			onDone={onDone}
-		/>
+		<IntegrationEditorGuard>
+			<FocusedEditorDialog {...props} />
+		</IntegrationEditorGuard>
 	);
 }
 
-function EditorForm({
-	scope,
-	kind,
-	initialName,
-	initialConfig,
-	entryId,
-	etag,
-	onDone,
-}: {
-	scope: IntegrationsScope;
-	kind: IntegrationKind;
-	initialName: string;
-	initialConfig: Record<string, unknown>;
-	entryId?: string;
-	etag?: string;
-	onDone: () => void;
-}) {
-	const editing = entryId !== undefined;
-	const schema = kind.json_schema as JsonSchemaNode;
-	const hints = kind.ui_hints as UiHints;
-	const [name, setName] = useState(initialName);
-	const [config, setConfig] = useState(initialConfig);
-	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
-	const form = useRef<HTMLFormElement>(null);
-	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
-	useIntegrationDirty(JSON.stringify({ name, config }) !== baseline);
-	const createIntegration = useCreateIntegration(scope);
-	const updateIntegration = useUpdateIntegration(scope);
-	const testIntegration = useTestIntegration(scope);
-	const readinessConfig = useMemo(
-		() => asRecord(redactSecretsForRequest(schema, pruneForSubmit(schema, config), config)) ?? {},
-		[schema, config],
+function FocusedEditorDialog({ scope, kind, entryId, onClose }: FocusedEditorProps) {
+	const guard = useIntegrationGuard();
+	const kinds = useIntegrationKindsQuery(true);
+	const entries = useIntegrationsQuery(scope, !!entryId);
+	const descriptor = kinds.data?.find((k) => k.kind === kind);
+	const entry = entries.data?.find(
+		(e) => e.id === entryId && e.kind === kind && (scope === 'org' || e.scope !== 'org'),
 	);
-	const debouncedReadinessConfig = useDebouncedValue(readinessConfig);
-	const readinessQuery = useQueryReadinessQuery(
-		scope,
-		{ kind: kind.kind, config: debouncedReadinessConfig },
-		kind.kind === 'iceberg_rest',
-	);
-	const isPending = createIntegration.isPending || updateIntegration.isPending;
-
-	const validateDraft = (requireName: boolean) => {
-		const nextErrors = {
-			...validateValue(schema, config, '', true, kind.secret_sources),
-			...validateCodeFields(schema, config, hints),
-		};
-		if (requireName && !NAME_RE.test(name.trim())) {
-			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
-		}
-		return nextErrors;
+	const close = () => {
+		guard.reset();
+		onClose();
 	};
-	const errors = validationMode ? validateDraft(validationMode === 'save') : {};
-
-	const prepareConfig = ({ requireName = false } = {}) => {
-		setValidationMode(requireName ? 'save' : 'test');
-		return Object.keys(validateDraft(requireName)).length > 0
-			? undefined
-			: asRecord(pruneForSubmit(schema, config));
-	};
-
-	const submit = async () => {
-		const body = prepareConfig({ requireName: true });
-		if (!body) return;
-		try {
-			if (entryId !== undefined) {
-				await updateIntegration.mutateAsync({
-					id: entryId,
-					etag,
-					name: name.trim(),
-					config: body,
-				});
-				toast.success('Integration updated');
-			} else {
-				await createIntegration.mutateAsync({ kind: kind.kind, name: name.trim(), config: body });
-				toast.success('Integration added');
-			}
-			onDone();
-		} catch {
-			return;
-		}
-	};
-
-	const handleTest = async () => {
-		const body = prepareConfig();
-		if (!body) return;
-		try {
-			const result = await testIntegration.mutateAsync({
-				source: 'draft',
-				kind: kind.kind,
-				config: body,
-				...(entryId ? { id: entryId } : {}),
-			});
-			if (result.ok) {
-				toast.success(
-					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
-						result.details ? ` — ${result.details}` : ''
-					}`,
-				);
-			} else {
-				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
-			}
-		} catch {
-			return;
-		}
-	};
-
+	const pending = kinds.isPending || (entryId && entries.isPending);
+	const unavailable =
+		blocksIntegrationEditor(kinds) ||
+		!descriptor ||
+		(entryId && (blocksIntegrationEditor(entries) || !entry));
 	return (
-		<form
-			ref={form}
-			className="flex flex-col gap-4"
-			onSubmit={(e) => {
-				e.preventDefault();
-				void submit();
-			}}
+		<DialogModal
+			isOpen
+			title={
+				entryId
+					? `Edit ${entry?.name ?? 'integration'}`
+					: `Add ${descriptor?.title ?? 'integration'}`
+			}
+			width="xl"
+			onClose={() => guard.requestLeave(close)}
 		>
-			<FormErrorSummary errors={errors} form={form} />
-			<div data-schema-field="__name">
-				<TextField
-					label="Name"
-					placeholder="prod"
-					value={name}
-					onChange={setName}
-					error={errors.__name}
-				/>
-			</div>
-			{kind.kind === 'iceberg_rest' && (
-				<SqlReadinessChecklist
-					checks={readinessQuery.data}
-					isPending={readinessQuery.isPending || readinessConfig !== debouncedReadinessConfig}
-					isError={readinessQuery.isError}
-				/>
+			{pending ? (
+				<Skeleton className="h-24" />
+			) : unavailable ? (
+				<p role="alert">This integration is unavailable.</p>
+			) : (
+				<div className="text-sm">
+					<IntegrationEditor scope={scope} kind={descriptor} entry={entry} onDone={close} />
+				</div>
 			)}
-			<SchemaForm
-				schema={schema}
-				hints={hints}
-				value={config}
-				onChange={setConfig}
-				errors={errors}
-				editing={editing}
-				secretSources={kind.secret_sources}
-			/>
-			{exportsAmbientEnv(schema, config) && (
-				<p className="text-sm text-muted-foreground">
-					If other connections export the same variables: {AMBIENT_ENV_CONFLICT_HELP}{' '}
-					{INTEGRATION_TEST_HELP}
-				</p>
-			)}
-			<div className="flex justify-end gap-2 border-t pt-4">
-				{kind.supports_test && (
-					<Button
-						type="button"
-						variant="ghost"
-						isDisabled={testIntegration.isPending}
-						onPress={() => void handleTest()}
-					>
-						<FlaskConical className="size-4" aria-hidden />
-						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
-					</Button>
-				)}
-				<Button type="submit" variant="primary" isDisabled={isPending}>
-					{isPending ? 'Saving…' : editing ? 'Save changes' : 'Add integration'}
-				</Button>
-			</div>
-		</form>
+		</DialogModal>
 	);
 }

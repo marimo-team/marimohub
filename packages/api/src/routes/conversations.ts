@@ -1,5 +1,8 @@
+import { SKILL_REQUIREMENTS } from '@marimo-hub/core/skill-bundle';
 import { createRoute, z } from '@hono/zod-openapi';
 import { createUIMessageStreamResponse } from 'ai';
+import { RepositoryNavigationSchema } from '@marimo-hub/core/ports/source-control';
+import { browseChatRepository } from '../chat/repositories';
 import { deferOrAwait } from '@marimo-hub/core';
 import {
 	ChatRatingSchema,
@@ -7,6 +10,7 @@ import {
 	ConversationIdSchema,
 	ConversationSchema,
 	ConversationSummarySchema,
+	SkillReviewDecisionSchema,
 } from '@marimo-hub/core/chat';
 import {
 	createConversation,
@@ -16,6 +20,7 @@ import {
 	executeTurn,
 	getChatAttachment,
 	getConversation,
+	listChatMcpServers,
 	listChatPermissions,
 	listConversations,
 	reconnectTurn,
@@ -42,6 +47,7 @@ import {
 	jsonContent,
 	ok,
 	ProjectIdParam,
+	SESSION_ONLY_SECURITY,
 	resolvePublicBaseUrl,
 } from '../shared';
 import type { Context } from 'hono';
@@ -69,6 +75,18 @@ function context(c: Context<HonoEnv>) {
 	};
 }
 
+const McpServerSummary = z
+	.object({
+		id: z.string(),
+		name: z.string(),
+		scope: z.enum(['project', 'org']),
+		can_manage: z.boolean(),
+		excluded: z.boolean(),
+		tools: z.array(z.string()),
+		issue: z.string().nullable(),
+	})
+	.openapi('ChatMcpServerSummary');
+
 const SkillSummary = z
 	.object({
 		ref: z
@@ -84,20 +102,109 @@ const SkillSummary = z
 			z.object({ kind: z.literal('agent_context'), id: z.string(), name: z.string() }),
 			z.object({ kind: z.literal('deployment') }),
 		]),
-		revision: z.string().describe('Integration version or deployment manifest digest.'),
+		revision: z
+			.string()
+			.describe(
+				'Version shared by all skills in the integration, or a deployment manifest digest.',
+			),
 		access: z.object({
 			can_read: z.boolean().describe('The caller can read the full skill instructions.'),
 			can_manage: z.boolean().describe('The caller can manage the source integration.'),
-			chat_writable: z.boolean().describe('Whether chat may edit this skill.'),
+			chat_writable: z
+				.boolean()
+				.describe(
+					'Chat can propose an update to this project skill. Each change requires one-time review.',
+				),
 		}),
-		runtime_requirements: z.array(z.literal('sandbox_directory')),
+		runtime_warnings: z.array(z.string()).optional(),
+		runtime_requirements: z.array(z.enum(['sandbox_directory', ...SKILL_REQUIREMENTS])),
 	})
 	.openapi('ChatSkillSummary');
 
-const skillResponses = <T extends z.ZodType>(data: T, description: string) => ({
+const catalogResponses = <T extends z.ZodType>(data: T, description: string) => ({
 	200: jsonContent(z.object({ success: z.literal(true), data }), description),
 	...errorResponses(401, 403, 404, 422, 503),
 });
+
+app.openapi(
+	createRoute({
+		method: 'post',
+		path: '/projects/{pid}/chat-repository',
+		operationId: 'conversations.browseRepository',
+		security: SESSION_ONLY_SECURITY,
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Browse GitHub branches or a pinned directory with the connected account',
+		request: {
+			params: ProjectIdParam,
+			body: jsonBody(
+				z.strictObject({
+					repository: z.string().min(1).max(256),
+					selection: RepositoryNavigationSchema,
+				}),
+			),
+		},
+		responses: {
+			...errorResponses(400, 409),
+			...catalogResponses(
+				z.union([
+					z.object({
+						repository: z.string(),
+						branches: z.array(
+							z.object({ value: z.string(), label: z.string(), commit: z.string() }),
+						),
+						next_page: z.number().nullable(),
+					}),
+					z.object({
+						repository: z.string(),
+						commit: z.string(),
+						path: z.string(),
+						entries: z.array(
+							z.object({
+								name: z.string(),
+								type: z.enum(['directory', 'file', 'submodule', 'symlink']),
+							}),
+						),
+						next_page: z.number().nullable(),
+						truncated: z.boolean(),
+					}),
+				]),
+				'GitHub repository browser',
+			),
+		},
+	}),
+	async (c) => {
+		c.header('Cache-Control', 'private, no-store');
+		const { repository, selection } = c.req.valid('json');
+		return ok(
+			c,
+			await browseChatRepository({ ...context(c), ...c.req.valid('param') }, repository, selection),
+		);
+	},
+);
+
+app.openapi(
+	createRoute({
+		method: 'get',
+		path: '/projects/{pid}/chat-mcp-servers',
+		operationId: 'conversations.listMcpServers',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Browse allowed MCP tools for a project or private conversation',
+		request: { params: ProjectIdParam, query: z.object({ cid: ConversationIdSchema.optional() }) },
+		responses: catalogResponses(
+			z.object({ can_create: z.boolean(), servers: z.array(McpServerSummary) }),
+			'Chat MCP servers and available tool names',
+		),
+	}),
+	async (c) => {
+		c.header('Cache-Control', 'private, no-store');
+		return ok(
+			c,
+			await listChatMcpServers({ ...context(c), ...c.req.valid('param'), ...c.req.valid('query') }),
+		);
+	},
+);
 
 app.openapi(
 	createRoute({
@@ -108,7 +215,7 @@ app.openapi(
 		tags: TAGS,
 		summary: 'List effective project chat skills without instructions',
 		request: { params: ProjectIdParam },
-		responses: skillResponses(
+		responses: catalogResponses(
 			z.object({ skills: z.array(SkillSummary) }),
 			'Available skills and caller access',
 		),
@@ -128,7 +235,7 @@ app.openapi(
 		tags: TAGS,
 		summary: 'Read the current instructions for one authorized chat skill',
 		request: { params: ProjectIdParam.extend({ ref: z.string().min(1).max(128) }) },
-		responses: skillResponses(
+		responses: catalogResponses(
 			z.object({ skill: SkillSummary.extend({ content: z.string() }) }),
 			'Chat skill with instructions',
 		),
@@ -261,7 +368,7 @@ app.openapi(
 		operationId: 'conversations.update',
 		'x-cli-hidden': true,
 		tags: TAGS,
-		summary: 'Choose the notebook shown beside a conversation',
+		summary: 'Update the working notebook, repository pins or MCP server access',
 		request: { params: Params, body: jsonBody(UpdateConversationBody) },
 		responses: conversationResponses,
 	}),
@@ -369,7 +476,7 @@ app.openapi(
 			...params,
 			...(body.resume === true
 				? { resume: true, acknowledgeUncertain: body.acknowledge_uncertain }
-				: { content: body.content, attachments: body.attachments }),
+				: { content: body.content, attachments: body.attachments, selections: body.selections }),
 		});
 		// The turn reports its own failures to the client stream.
 		void deferOrAwait(
@@ -419,7 +526,7 @@ app.openapi(
 		tags: TAGS,
 		summary: 'Stop the running reply',
 		description:
-			'Stops the turn running for this conversation on any instance. Completed tool results stay saved and the task can be continued. Returns stopped=false when no turn is running.',
+			'Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.',
 		request: { params: Params },
 		responses: {
 			200: jsonContent(
@@ -445,6 +552,18 @@ app.openapi(
 	async (c) => ok(c, await dismissContinuation({ ...context(c), ...c.req.valid('param') })),
 );
 
+const permissionParams = Params.extend({ rid: z.uuid() });
+const decisionResponses = {
+	200: jsonContent(
+		z.object({
+			success: z.literal(true),
+			data: z.object({ accepted: z.boolean(), reason: z.literal('closed').optional() }),
+		}),
+		'Permission decision outcome',
+	),
+	...errorResponses(400, 401, 403, 404, 422),
+};
+
 app.openapi(
 	createRoute({
 		method: 'post',
@@ -453,17 +572,29 @@ app.openapi(
 		'x-cli-hidden': true,
 		tags: TAGS,
 		summary: 'Answer a tool consent request',
-		request: { params: Params.extend({ rid: z.uuid() }), body: jsonBody(PermissionDecisionBody) },
-		responses: {
-			200: jsonContent(
-				z.object({
-					success: z.literal(true),
-					data: z.object({ accepted: z.boolean(), reason: z.literal('closed').optional() }),
-				}),
-				'Permission decision outcome',
-			),
-			...errorResponses(400, 401, 403, 404),
-		},
+		description: 'Skill updates require a separate skill review.',
+		request: { params: permissionParams, body: jsonBody(PermissionDecisionBody) },
+		responses: decisionResponses,
+	}),
+	async (c) =>
+		ok(
+			c,
+			await decidePermission({ ...context(c), ...c.req.valid('param'), ...c.req.valid('json') }),
+		),
+);
+
+app.openapi(
+	createRoute({
+		method: 'post',
+		path: '/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review',
+		operationId: 'conversations.permissions.reviewSkill',
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Approve, reject, or edit a proposed skill update',
+		description:
+			'The answering credential must have integration.read and integration.manage on the project. Send the current review_id. An edit requires the full replacement content and creates a new diff for approval.',
+		request: { params: permissionParams, body: jsonBody(SkillReviewDecisionSchema) },
+		responses: decisionResponses,
 	}),
 	async (c) =>
 		ok(
@@ -471,7 +602,7 @@ app.openapi(
 			await decidePermission({
 				...context(c),
 				...c.req.valid('param'),
-				...c.req.valid('json'),
+				decision: c.req.valid('json'),
 			}),
 		),
 );

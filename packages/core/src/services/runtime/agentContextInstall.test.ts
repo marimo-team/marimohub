@@ -7,12 +7,14 @@ import {
 	readdirSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it as base } from 'vitest';
+import { MAX_SKILL_FILES, MAX_SKILLS } from '../integrations/skillBundle';
 import { AGENT_HOME_FILES_MANIFEST } from '../integrations/agentContext';
 import { runPythonCases } from '../../testing/pythonCases';
 import { INSTALL_AGENT_CONTEXT } from './agentContextInstall';
@@ -461,3 +463,146 @@ describe.concurrent('agent context install', () => {
 		expect(read(`${home}/${instruction}`)).toBe(content);
 	});
 });
+
+it('writes binary assets read-only and removes only tracked files on restore', async ({
+	install,
+	root,
+	write,
+	read,
+}) => {
+	const path = '.claude/skills/demo/assets/logo.png';
+	const asset = join(root, home, path);
+	const content = btoa('\u0000\u00ff');
+	expect((await install({ files: [{ path, content }] })).status).toBe(0);
+	expect(readFileSync(asset)).toEqual(Buffer.from([0, 255]));
+	expect(statSync(asset).mode & 0o777).toBe(0o400);
+	const neighbor = `${home}/.claude/skills/demo/assets/other`;
+	write(neighbor, 'local');
+	expect((await install({ restored: true, files: [] })).status).toBe(0);
+	expect(existsSync(asset)).toBe(false);
+	expect(read(neighbor)).toBe('local');
+});
+
+it('blocks scripts, nested symlinks and traversal on installation and cleanup', async ({
+	install,
+	root,
+	write,
+	manifest,
+	read,
+}) => {
+	const base = '.agents/skills/demo/';
+	write(`${home}/${base}SKILL.md`, 'demo');
+	write('/outside/file', 'keep');
+	symlinkSync(join(root, 'outside'), join(root, home, base, 'assets'));
+	for (const path of ['assets/file', 'scripts/run.sh', 'references/../file', 'assets/.env'].map(
+		(name) => base + name,
+	)) {
+		expect((await install({ files: [{ path, content: 'YQ==' }] })).stdout).toBe('unsafe_path\n');
+		manifest([path]);
+		expect((await install({ restored: true, files: [] })).stdout).toBe('unsafe_path\n');
+	}
+	expect(read('/outside/file')).toBe('keep');
+});
+
+it('replaces edited references from the pinned payload without modifying hard-linked neighbors', async ({
+	install,
+	root,
+	write,
+	read,
+}) => {
+	const path = '.agents/skills/demo/references/guide.md';
+	const file = { path, content: btoa('original') };
+	expect((await install({ files: [file] })).status).toBe(0);
+	const target = join(root, home, path);
+	rmSync(target);
+	write('/outside/guide.md', 'local edits');
+	linkSync(join(root, 'outside/guide.md'), target);
+	expect((await install({ restored: true, files: [file] })).status).toBe(0);
+	expect(read('/outside/guide.md')).toBe('local edits');
+	expect(read(`${home}/${path}`)).toBe('original');
+	expect(statSync(target).mode & 0o777).toBe(0o400);
+});
+
+const templatePath = '.agents/skills/demo/assets/templates';
+const template = { path: templatePath, content: btoa('flat') };
+const report = { path: `${templatePath}/weekly/report.csv`, content: btoa('nested') };
+
+it.for([
+	[template, report],
+	[report, template],
+])('restores a bundle from %j to %j', async ([before, after], { install, read }) => {
+	expect((await install({ files: [before] })).status).toBe(0);
+	expect(await install({ files: [after], restored: true })).toEqual({ status: 0, stdout: '' });
+	expect(read(`${home}/${after.path}`)).toBe(atob(after.content));
+	expect(JSON.parse(read(AGENT_HOME_FILES_MANIFEST)).paths).toEqual([after.path]);
+});
+
+it('refuses to collapse a directory containing an untracked file before deleting tracked files', async ({
+	install,
+	read,
+	write,
+}) => {
+	expect((await install({ files: [report] })).status).toBe(0);
+	const local = `${home}/${templatePath}/weekly/local.txt`;
+	write(local, 'keep');
+	expect((await install({ files: [template], restored: true })).stdout).toBe('unsafe_path\n');
+	expect(read(local)).toBe('keep');
+	expect(read(`${home}/${report.path}`)).toBe('nested');
+});
+
+it('refuses a symlink in a directory being collapsed without touching its target', async ({
+	install,
+	root,
+	read,
+	write,
+}) => {
+	expect((await install({ files: [report] })).status).toBe(0);
+	const weekly = join(root, home, templatePath, 'weekly');
+	rmSync(weekly, { recursive: true });
+	write('/outside/report.csv', 'keep');
+	symlinkSync(join(root, 'outside'), weekly);
+	expect((await install({ files: [template], restored: true })).stdout).toBe('unsafe_path\n');
+	expect(read('/outside/report.csv')).toBe('keep');
+});
+
+it('prunes only empty tracked directories when a bundle is removed', async ({
+	install,
+	root,
+	write,
+	read,
+}) => {
+	expect((await install({ files: [report] })).status).toBe(0);
+	const local = `${home}/${templatePath}/local.txt`;
+	write(local, 'keep');
+	expect((await install({ files: [], restored: true })).status).toBe(0);
+	expect(existsSync(join(root, home, templatePath, 'weekly'))).toBe(false);
+	expect(read(local)).toBe('keep');
+});
+
+it('keeps untracked regular files blocking a new bundle directory', async ({
+	install,
+	read,
+	write,
+}) => {
+	write(`${home}/${templatePath}`, 'keep');
+	expect((await install({ files: [report], restored: true })).stdout).toBe('unsafe_path\n');
+	expect(read(`${home}/${templatePath}`)).toBe('keep');
+});
+
+it(
+	'installs both copies of a maximum-count bundle with limited directory descriptors',
+	{ timeout: 30000 },
+	async ({ install, read }) => {
+		const files = ['.agents', '.claude'].flatMap((dir) =>
+			Array.from({ length: MAX_SKILLS * MAX_SKILL_FILES }, (_, i) => ({
+				path: `${dir}/skills/s${Math.floor(i / MAX_SKILL_FILES)}/assets/d${i}/a/b/c/d/asset`,
+				content: btoa('data'),
+			})),
+		);
+		const limited =
+			'import resource\nsoft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)\nresource.setrlimit(resource.RLIMIT_NOFILE,(64,hard))\n';
+		expect(await install({ files }, home, limited)).toEqual({ status: 0, stdout: '' });
+		expect(read(`${home}/${files.at(-1)!.path}`)).toBe('data');
+		expect((await install({ files: [], restored: true }, home, limited)).status).toBe(0);
+	},
+);

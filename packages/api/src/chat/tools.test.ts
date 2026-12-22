@@ -4,18 +4,29 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { UIMessageChunk } from 'ai';
 import { ACTOR, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import {
+	composeAuthenticators,
+	MAX_INTEGRATIONS_PER_SCOPE,
+	ProjectId,
 	AesGcmSecretCodec,
 	defaultRegistry,
 	OrgIntegrationsStore,
 	ProjectIntegrationsStore,
 } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
-import { CHAT_LIMITS, ChatPermissionStore } from '@marimo-hub/core/chat';
+import { CHAT_LIMITS, ConversationService, ChatPermissionStore } from '@marimo-hub/core/chat';
 import type { PermissionDecision, TurnCheckpoint, TurnContext } from '@marimo-hub/core/chat';
 import type { SearchIndexer, SearchService } from '@marimo-hub/core/search';
 import type { ApiDeps, ResolvedApiDeps } from '../context';
 import { withRequestMemo } from '../requestMemo';
-import { createInitializedBucket, createTestApi, expectOk, makeTestWif } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectError,
+	expectOk,
+	makeTestWif,
+} from '../testing';
+import { chatAi, chatModel, chatRepository, textStream, toolCallStream } from '../testing/chat';
+import type { ChatRuntime } from './runtime';
 import { permissionBroker, permissionKey } from './permissions/broker';
 import { openToolSession } from './tools';
 import { workingBranchFixture } from '../testing/workingBranches';
@@ -30,7 +41,7 @@ async function session(
 	overrides: Partial<ApiDeps> = {},
 	scope = (deps: ResolvedApiDeps): ResolvedApiDeps => deps,
 	canPrompt = false,
-	{ signal = new AbortController().signal, hasSkills = false } = {},
+	{ signal = new AbortController().signal, skillToolCount = 0 } = {},
 ) {
 	const bucket = await createInitializedBucket();
 	const api = createTestApi({ bucket, deps: overrides });
@@ -57,19 +68,18 @@ async function session(
 			checkpoints.push(event);
 		},
 	};
-	const warnings = await tools.discoverExternal(turn.stopSignal, hasSkills);
+	const conversations = new ConversationService(bucket);
+	const { id: cid } = await conversations.create(project.id, ACTOR);
+	const warnings = await tools.discoverExternal(turn.stopSignal, skillToolCount, cid);
 	const built = tools.buildTools({
 		turn,
-		conversationId: 'c',
+		conversationId: cid,
 		canPrompt,
 		signal,
 		emit: (chunk) => chunks.push(chunk),
 	});
 	const call = (name: string, input: Record<string, unknown>) =>
-		built[name].execute!(input, {
-			toolCallId: `call-${name}`,
-			messages: [],
-		} as never) as Promise<Record<string, unknown>>;
+		built[name].execute(input, `call-${name}`) as Promise<Record<string, unknown>>;
 	const grant = (scope: string) =>
 		new ChatPermissionStore(api.deps.bucket).grant(project.id, ACTOR, {
 			kind: 'tool',
@@ -77,7 +87,19 @@ async function session(
 			scope_label: scope,
 			action: scope,
 		});
-	return { api, tools, built, call, checkpoints, chunks, project, warnings, grant };
+	return {
+		conversations,
+		cid,
+		api,
+		tools,
+		built,
+		call,
+		checkpoints,
+		chunks,
+		project,
+		warnings,
+		grant,
+	};
 }
 
 type RpcHandler = (params: Record<string, unknown>, headers: Headers) => unknown;
@@ -128,8 +150,559 @@ function mockRemote(list: RpcHandler, call: RpcHandler, sessionId?: string) {
 	});
 }
 
+const approvedUrl = 'https://approved.example/mcp';
+const queuedUrl = 'https://queued.example/mcp';
+const fullToolList = Array.from({ length: 64 }, (_, i) => `t${i}`);
+
+function remoteTools(names = fullToolList) {
+	return names.map((name) => ({ name, inputSchema: { type: 'object' } }));
+}
+
+function advertisedTools(servers: { name: string; tools: string[] }[]) {
+	return servers.flatMap((server) => server.tools.map((tool) => `mcp__${server.name}__${tool}`));
+}
+
+async function catalogFixture(
+	runtime?: ChatRuntime,
+	model = chatModel(textStream('Done'), textStream('Done')),
+) {
+	const bucket = await createInitializedBucket();
+	const integrations = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry() });
+	const deps = {
+		...chatAi(model, runtime ? { languageModel: undefined, chatRuntime: runtime } : {}),
+		integrations,
+		sourceControl: chatRepository().sourceControl,
+		policy: { chatMcpEndpoints: [approvedUrl, queuedUrl] },
+	};
+	const {
+		request,
+		deps: { services },
+	} = createTestApi({ bucket, deps });
+	const project = await expectOk(
+		await request('POST', '/projects', { name: 'Tools', description: '' }),
+		'projects.create',
+		201,
+	);
+	const pid = ProjectId.parse(project.id);
+	const base = `/projects/${pid}`;
+	const path = `${base}/chat-mcp-servers`;
+	const addServer = (name: string, tool: string | string[] = 'search', endpoint = approvedUrl) =>
+		integrations.create(
+			pid,
+			{
+				name,
+				kind: 'mcp_server',
+				config: { url: endpoint, allowed_tools: [tool].flat().map((name) => ({ name })) },
+			},
+			ACTOR,
+		);
+	const tokenApi = () =>
+		createTestApi({
+			bucket,
+			deps: {
+				...deps,
+				services,
+				authenticator: composeAuthenticators(services.tokens, { authenticate: async () => null }),
+			},
+		});
+	const create = async (body: object = {}) =>
+		(await expectOk(await request('POST', `${base}/conversations`, body), 'conversations.create'))
+			.conversation.id;
+	return {
+		request,
+		tokenApi,
+		tokens: services.tokens,
+		bucket,
+		integrations,
+		model,
+		pid,
+		base,
+		path,
+		addServer,
+		create,
+	};
+}
+
 describe('chat tool session', () => {
 	afterEach(() => vi.restoreAllMocks());
+
+	it('scopes HTTP discovery and model tools to one conversation without changing project integrations', async () => {
+		const { request, base, path, model, addServer, create } = await catalogFixture();
+		const server = await addServer('research', 'lookup');
+		await addServer('blocked', 'lookup', 'https://restricted.example/mcp');
+		const remote = mockRemote(
+			() => ({
+				tools: ['lookup', 'unlisted'].map((name) => ({
+					name,
+					description: 'secret://private',
+					inputSchema: { type: 'object' },
+				})),
+			}),
+			vi.fn(),
+		);
+		const cid = await create({ exclude_mcp_server: server.id });
+		const other = await create();
+		const list = async (id: string) =>
+			expectOk(await request('GET', `${path}?cid=${id}`), 'conversations.listMcpServers');
+		const scoped = await list(cid);
+		expect(scoped.servers).toContainEqual(
+			expect.objectContaining({ name: 'research', excluded: true, tools: [] }),
+		);
+		const send = async (id: string) =>
+			expectOk(
+				await request('POST', `${base}/conversations/${id}/messages`, { content: 'Help' }),
+				'conversations.send',
+			);
+		await send(cid);
+		expect(remote).not.toHaveBeenCalled();
+		const adjacent = await list(other);
+		expect(adjacent.can_create).toBe(true);
+		expect(adjacent.servers).toContainEqual(
+			expect.objectContaining({ name: 'research', can_manage: true, tools: ['lookup'] }),
+		);
+		expect(adjacent.servers).toContainEqual(
+			expect.objectContaining({ name: 'blocked', tools: [], issue: expect.any(String) }),
+		);
+		expect(JSON.stringify(adjacent)).not.toMatch(/example|secret|private|unlisted/);
+		await send(other);
+		expect(
+			model.doStreamCalls.map((call) =>
+				call.tools?.filter((t) => t.name.startsWith('mcp__')).map((t) => t.name),
+			),
+		).toEqual([[], ['mcp__research__lookup']]);
+		await expectOk(
+			await request('PATCH', `${base}/conversations/${cid}`, {
+				mcp_server: { id: server.id, excluded: false },
+			}),
+			'conversations.update',
+		);
+		expect((await list(cid)).servers).toEqual(adjacent.servers);
+	});
+
+	it('shares the turn budget across rejected repository reads, bundle reads and skill updates', async () => {
+		const run = vi.fn<ChatRuntime['run']>();
+		const { request, pid, base, create, integrations } = await catalogFixture({
+			capabilities: new Set(['skills', 'repositories']),
+			run,
+		});
+		const path = 'references/rules.md';
+		await integrations.create(
+			pid,
+			{
+				name: 'guide',
+				kind: 'agent_context',
+				config: {
+					allow_skill_updates_from_chat: true,
+					skills: [
+						{
+							name: 'guide',
+							content: 'See rules',
+							files: [{ path, base64: btoa('Private rules') }],
+						},
+					],
+				},
+			},
+			ACTOR,
+		);
+		const cid = await create({ add_repository: chatRepository().addRepository });
+		const results: unknown[] = [];
+		run.mockImplementation(async ({ tools, budgets }, host) => {
+			for (let i = 0; i < budgets.maxToolCalls - 1; i++)
+				await tools.read_repository_file.execute({ index: -1, path: 'bad' }, String(i));
+			results.push(await tools.load_agent_skill.execute({ name: 'guide', path }, 'reference'));
+			results.push(await tools.propose_skill_update.execute({}, 'update'));
+			results.push(await tools.draft_skill.execute({}, 'draft'));
+			results.push(await tools.read_repository_file.execute({ index: 0, path: 'app.py' }, 'file'));
+			results.push(
+				await tools.list_repository_files.execute({ index: 0, path: '', page: 1 }, 'list'),
+			);
+			host.emit({ type: 'text-start', id: 'end' });
+			host.emit({ type: 'text-delta', id: 'end', delta: 'Done' });
+			host.emit({ type: 'text-end', id: 'end' });
+			return { type: 'complete' };
+		});
+		const stream = await request('POST', `${base}/conversations/${cid}/stream`, {
+			content: 'Inspect',
+		});
+		expect(await stream.text()).not.toContain('Private rules');
+		const limit = { code: 'TOOL_LIMIT' };
+		expect(results).toMatchObject(['Private rules', limit, limit, limit, limit]);
+	});
+
+	it('rebalances a full MCP catalog after changing pins, exclusions and skill opt-in', async () => {
+		const { pin, addRepository } = chatRepository();
+		const { request, base, path, model, addServer, create, pid, integrations } =
+			await catalogFixture();
+		const config = {
+			instructions: 'Keep the shared context.',
+			skills: [{ name: 'metrics', content: 'Use net revenue.' }],
+			allow_skill_updates_from_chat: true,
+		};
+		const guides = await integrations.create(
+			pid,
+			{ name: 'guides', kind: 'agent_context', config },
+			ACTOR,
+		);
+		const first = await addServer('a', fullToolList);
+		for (const name of ['b', 'c']) await addServer(name, fullToolList);
+		mockRemote(
+			({ cursor }) => ({
+				tools: remoteTools(cursor ? fullToolList.slice(32) : fullToolList.slice(0, 32)),
+				nextCursor: cursor ? undefined : 'second',
+			}),
+			vi.fn(),
+		);
+		const cid = await create({ add_repository: addRepository });
+		const conversation = `${base}/conversations/${cid}`;
+		for (const pinned of [true, false]) {
+			if (!pinned) {
+				await integrations.update(
+					pid,
+					guides.id,
+					{ config: { ...config, allow_skill_updates_from_chat: false } },
+					ACTOR,
+				);
+				await expectOk(
+					await request('PATCH', conversation, { mcp_server: { id: first.id, excluded: true } }),
+					'conversations.update',
+				);
+				await expectOk(
+					await request('PATCH', conversation, { remove_repository: pin }),
+					'conversations.update',
+				);
+			}
+			const { servers } = await expectOk(
+				await request('GET', `${path}?cid=${cid}`),
+				'conversations.listMcpServers',
+			);
+			const advertised = advertisedTools(servers);
+			const stream = await request('POST', `${conversation}/stream`, { content: 'Help' });
+			expect(stream.status).toBe(200);
+			await stream.text();
+			const names = model.doStreamCalls.at(-1)!.tools!.map((t) => t.name);
+			expect(names).toHaveLength(128);
+			expect(new Set(names).size).toBe(128);
+			expect(names).toEqual(
+				expect.arrayContaining(['load_chat_attachment', 'load_agent_skill', 'draft_skill']),
+			);
+			expect(names.includes('propose_skill_update')).toBe(pinned);
+			expect(names.some((name) => name.startsWith('mcp__a__'))).toBe(pinned);
+			expect(names.some((name) => name.startsWith('mcp__c__'))).toBe(!pinned);
+			expect(names.includes('list_repository_files')).toBe(pinned);
+			expect(names.includes('read_repository_file')).toBe(pinned);
+			expect(advertised.toSorted()).toEqual(
+				names.filter((name) => name.startsWith('mcp__')).toSorted(),
+			);
+		}
+	});
+
+	it('requires current integration read access and hides management actions from readers', async () => {
+		const { tokenApi, tokens, integrations, pid, base, path, addServer, create } =
+			await catalogFixture();
+		const server = await addServer('research');
+		const cid = await create();
+		mockRemote(() => ({ tools: [] }), vi.fn());
+		const limited = tokenApi();
+		for (const read of [false, true]) {
+			const { token, record } = await tokens.create(
+				{
+					name: read ? 'reader' : 'restricted',
+					grant: {
+						actions: read ? ['project.read', 'integration.read'] : ['project.read'],
+						projects: [pid],
+					},
+				},
+				ACTOR,
+			);
+			const response = await limited.request('GET', path, undefined, {
+				authorization: `Bearer ${token}`,
+			});
+			if (!read) {
+				await expectError(response, 403);
+				await expectError(
+					await limited.request(
+						'PATCH',
+						`${base}/conversations/${cid}`,
+						{ mcp_server: { id: server.id, excluded: true } },
+						{ authorization: `Bearer ${token}` },
+					),
+					403,
+				);
+			} else {
+				const result = await expectOk(response, 'conversations.listMcpServers');
+				expect(result.can_create).toBe(false);
+				expect(result.servers.every((s) => !s.can_manage)).toBe(true);
+				const scan = integrations.listChatServers.bind(integrations);
+				vi.spyOn(integrations, 'listChatServers').mockImplementationOnce(async (project) => {
+					const servers = await scan(project);
+					await tokens.revoke(ACTOR, record.id);
+					return servers;
+				});
+				await expectError(
+					await limited.request('GET', path, undefined, { authorization: `Bearer ${token}` }),
+					403,
+				);
+			}
+		}
+	});
+
+	it.each(['queued', 'opening'] as const)(
+		'does not contact an MCP server excluded while %s',
+		async (stage) => {
+			const { request, integrations, pid, path, base, addServer, create } = await catalogFixture();
+			const cid = await create();
+			if (stage === 'queued') for (let i = 0; i < 4; i++) await addServer(`first-${i}`);
+			const last = await addServer('last', 'search', queuedUrl);
+			const servers = await integrations.listChatServers(pid);
+			const target = servers.find((server) => server.id === last.id)!;
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const open = target.open;
+			const opening = vi.spyOn(target, 'open').mockImplementation(async (endpoints) => {
+				const config = await open(endpoints);
+				if (stage === 'opening') {
+					entered.resolve();
+					await release.promise;
+				}
+				return config;
+			});
+			vi.spyOn(integrations, 'listChatServers').mockResolvedValueOnce(servers);
+			let waiting = 0;
+			const remote = mockRemote(async () => {
+				if (++waiting === 4) entered.resolve();
+				await release.promise;
+				return { tools: [{ name: 'search', inputSchema: { type: 'object' } }] };
+			}, vi.fn());
+			const pending = request('GET', `${path}?cid=${cid}`);
+			await entered.promise;
+			try {
+				await expectOk(
+					await request('PATCH', `${base}/conversations/${cid}`, {
+						mcp_server: { id: last.id, excluded: true },
+					}),
+					'conversations.update',
+				);
+			} finally {
+				release.resolve();
+			}
+			const result = await expectOk(await pending, 'conversations.listMcpServers');
+			expect(result.servers.at(-1)).toMatchObject({ excluded: true, tools: [] });
+			expect(remote.mock.calls.map(([url]) => String(url))).not.toContain(queuedUrl);
+			expect(opening).toHaveBeenCalledTimes(stage === 'queued' ? 0 : 1);
+		},
+	);
+
+	it.each(['no skills', 'opted out', 'reader token', 'review enabled', 'pinned review'] as const)(
+		'matches new and saved MCP catalogs to the 128-tool streaming limit with %s',
+		async (mode) => {
+			const bundled = mode !== 'no skills';
+			const canDraft = mode !== 'reader token';
+			const pinned = mode === 'pinned review';
+			const writable = mode === 'review enabled' || pinned;
+			const reference = { name: 'forecast', path: 'references/metrics.md' };
+			const model = chatModel(
+				...(bundled ? [toolCallStream('load_agent_skill', reference)] : []),
+				...(pinned
+					? [
+							toolCallStream('draft_skill', {
+								name: 'analyze-variance',
+								description: 'Summarize deviations',
+								steps: ['Compare totals.'],
+							}),
+						]
+					: []),
+				textStream('Done'),
+				textStream('Follow-up'),
+			);
+			const fixture = await catalogFixture(undefined, model);
+			const { path, base, pid, integrations, addServer, create } = fixture;
+			let request = fixture.request;
+			if (mode === 'reader token') {
+				const api = fixture.tokenApi();
+				const { token } = await fixture.tokens.create(
+					{
+						name: 'reader',
+						grant: { actions: ['project.read', 'integration.read'], projects: [pid] },
+					},
+					ACTOR,
+				);
+				request = (method, path, body) =>
+					api.request(method, path, body, { authorization: `Bearer ${token}` });
+			}
+			if (bundled)
+				await integrations.create(
+					pid,
+					{
+						kind: 'agent_context',
+						name: 'guides',
+						config: {
+							allow_skill_updates_from_chat: mode !== 'opted out',
+							skills: [
+								{
+									name: reference.name,
+									content: 'Read references/metrics.md',
+									files: [{ path: reference.path, base64: btoa('Revenue after refunds') }],
+								},
+							],
+						},
+					},
+					ACTOR,
+				);
+			for (const name of ['a', 'b']) await addServer(name, fullToolList);
+			mockRemote(() => ({ tools: remoteTools() }), vi.fn());
+			const excluded = pinned ? await addServer('hidden', fullToolList) : undefined;
+			const cid = await create(
+				pinned
+					? {
+							add_repository: chatRepository().addRepository,
+							exclude_mcp_server: excluded?.id,
+						}
+					: {},
+			);
+			const browse = async (suffix: string) => {
+				const result = await expectOk(
+					await request('GET', path + suffix),
+					'conversations.listMcpServers',
+				);
+				return advertisedTools(result.servers);
+			};
+			const fresh = await browse('');
+			const saved = await browse(`?cid=${cid}`);
+			const conversation = `${base}/conversations/${cid}`;
+			const stream = await request('POST', `${conversation}/stream`, { content: 'Help' });
+			expect(stream.status).toBe(200);
+			const chunks = await stream.text();
+			if (pinned) expect(chunks).toContain('analyze-variance');
+			if (bundled)
+				expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('Revenue after refunds');
+			for (const call of model.doStreamCalls) {
+				const tools = call.tools!.map((tool) => tool.name);
+				expect(tools).toHaveLength(128);
+				expect(tools).toContain('load_chat_attachment');
+				expect(tools.includes('load_agent_skill')).toBe(bundled);
+				expect(tools.includes('draft_skill')).toBe(canDraft);
+				expect(tools.includes('propose_skill_update')).toBe(writable);
+				const external = tools.filter((name) => name.startsWith('mcp__'));
+				expect(tools.includes('read_repository_file')).toBe(pinned);
+				expect(tools.includes('list_repository_files')).toBe(pinned);
+				expect(external.some((name) => name.startsWith('mcp__hidden__'))).toBe(false);
+				if (pinned) expect(fresh).toHaveLength(external.length + 2);
+				else expect(fresh).toEqual(external);
+				expect(saved).toEqual(external);
+			}
+			await expectOk(
+				await request('POST', `${conversation}/messages`, { content: 'Follow up' }),
+				'conversations.send',
+			);
+			const tools = model.doStreamCalls.at(-1)!.tools!.map((tool) => tool.name);
+			expect(tools).toHaveLength(128);
+			expect(tools).not.toContain('draft_skill');
+			expect(tools).not.toContain('propose_skill_update');
+			expect(tools.filter((name) => name.startsWith('mcp__'))).toHaveLength(
+				saved.length + Number(writable) + Number(canDraft),
+			);
+		},
+	);
+
+	it('retains disabled and shadowed exclusions when reclaiming space at the two-scope limit', async () => {
+		const { bucket, request, base, pid, addServer, integrations, create } = await catalogFixture();
+		const org = new OrgIntegrationsStore({ bucket, registry: defaultRegistry() });
+		const inherited = await org.create(
+			{ kind: 'mcp_server', name: 'reports', config: { url: approvedUrl } },
+			ACTOR,
+		);
+		const deleted = await addServer('old');
+		const disabled = await addServer('reports');
+		const next = await addServer('new');
+		const cid = await create();
+		const service = new ConversationService(bucket);
+		const ids: string[] = [inherited.id, disabled.id, deleted.id];
+		while (ids.length < 2 * MAX_INTEGRATIONS_PER_SCOPE)
+			ids.push(`intg-${String(ids.length).padStart(16, '0')}`);
+		for (const id of ids) await service.setMcpServerExcluded(pid, ACTOR, cid, id, true);
+		expect((await service.get(pid, ACTOR, cid)).excluded_mcp_servers).toEqual(ids);
+		await integrations.delete(pid, deleted.id);
+		await integrations.update(pid, disabled.id, { enabled: false }, ACTOR);
+		const exclude = () =>
+			request('PATCH', `${base}/conversations/${cid}`, {
+				mcp_server: { id: next.id, excluded: true },
+			});
+		vi.spyOn(integrations, 'list').mockRejectedValueOnce(new Error('scan failed'));
+		await expectError(await exclude(), 500);
+		expect((await service.get(pid, ACTOR, cid)).excluded_mcp_servers).toEqual(ids);
+		const { conversation } = await expectOk(await exclude(), 'conversations.update');
+		expect(conversation.excluded_mcp_servers).toEqual([inherited.id, disabled.id, next.id]);
+	});
+
+	it('applies the server cap after exclusions and hides private lookup failures', async () => {
+		const { request, integrations, path, addServer, create } = await catalogFixture();
+		for (let i = 0; i < 17; i++) await addServer(`server-${String(i).padStart(2, '0')}`);
+		const list = vi.fn(() => ({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] }));
+		mockRemote(list, vi.fn());
+		const response = await request('GET', path);
+		expect(response.headers.get('cache-control')).toBe('private, no-store');
+		const { servers } = await expectOk(response, 'conversations.listMcpServers');
+		expect(list).toHaveBeenCalledTimes(16);
+		expect(servers.at(-1)).toMatchObject({ tools: [], issue: 'Server limit reached.' });
+		const cid = await create({ exclude_mcp_server: servers[0].id });
+		const scoped = await expectOk(
+			await request('GET', `${path}?cid=${cid}`),
+			'conversations.listMcpServers',
+		);
+		expect(scoped.servers[0]).toMatchObject({ tools: [], excluded: true });
+		expect(scoped.servers.at(-1)).toMatchObject({ tools: ['search'], issue: null });
+		expect(list).toHaveBeenCalledTimes(32);
+		await expectError(await request('GET', `${path}?cid=00000000000000000000000000`), 404);
+		expect(list).toHaveBeenCalledTimes(32);
+		vi.spyOn(integrations, 'listChatServers').mockRejectedValueOnce(
+			new Error('secret://private-config'),
+		);
+		const error = await expectError(await request('GET', path), 503);
+		expect(JSON.stringify(error)).not.toContain('private-config');
+	});
+
+	it.each(['exclude', 'disable', 'no support'] as const)(
+		'filters custom runtime discovery when settings change (%s)',
+		async (change) => {
+			const seen: string[] = [];
+			const { request, integrations, pid, base, addServer, create } = await catalogFixture({
+				capabilities: new Set(change === 'no support' ? [] : ['externalTools']),
+				async run({ tools }, host) {
+					seen.push(...Object.keys(tools).filter((key) => tools[key].source === 'external'));
+					host.emit({ type: 'text-start', id: 't' });
+					host.emit({ type: 'text-delta', id: 't', delta: 'Done' });
+					host.emit({ type: 'text-end', id: 't' });
+					return { type: 'complete' };
+				},
+			});
+			const server = await addServer('catalog');
+			const cid = await create();
+			const path = `${base}/conversations/${cid}`;
+			const list = vi.fn(async () => {
+				if (change === 'exclude')
+					await expectOk(
+						await request('PATCH', path, { mcp_server: { id: server.id, excluded: true } }),
+						'conversations.update',
+					);
+				if (change === 'disable')
+					await integrations.update(pid, server.id, { enabled: false }, ACTOR);
+				return { tools: [{ name: 'search', inputSchema: { type: 'object' } }] };
+			});
+			mockRemote(list, vi.fn());
+			const send = () => request('POST', `${path}/messages`, { content: 'Help' });
+			await expectOk(await send(), 'conversations.send');
+			expect(list).toHaveBeenCalledTimes(change === 'no support' ? 0 : 1);
+			expect(seen).toEqual([]);
+			const result = await expectOk(
+				await request('GET', `${base}/chat-mcp-servers?cid=${cid}`),
+				'conversations.listMcpServers',
+			);
+			expect(result.servers.flatMap((s) => s.tools)).toEqual([]);
+			if (change === 'no support') expect(result.servers[0].issue).toMatch(/runtime/);
+			if (change === 'exclude') expect(result.servers[0].excluded).toBe(true);
+			expect(list).toHaveBeenCalledTimes(change === 'no support' ? 0 : 1);
+		},
+	);
 
 	it('skips the integration scan when the deployment has no MCP endpoints', async () => {
 		const integrations = new ProjectIntegrationsStore({
@@ -142,23 +715,20 @@ describe('chat tool session', () => {
 		expect(env.warnings).toEqual([]);
 	});
 
-	it.each([false, true])(
-		'caps the combined catalog and reports omitted tools (skill loader: %s)',
-		async (hasSkills) => {
+	it.each([0, 1, 2, 3])(
+		'caps the combined catalog and reports omitted tools with %i skill tools',
+		async (skillToolCount) => {
 			const url = 'https://tools.example/mcp';
 			const options = { bucket: await createInitializedBucket(), registry: defaultRegistry() };
 			const org = new OrgIntegrationsStore(options);
-			const allowed = Array.from({ length: 64 }, (_, i) => ({ name: `t${i}` }));
+			const allowed = fullToolList.map((name) => ({ name }));
 			for (const name of ['a', 'b']) {
 				await org.create(
 					{ kind: 'mcp_server', name, config: { url, allowed_tools: allowed } },
 					ACTOR,
 				);
 			}
-			mockRemote(
-				() => ({ tools: allowed.map(({ name }) => ({ name, inputSchema: { type: 'object' } })) }),
-				vi.fn(),
-			);
+			mockRemote(() => ({ tools: remoteTools() }), vi.fn());
 			const env = await session(
 				{
 					integrations: new ProjectIntegrationsStore(options),
@@ -166,11 +736,11 @@ describe('chat tool session', () => {
 				},
 				undefined,
 				false,
-				{ hasSkills },
+				{ skillToolCount },
 			);
 			const names = Object.keys(env.built);
 			expect(names).toContain('list_catalog');
-			expect(names.length + Number(hasSkills)).toBe(128);
+			expect(names.length + skillToolCount).toBe(128);
 			const included = names.filter((name) => name.startsWith('mcp__'));
 			const omitted = env.warnings.map(
 				(warning) =>
@@ -272,8 +842,13 @@ describe('chat tool session', () => {
 			},
 		});
 		await env.grant(scope);
+		await env.conversations.setMcpServerExcluded(env.project.id, ACTOR, env.cid, created.id, true);
+		await expect(env.call(name, args)).rejects.toThrow('Nothing changed');
+		expect(mint).not.toHaveBeenCalled();
+		expect(dispatched).not.toHaveBeenCalled();
+		await env.conversations.setMcpServerExcluded(env.project.id, ACTOR, env.cid, created.id, false);
 		expect(await env.call(name, args)).toEqual({ content: ['found'] });
-		expect(env.tools.state.calls).toBe(1);
+		expect(env.tools.state.calls).toBe(2);
 		expect(mint).toHaveBeenCalledWith(
 			expect.objectContaining({
 				sub: `user:${ACTOR}`,
@@ -354,13 +929,15 @@ describe('chat tool session', () => {
 					}),
 				);
 				const { id } = z.object({ id: z.string() }).parse(env.chunks[index]);
-				expect(permissionBroker.decide(permissionKey(env.project.id, 'c', id), decision)).toBe(
+				expect(permissionBroker.decide(permissionKey(env.project.id, env.cid, id), decision)).toBe(
 					true,
 				);
 				return pending;
 			}
 			return {
 				...env,
+				exclude: () =>
+					env.conversations.setMcpServerExcluded(env.project.id, ACTOR, env.cid, server.id, true),
 				callWithDecision,
 				remote,
 				setEnabled: (enabled: boolean) => org.update(server.id, { enabled }, ACTOR),
@@ -420,7 +997,34 @@ describe('chat tool session', () => {
 			expect(env.built[name]).toBeUndefined();
 		});
 
-		it.each(['cancelled', 'disabled'])(
+		it.each(['excluded', 'disabled'])(
+			'does not remember a pending approval when the server is %s',
+			async (change) => {
+				const dispatch = vi.fn();
+				const env = await publisher(() => ({ tools: [draft] }), dispatch, { canPrompt: true });
+				const result = env.call(name, {});
+				await vi.waitFor(() =>
+					expect(env.chunks[0]).toMatchObject({
+						type: 'data-permission',
+						data: { status: 'open' },
+					}),
+				);
+				const { id } = z.object({ id: z.string() }).parse(env.chunks[0]);
+				if (change === 'excluded') await env.exclude();
+				else await env.setEnabled(false);
+				expect(permissionBroker.decide(permissionKey(env.project.id, env.cid, id), 'always')).toBe(
+					true,
+				);
+				await expect(result).resolves.toMatchObject({ permission: 'unavailable' });
+				expect(
+					await new ChatPermissionStore(env.api.deps.bucket).list(env.project.id, ACTOR),
+				).toEqual([]);
+				expect(dispatch).not.toHaveBeenCalled();
+				expect(env.chunks.at(-1)).toMatchObject({ data: { status: 'unavailable' } });
+			},
+		);
+
+		it.each(['cancelled', 'disabled', 'excluded'])(
 			'withholds the signed user identity when the call is %s during signing',
 			async (change) => {
 				const abort = new AbortController();
@@ -436,7 +1040,8 @@ describe('chat tool session', () => {
 				await vi.waitFor(() => expect(mint).toHaveBeenCalledOnce());
 				if (change === 'cancelled') abort.abort();
 				else {
-					await env.setEnabled(false);
+					if (change === 'excluded') await env.exclude();
+					else await env.setEnabled(false);
 					signing.resolve('signed-identity');
 				}
 				try {
@@ -500,7 +1105,13 @@ describe('chat tool session', () => {
 			expect(env.checkpoints.at(-1)).toMatchObject({ outcome: 'known' });
 		});
 
-		it.each(['integration disabled', 'integration re-enabled', 'project deleted'] as const)(
+		it.each([
+			'integration disabled',
+			'integration re-enabled',
+			'project deleted',
+			'excluded',
+			'grant revoked',
+		] as const)(
 			'stops before dispatch if access changes during re-discovery: %s',
 			async (change) => {
 				const list = vi.fn().mockResolvedValue({ tools: [draft] });
@@ -508,7 +1119,12 @@ describe('chat tool session', () => {
 				const env = await publisher(list, dispatch);
 				await env.grant();
 				list.mockImplementationOnce(async () => {
-					if (change === 'project deleted')
+					if (change === 'grant revoked') {
+						const store = new ChatPermissionStore(env.api.deps.bucket);
+						const [grant] = await store.list(env.project.id, ACTOR);
+						await store.revoke(env.project.id, ACTOR, grant.id);
+					} else if (change === 'excluded') await env.exclude();
+					else if (change === 'project deleted')
 						await env.api.deps.services.projects.deleteProject(env.project.id, ACTOR);
 					else {
 						await env.setEnabled(false);
@@ -520,6 +1136,38 @@ describe('chat tool session', () => {
 				expect(dispatch).not.toHaveBeenCalled();
 			},
 		);
+
+		it('requires new consent on a fresh session after disabling and re-enabling the same server', async () => {
+			const dispatch = vi.fn().mockResolvedValue({ content: [] });
+			const env = await publisher(() => ({ tools: [draft] }), dispatch);
+			await env.grant();
+			await env.call(name, {});
+			await env.setEnabled(false);
+			await env.setEnabled(true);
+			const next = await openToolSession(env.api.deps, principal, env.project, {
+				method: 'POST',
+				path: '/test',
+				hostname: 'localhost',
+				appBaseUrl: '',
+			});
+			onTestFinished(() => next.close());
+			const signal = new AbortController().signal;
+			await next.discoverExternal(signal, 0, env.cid);
+			const built = next.buildTools({
+				conversationId: env.cid,
+				canPrompt: false,
+				signal,
+				emit: vi.fn(),
+				turn: {
+					assistantMessageId: 'b',
+					stopSignal: signal,
+					saveParts: vi.fn(),
+					checkpoint: vi.fn(),
+				},
+			});
+			expect(await built[name].execute({}, 'second')).toMatchObject({ permission: 'unavailable' });
+			expect(dispatch).toHaveBeenCalledOnce();
+		});
 
 		it('checks the shared turn budget before reconnecting to the publisher', async () => {
 			const list = vi.fn().mockResolvedValue({ tools: [draft] });

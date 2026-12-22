@@ -4,25 +4,52 @@ import {
 	ChatPermissionStore,
 	ChatTurnStoppedError,
 	ConversationService,
+	isPinnedRepository,
 } from '@marimo-hub/core/chat';
-import type { ChatUpload, Conversation, PermissionDecision } from '@marimo-hub/core/chat';
-import { withAbortSignal } from '@marimo-hub/core';
-import type { NotebookId } from '@marimo-hub/core';
-import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
+import type {
+	ChatRepository,
+	ChatRepositorySelection,
+	ChatUpload,
+	Conversation,
+	ConsentDecision,
+	TurnContext,
+} from '@marimo-hub/core/chat';
+import { isRecord } from '@marimo-hub/core/validation';
+import { deadlineSignal, resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import type { NotebookId, Project } from '@marimo-hub/core';
+import { DomainError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { logEvent } from '../log';
-import type { StartRequestContext } from '../mcp/server';
 import { withRequestMemo } from '../requestMemo';
 import { loadAuthorizedNotebookMeta } from '../shared';
-import { authorizeConversation, chatPrincipalDeadline } from './access';
+import {
+	chatIntegrationManagement,
+	authorizeChatCatalog,
+	authorizeConversation,
+	chatPrincipalDeadline,
+} from './access';
 import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
-import { loadChatAgentContext } from './skills';
+import { skillToolDefinitions } from './permissions/skillReview';
+import {
+	skillHistoryAccess,
+	filterSkillHistory,
+	withoutSkillReview,
+	loadChatAgentContext,
+	skillToolCount,
+} from './skills';
+import { authorizeSkillUpdate, proposeSkillUpdateTool } from './skillUpdate';
+import { discoverChatServers } from './externalServers';
 import { openToolSession } from './tools';
 import { startChatTrace } from './tracing';
 import type { ChatTrace } from './tracing';
+import { INFERENCE_CAPABILITIES, inferenceRuntime } from './inference';
+import { requireCapability } from './runtime';
+import type { ChatSelections } from './runtime';
+import type { AddRepository } from './schemas';
+import { checkRepositoryAccess, verifyRepository } from './repositories';
 import { runTurn } from './turn';
 
 export { assertConversationPrincipal, chatAvailable } from './access';
@@ -41,11 +68,30 @@ export async function listConversations(input: ConversationOperationContext) {
 	return { conversations: await conversations(input.deps).list(input.pid, input.principal.id) };
 }
 
+async function conversationResult(input: ConversationOperationContext, conversation: Conversation) {
+	const hasReviews = conversation.messages.some(({ parts }) =>
+		parts.some(
+			(part) =>
+				(part.type === 'data-permission' && part.data.skill_review) ||
+				(part.type === 'dynamic-tool' && part.toolName === proposeSkillUpdateTool.name),
+		),
+	);
+	const hasSkills = conversation.messages.some(
+		({ metadata }) => metadata.requested_skills || metadata.loaded_skills || metadata.skill_issue,
+	);
+	if (!hasSkills && !hasReviews) return { conversation };
+	const access = await skillHistoryAccess(input, hasReviews);
+	if (access.catalog && (!hasReviews || access.reviews)) return { conversation };
+	const messages = conversation.messages.map((message) => filterSkillHistory(message, access));
+	return { conversation: { ...conversation, messages } };
+}
+
 export async function getConversation(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
-	return {
-		conversation: await conversations(input.deps).get(input.pid, input.principal.id, input.cid),
-	};
+	return conversationResult(
+		input,
+		await conversations(input.deps).get(input.pid, input.principal.id, input.cid),
+	);
 }
 
 export async function getChatAttachment(
@@ -60,13 +106,78 @@ export async function getChatAttachment(
 	);
 }
 
-export async function createConversation(input: ConversationOperationContext & { title?: string }) {
-	await authorizeConversation(input);
+function openChatSession(
+	{ deps, principal, pid, cid, appBaseUrl }: ConversationOperationContext & { cid?: string },
+	project: Project,
+	signal: AbortSignal,
+	method: 'GET' | 'POST',
+) {
+	return openToolSession(deps, principal, project, {
+		attachmentContext: { pid, cid },
+		method,
+		path:
+			method === 'GET'
+				? `/projects/${pid}/chat-mcp-servers`
+				: `/projects/${pid}/conversations/${cid}/messages`,
+		hostname: appBaseUrl ? new URL(appBaseUrl).hostname : 'localhost',
+		appBaseUrl: appBaseUrl ?? '',
+		signal,
+	});
+}
+
+export async function listChatMcpServers(input: ConversationOperationContext & { cid?: string }) {
+	const { deps, principal, pid, cid } = input;
+	const project = await authorizeChatCatalog(input);
+	const signal = input.signal ?? new AbortController().signal;
+	const session = await openChatSession(input, project, signal, 'GET');
+	try {
+		const context = await loadChatAgentContext(input);
+		const supported = (deps.ai?.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES).has(
+			'externalTools',
+		);
+		const skills = resolveChatSkills(context?.skills, deps.deploymentSkills);
+		// The picker previews a streaming turn, which can request approval.
+		const skillTools = await skillToolDefinitions(deps, principal, project, context?.skills);
+		const { catalog } = await discoverChatServers(
+			deps,
+			pid,
+			principal,
+			signal,
+			session.definitions,
+			skillToolCount(skills, skillTools),
+			{ mode: 'browse', cid, supported },
+		);
+		const fresh = withRequestMemo(deps);
+		const current = await authorizeChatCatalog({ ...input, deps: fresh });
+		const manage = await chatIntegrationManagement(fresh, principal, current);
+		return {
+			can_create: !!deps.integrations && manage.project,
+			servers: catalog.map((server) => ({
+				...server,
+				can_manage: manage[server.scope],
+			})),
+		};
+	} finally {
+		await session.close();
+	}
+}
+
+export async function createConversation(
+	input: ConversationOperationContext & {
+		title?: string;
+		exclude_mcp_server?: string;
+		add_repository?: AddRepository;
+	},
+) {
+	if (input.exclude_mcp_server) await authorizeChatCatalog(input);
+	else await authorizeConversation(input);
 	return {
 		conversation: await conversations(input.deps).create(
 			input.pid,
 			input.principal.id,
 			input.title,
+			input.exclude_mcp_server,
+			input.add_repository && (await verifyRepository(input, input.add_repository)),
 		),
 	};
 }
@@ -78,9 +189,44 @@ export async function deleteConversation(input: ConversationOperationContext & {
 }
 
 export async function updateConversation(
-	input: ConversationOperationContext & { cid: string; working_notebook: NotebookId | null },
+	input: ConversationOperationContext & { cid: string } & (
+			| { add_repository: AddRepository }
+			| { remove_repository: ChatRepository }
+			| { working_notebook: NotebookId | null }
+			| { mcp_server: { id: string; excluded: boolean } }
+		),
 ) {
+	if ('mcp_server' in input) {
+		await authorizeChatCatalog(input);
+		return conversationResult(
+			input,
+			await conversations(input.deps).setMcpServerExcluded(
+				input.pid,
+				input.principal.id,
+				input.cid,
+				input.mcp_server.id,
+				input.mcp_server.excluded,
+				input.deps.integrations,
+			),
+		);
+	}
 	const project = await authorizeConversation(input);
+	if ('add_repository' in input || 'remove_repository' in input) {
+		const remove = 'remove_repository' in input;
+		const pin = remove
+			? input.remove_repository
+			: await verifyRepository(input, input.add_repository);
+		return conversationResult(
+			input,
+			await conversations(input.deps).setRepository(
+				input.pid,
+				input.principal.id,
+				input.cid,
+				pin,
+				remove,
+			),
+		);
+	}
 	if (input.working_notebook !== null)
 		await loadAuthorizedNotebookMeta(
 			input.deps,
@@ -89,25 +235,23 @@ export async function updateConversation(
 			input.principal,
 			'project.read',
 		);
-	return {
-		conversation: await conversations(input.deps).setWorkingNotebook(
+	return conversationResult(
+		input,
+		await conversations(input.deps).setWorkingNotebook(
 			input.pid,
 			input.principal.id,
 			input.cid,
 			input.working_notebook,
 		),
-	};
+	);
 }
 
 export async function dismissContinuation(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
-	return {
-		conversation: await conversations(input.deps).dismissContinuation(
-			input.pid,
-			input.principal.id,
-			input.cid,
-		),
-	};
+	return conversationResult(
+		input,
+		await conversations(input.deps).dismissContinuation(input.pid, input.principal.id, input.cid),
+	);
 }
 
 /** Stop the running turn wherever it runs: locally at once, elsewhere through the claim flag. */
@@ -118,8 +262,8 @@ export async function stopConversation(input: ConversationOperationContext & { c
 		input.principal.id,
 		input.cid,
 	);
-	const local = stopLiveTurn(input.pid, input.cid, new ChatTurnStoppedError());
-	return { stopped: durable || local };
+	if (durable) stopLiveTurn(input.pid, input.cid, new ChatTurnStoppedError());
+	return { stopped: durable };
 }
 
 const DECISION_RETRY = { attempts: 10, delayMs: 200 };
@@ -130,7 +274,7 @@ const DECISION_RETRY = { attempts: 10, delayMs: 200 };
  * card to land before calling the request closed.
  */
 export async function decidePermission(
-	input: ConversationOperationContext & { cid: string; rid: string; decision: PermissionDecision },
+	input: ConversationOperationContext & { cid: string; rid: string; decision: ConsentDecision },
 ) {
 	await authorizeConversation(input);
 	const service = conversations(input.deps);
@@ -142,14 +286,18 @@ export async function decidePermission(
 			input.cid,
 			input.rid,
 			input.decision,
+			() => authorizeSkillUpdate(input),
 		);
 		if (outcome !== 'missing') break;
 		input.signal?.throwIfAborted();
 		await input.deps.sleep(DECISION_RETRY.delayMs);
 	}
 	const accepted = outcome === 'accepted';
-	if (accepted)
-		permissionBroker.decide(permissionKey(input.pid, input.cid, input.rid), input.decision);
+	if (accepted) {
+		const { pid, cid, rid, decision } = input;
+		const key = typeof decision === 'object' ? decision.review_id : rid;
+		permissionBroker.decide(permissionKey(pid, cid, key), decision);
+	}
 	return { accepted, ...(accepted ? {} : { reason: 'closed' as const }) };
 }
 
@@ -177,6 +325,7 @@ export interface TurnInput extends ConversationOperationContext {
 	cid: string;
 	content?: string;
 	attachments?: ChatUpload[];
+	selections?: ChatSelections;
 	resume?: boolean;
 	acknowledgeUncertain?: boolean;
 	/** Whether the caller can show consent cards and wait for answers. */
@@ -200,33 +349,33 @@ function streamErrorText(error: unknown): string {
  */
 export async function executeTurn(input: TurnInput): Promise<{ conversation: Conversation }> {
 	const { deps, principal, pid, cid } = input;
-	const project = await authorizeConversation(input);
+	const selections = input.selections ?? {};
+	const project = selections.skills?.length
+		? await authorizeChatCatalog(input)
+		: await authorizeConversation(input);
 	const ai = deps.ai!;
-	const model = ai.languageModel!;
+	const capabilities = ai.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES;
+	if (selections.repositories?.length) {
+		requireCapability(capabilities, 'repositories');
+		if (!ai.chatRuntime)
+			throw new ValidationError('Select pinned repositories on the conversation');
+	}
+	if (selections.skills?.length) requireCapability(capabilities, 'skills');
+	if (input.attachments?.length) requireCapability(capabilities, 'attachments');
 	const chat = ai.chat ?? DEFAULT_CHAT_CONFIG;
 	const taskTimeoutMs = chat.taskTimeoutSeconds * 1000;
 	const service = conversations(deps, Math.min(960_000, Math.max(60_000, taskTimeoutMs + 60_000)));
 	const controller = new AbortController();
-	const request: StartRequestContext = {
-		attachmentContext: { pid, cid },
-		method: 'POST',
-		path: `/projects/${pid}/conversations/${cid}/messages`,
-		hostname: input.appBaseUrl ? new URL(input.appBaseUrl).hostname : 'localhost',
-		appBaseUrl: input.appBaseUrl ?? '',
-		signal: controller.signal,
-	};
 	let trace: ChatTrace | undefined;
 	let outcome: Parameters<ChatTrace['finish']>[0] = 'error';
-	const session = await openToolSession(deps, principal, project, request);
+	const session = await openChatSession(input, project, controller.signal, 'POST');
 	try {
-		const complete = async (
-			messages: Conversation['messages'],
-			turn: Parameters<Parameters<ConversationService['send']>[4]>[1],
-		) => {
+		const complete = async (messages: Conversation['messages'], turn: TurnContext) => {
 			const deadline = Math.max(
 				0,
 				Math.min(taskTimeoutMs, chatPrincipalDeadline(principal) - Date.now()),
 			);
+			const deadlineMs = Date.now() + deadline;
 			input.onStarted?.();
 			const live = registerLiveTurn(pid, cid, controller);
 			const onClientAbort = () =>
@@ -268,12 +417,29 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				};
 				let parts: Awaited<ReturnType<typeof runTurn>>;
 				try {
+					const agentContext = await loadChatAgentContext({ deps, pid, signal });
+					if (turn.selections?.skills?.length)
+						await authorizeChatCatalog({ ...input, deps: withRequestMemo(deps), signal });
 					parts = await runTurn({
-						telemetry: trace,
+						principal,
+						pid,
 						deps,
-						model,
+						runtime:
+							ai.chatRuntime ??
+							inferenceRuntime({
+								model: ai.languageModel!,
+								providerOptions: ai.chatProviderOptions,
+								trace: { project_id: pid, conversation_id: cid },
+								telemetry: trace,
+							}),
+						deadlineMs,
 						context,
-						agentContext: await loadChatAgentContext({ deps, pid, signal }),
+						agentContext,
+						authorizeSkillLoad: async (explicit, signal) => {
+							if (!explicit) return (await skillHistoryAccess({ ...input, signal })).catalog;
+							await authorizeChatCatalog({ ...input, deps: withRequestMemo(deps), signal });
+							return true;
+						},
 						readAttachment: (id) => service.attachment(pid, principal.id, cid, id),
 						messages,
 						turn,
@@ -281,26 +447,24 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						signal,
 						createdAt: new Date().toISOString(),
 						publish,
-						trace: { project_id: pid, conversation_id: cid },
-						buildTools: (emit) =>
-							session.buildTools({
-								telemetry: trace,
-								turn,
-								conversationId: cid,
-								canPrompt: input.canPrompt ?? false,
-								signal,
-								emit,
-								onNotebookCreated: async (notebookId) => {
-									const latest = await service.get(pid, principal.id, cid);
-									if (latest.working_notebook) return;
-									await service.setWorkingNotebook(pid, principal.id, cid, notebookId);
-									publish({
-										type: 'data-working-notebook',
-										data: { notebook_id: notebookId },
-										transient: true,
-									});
-								},
-							}),
+						toolContext: {
+							telemetry: trace,
+							conversationId: cid,
+							canPrompt: input.canPrompt ?? false,
+							...(input.canPrompt
+								? await skillToolDefinitions(deps, principal, project, agentContext?.skills)
+								: {}),
+							onNotebookCreated: async (notebookId) => {
+								const latest = await service.get(pid, principal.id, cid);
+								if (latest.working_notebook) return;
+								await service.setWorkingNotebook(pid, principal.id, cid, notebookId);
+								publish({
+									type: 'data-working-notebook',
+									data: { notebook_id: notebookId },
+									transient: true,
+								});
+							},
+						},
 					});
 				} catch (error) {
 					if (!(error instanceof ChatTurnStoppedError))
@@ -317,8 +481,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						throw controller.signal.reason;
 					throw new UnavailableError(STREAM_FAILURE);
 				}
-				// Access may have changed during a long turn; never publish an answer the
-				// caller could no longer have asked for. A fresh scope skips the turn-start context.
+				// A fresh memo observes revocations since the turn began.
 				await authorizeConversation({ ...input, deps: withRequestMemo(deps), signal });
 				return parts;
 			} catch (error) {
@@ -336,18 +499,36 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				controller.abort();
 			}
 		};
+		const authorizeRepositories = async (pins: readonly ChatRepositorySelection[]) => {
+			requireCapability(capabilities, 'repositories');
+			const signal = deadlineSignal(taskTimeoutMs, input.signal);
+			for (const pin of pins) {
+				if (isPinnedRepository(pin))
+					await checkRepositoryAccess({ ...input, deps: withRequestMemo(deps), signal }, pin);
+				else if (!ai.chatRuntime)
+					throw new ValidationError('Select pinned repositories on the conversation');
+			}
+		};
+		const options = {
+			selections,
+			readOnlyToolNames: session.readOnlyToolNames,
+			authorizeRepositories,
+		};
 		const conversation = input.resume
 			? await service.resume(pid, principal.id, cid, complete, {
+					...options,
 					acknowledgeUncertain: input.acknowledgeUncertain,
-					readOnlyToolNames: session.readOnlyToolNames,
 				})
 			: await service.send(pid, principal.id, cid, input.content ?? '', complete, {
+					...options,
 					attachments: input.attachments,
-					readOnlyToolNames: session.readOnlyToolNames,
 				});
 		trace?.turnOutput(conversation.messages.at(-1));
 		outcome = conversation.continuation ? 'paused' : 'complete';
-		return { conversation };
+		return await conversationResult(
+			input.detachClient ? { ...input, signal: undefined } : input,
+			conversation,
+		);
 	} finally {
 		trace?.finish(outcome);
 		await session.close();
@@ -383,12 +564,46 @@ export function streamTurn(input: Omit<TurnInput, 'publish' | 'onStarted' | 'det
 		onError: streamErrorText,
 	});
 	done.promise.catch(() => {});
-	return { stream, started: started.promise, done: done.promise };
+	return { stream: filterSkillStream(input, stream), started: started.promise, done: done.promise };
 }
 
 /** Re-attach to the turn running here for this conversation, or null when none runs here. */
 export async function reconnectTurn(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
 	await conversations(input.deps).get(input.pid, input.principal.id, input.cid);
-	return subscribeLiveTurn(input.pid, input.cid);
+	const stream = subscribeLiveTurn(input.pid, input.cid);
+	return stream && filterSkillStream(input, stream);
+}
+
+function filterSkillStream(
+	input: ConversationOperationContext,
+	stream: ReadableStream<UIMessageChunk>,
+) {
+	return stream.pipeThrough(
+		new TransformStream<UIMessageChunk, UIMessageChunk>({
+			async transform(chunk, controller) {
+				if (
+					chunk.type === 'message-metadata' &&
+					isRecord(chunk.messageMetadata) &&
+					'loaded_skills' in chunk.messageMetadata &&
+					!(await skillHistoryAccess(input)).catalog
+				)
+					return;
+				if (
+					chunk.type === 'data-permission' &&
+					isRecord(chunk.data) &&
+					chunk.data.skill_review &&
+					!(await skillHistoryAccess(input, true)).reviews
+				)
+					return controller.enqueue({ ...chunk, data: withoutSkillReview(chunk.data) });
+				if (
+					(chunk.type === 'tool-input-available' || chunk.type === 'tool-input-error') &&
+					chunk.toolName === proposeSkillUpdateTool.name &&
+					!(await skillHistoryAccess(input, true)).reviews
+				)
+					return controller.enqueue({ ...chunk, input: '[Redacted or omitted]' });
+				controller.enqueue(chunk);
+			},
+		}),
+	);
 }

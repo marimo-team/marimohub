@@ -112,24 +112,17 @@ Chat rechecks your account and project permissions before contacting the model, 
 [Data previews](./mcp.md#discover-data) ask first because they can start compute and send
 data to the model provider.
 
-Chat rejects code or source over 20,000 characters so the consent card can show it
-in full. **Always allow** saves your approval for one tool in this project, including
-`execute_code` and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query` ask every time.
+Standard consent cards show up to 20,000 characters of code or source. Chat rejects
+longer inputs. [Skill updates](#chat-skills) have a separate full-file review.
+**Always allow** saves approval for one tool in this project, including `execute_code`
+and `execute_shell`. Irreversible actions, `create_branch_notebook`, and `run_query`
+ask every time.
 
-For [external MCP tools](./integrations.md#mcp-server), the card shows the server,
-destination, tool, and arguments with credentials masked. Unannotated tools use per-tool
-approval. Tools marked read-only share one approval per server. Tools marked destructive
-always prompt. Editing the integration requires fresh consent. Manage approvals under
-**Permissions** in chat or with `project_conversations`.
-
-Hub and external tools share a limit of 24 calls per turn. If discovery fails,
-chat names the unavailable server and continues.
-
-Replies keep running if the browser disconnects: a reload re-attaches to the live
-stream on the same instance and otherwise shows the saved progress. Stop requests and
-consent decisions are written to the conversation record, so they reach the instance
-running the turn without session affinity. A stopped or interrupted reply leaves a
-saved task to continue or dismiss.
+Replies can keep running after a disconnect. Reload to reconnect or see saved
+progress. For an interrupted reply, **Continue task** uses saved results,
+attachments and skill selections. If a write may have completed, check the
+affected resource before choosing **Review and continue**. Stop requests
+and permission decisions work across server instances.
 
 If Python execution fails, the model receives up to the last 3,000 characters of
 redacted stderr, including any traceback there. The transcript shows a short error summary.
@@ -151,27 +144,173 @@ Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` t
 change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
 field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
 
+### GitHub repositories in chat
+
+Choose **+ (Add context) → GitHub repository**. [Connect GitHub](./syncing.md#configuration-and-account-connection),
+enter `owner/repository` or a GitHub URL, then select a branch or enter a full
+commit SHA. Choose up to eight files or folders, or **Pin entire repository**.
+Chat can read files up to 32 folders deep.
+
+Each private chat keeps up to four pins across reloads. The commit shown on
+a chip stays fixed when the branch moves. Remove the chip to stop using it,
+then select the branch again to follow a newer commit. Resumed tasks use only
+their original pins that are still attached. Queued messages use the pins on
+the conversation when they send. If GitHub access expires, reconnect or
+remove the unavailable pin before retrying.
+
+**Private source can reach the configured model.** Hub rechecks access on each
+read and keeps GitHub credentials on the server. It masks common secrets and
+omits indented credential blocks. Exclude sensitive files because these checks
+can miss private data. Removing a pin leaves earlier answers and quoted code intact.
+
+Chat treats source as untrusted. It can list folders and read up to 16 KiB of
+UTF-8 text per file, flagging truncated results. It skips symlinks, submodules,
+binary files and files over 256 KiB. Pins grant no permission to run commands,
+edit files, push or publish.
+
+### MCP servers in chat
+
+Choose **+ (Add context) → MCP servers** to search by server or tool name.
+**Exclude from this chat** skips the server during discovery and blocks calls,
+including on resumed tasks. Exclusions stay with this conversation even if a
+manager disables and re-enables the server. Select **Include in this chat** to
+restore discovery. Chat skips unavailable servers and shows a warning.
+
+Managers can use **Add server** to create a project [integration](./integrations.md#mcp-server)
+or **Edit server** to change a shared project or organization integration.
+Both actions preserve the draft.
+
+Including a server grants no approvals. Consent cards show the server, destination,
+tool and arguments with credentials masked. Read-only tools share approval per
+server. Unannotated tools need per-tool approval and destructive tools ask every
+time. Editing the integration requires fresh consent. Manage approvals under
+**Permissions** or with `project_conversations`.
+
+Chat reserves space for Hub tools, including skill and repository reads, before
+adding MCP tools to the 128-tool catalog. The picker flags omitted tools.
+All tools share a limit of 24 calls per turn.
+
+Browsing and changing exclusions require `integration.read` on the project.
+`GET /api/v1/projects/{pid}/chat-mcp-servers?cid={cid}` lists enabled servers
+and allowed tool names. Omit `cid` for a new chat. Pass a returned server ID
+as `exclude_mcp_server` when creating a conversation, or send
+`{"mcp_server":{"id":"…","excluded":true}}` to
+`PATCH /api/v1/projects/{pid}/conversations/{cid}`. Use `false` to include it again.
+
 ### Chat skills
 
-Each turn combines [project and org instructions and skills](./surfaces.md#shared-instructions-and-skills)
-with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
-each skill name and optional YAML description and can load the full `SKILL.md`
-with `load_agent_skill`. **Keep secrets out of skill files.** The model can use
-a skill even when you cannot read its instructions directly. Deployment rules and
-tool permissions still apply. Claude Code and OpenCode settings apply only to sandbox agents.
+Choose **+ (Add context) → Skills**, open a result and select **Use skill**.
+Or type `/`, use the arrow keys and press Enter. Escape keeps the text.
+Select up to 16 skills per message. Click a chip to remove it.
 
-`GET /api/v1/projects/{pid}/chat-skills` lists the same skills with their sources,
-revisions, runtime requirements and access flags. The catalog omits bodies and
-sandbox paths. It returns `null` for missing or potentially sensitive descriptions
-and for every skill you cannot read. Duplicate names block the catalog and the
-turn until you rename or disable a conflicting source.
+#### Save a workflow as a skill
+
+Project managers can choose **Save as skill** on an answer or ask Chat to
+draft a skill. Choose **Review draft** to open a suggestion or **Decline** to
+set it aside for later. Saving adds one skill and preserves existing skills,
+bundled files and shared settings. It does not require opting in to assistant edits.
+
+1. Check similar skills and choose an active project **Agent context** integration
+   or create one. Use a unique skill name. A matching name never replaces a skill.
+2. Review the name, description and Markdown. Chat filters attachment and
+   pinned file names, but it can miss private details or omit useful steps.
+   Replace sensitive details with general instructions. Detected credential
+   assignments block saving.
+3. Confirm your review and choose **Save skills** to share with everyone in the
+   project. Chat checks manager access again. **Cancel** leaves the project unchanged.
+4. Choose **Use** to add the saved skill to your next message without sending it.
+
+#### Manage skills
+
+Managers can also choose **New skill**, [**Import skills**](./integrations.md#import-skills)
+or **Manage skills** in the picker. To edit a project skill, open it and select
+**Edit**. Changes apply to the next chat turn and new sandboxes.
+
+Saving changes the revision of every skill in the integration. Chat refreshes
+unchanged selections from the version you opened. Changes to supporting files
+count as edits. Remove or reselect flagged skills before sending.
+
+#### Selected and loaded skills
+
+**Requested** shows your selections. **Loaded** includes skills the assistant
+discovered on its own. **Recently used** lists up to three loaded skills.
+
+Queued messages keep their files and skill revisions. If a skill changes or
+disappears, remove or reselect it before sending again. If the instructions
+exceed the context limit, select fewer skills. Chat keeps rejected requests in
+the transcript and excludes them from unrelated follow-ups.
+
+If Chat can’t create the conversation or rejects a selection, it restores the
+message to an empty composer. If you’ve started another draft, clear it and
+choose **Restore draft** to recover the text, files and skills without sending.
+Check the conversation before resending if delivery is uncertain. For other
+confirmed rejections before a turn starts, **Retry message** resends the
+submission without replacing your newer draft.
+
+#### Skill access and discovery
+
+Each turn combines [project and org skills](./surfaces.md#shared-instructions-and-skills)
+with [deployment skills](#ship-deployment-skills-with-your-images). The model sees
+names and optional YAML descriptions. It can load the full `SKILL.md` with
+`load_agent_skill` even when you cannot read it directly. **Keep secrets out of
+skill files.** Deployment rules and tool permissions still apply. Claude Code and
+OpenCode settings apply only to sandbox agents.
+
+`GET /api/v1/projects/{pid}/chat-skills` lists sources, revisions, runtime
+requirements and access flags. It omits instructions and sandbox paths.
+Missing, potentially sensitive and restricted descriptions return `null`.
+Duplicate names block both the catalog and chat turns until you rename or
+disable a conflicting source.
+
+For conversation `/messages` or `/stream` requests, pass each skill’s
+`name`, `ref` and `revision` from the catalog in the `selections.skills` array.
+Explicit selection and skill metadata in transcripts and streams require
+`integration.read`. Automatic discovery works without this grant.
 
 When `access.can_read` is true, use the returned `ref` with
 `GET /api/v1/projects/{pid}/chat-skills/{ref}` to read the current instructions.
 The server rechecks your permissions and clearance after loading integrations.
 Project members can read project skills, project managers can also read inherited
 skills, and super admins can read deployment skills. Token grants can further
-restrict access. Chat cannot edit skills.
+restrict access. Manual edits require `integration.manage` and do not grant
+the assistant permission to edit skills.
+
+List reference paths in `SKILL.md`. The model can request one text file with
+`load_agent_skill` by passing the skill name and a `path` such as
+`references/metrics.md`. The hub checks your read access and the turn’s
+revision on every request.
+
+The catalog’s `runtime_warnings` flag assets that require a sandbox and
+imported scripts that cannot run. A `script_execution` requirement grants
+no permission.
+
+#### Review an assistant edit
+
+When `access.chat_writable` is true, ask Chat to update an existing project skill.
+The `propose_skill_update` tool requires an [opted-in integration](./integrations.md#chat-updates)
+and permission to read and manage it. Org and deployment skills are read-only in Chat.
+
+Check the source, reason, and full `SKILL.md` diff (up to 64 KiB per file).
+The change affects everyone in the project. Choose **Reject**, **Edit**, or
+**Approve update**. After editing, select **Review changes** to see the new diff.
+Approval applies once to the exact text shown. Editing keeps the original deadline.
+
+To answer a skill review, use
+`POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review`.
+Only the conversation owner can view or answer the review. The credential used
+for each request needs both `integration.read` and `integration.manage` on the
+project. With fewer grants, transcripts and streams show the permission status
+but omit the diff and proposal reason.
+Send the current `review_id` and an `action` of `approve`, `reject`, or `edit`.
+For `edit`, include the full replacement `content`. Review the new diff and use
+its new `review_id` to approve it. Ordinary permission decisions cannot approve skills.
+
+Chat rechecks access, opt-in, and the integration revision before saving. If the
+skill changes or disappears, request a fresh proposal. Stopping before publication
+cancels the change. Once publication starts, Stop can only prevent further work.
+
+Chat shows the saved version and refreshes the catalog. The model can load the
+updated skill in the same turn. Both files stay in the private conversation.
 
 ### Ship deployment skills with your images
 

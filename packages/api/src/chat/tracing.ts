@@ -1,3 +1,4 @@
+import { draftSkillTool } from '@marimo-hub/core/chat/skill-draft';
 import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai';
 import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
@@ -46,12 +47,38 @@ type MessagePart =
 	| Extract<LanguageModelCallStartEvent['messages'][number]['content'], unknown[]>[number]
 	| LanguageModelCallEndEvent['content'][number];
 
+function traceToolResult(name: string, result: unknown) {
+	if (name === 'read_repository_file' || name === 'list_repository_files')
+		return '[Repository data omitted]';
+	if (name === 'load_agent_skill') return '[Skill data omitted]';
+	return result;
+}
+
 function tracePart(part: MessagePart): Record<string, unknown>[] {
 	if (part.type === 'text') return [textPart(part.text)];
 	if (part.type === 'tool-call')
-		return [{ type: 'tool_call', id: part.toolCallId, name: part.toolName, arguments: part.input }];
-	if (part.type === 'tool-result')
-		return [{ type: 'tool_call_response', id: part.toolCallId, response: part.output }];
+		return [
+			{
+				type: 'tool_call',
+				id: part.toolCallId,
+				name: part.toolName,
+				arguments:
+					part.toolName === draftSkillTool
+						? {}
+						: part.toolName === 'propose_skill_update'
+							? '[Skill proposal omitted]'
+							: part.input,
+			},
+		];
+	if (part.type === 'tool-result') {
+		return [
+			{
+				type: 'tool_call_response',
+				id: part.toolCallId,
+				response: traceToolResult(part.toolName, part.output),
+			},
+		];
+	}
 	return [];
 }
 
@@ -164,7 +191,7 @@ export class ChatTrace {
 		if (this.captureContent) span.attributes['gen_ai.tool.call.arguments'] = encodeContent(args);
 		return (outcome: 'complete' | 'error' | 'uncertain', result?: unknown) => {
 			if (this.captureContent && result !== undefined)
-				span.attributes['gen_ai.tool.call.result'] = encodeContent(result);
+				span.attributes['gen_ai.tool.call.result'] = encodeContent(traceToolResult(name, result));
 			span.end = Date.now();
 			span.failed = outcome !== 'complete';
 			span.attributes['marimohub.tool.outcome'] = outcome;

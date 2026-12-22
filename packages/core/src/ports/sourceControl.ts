@@ -155,10 +155,15 @@ const directory = z.strictObject({
 	path: z.string().default(''),
 });
 
-export const RepositorySelectionSchema = z.union([
+export const RepositoryNavigationSchema = z.union([
 	z.object({ operation: z.literal('branches'), page }),
 	directory.extend({ commit, page }),
 	directory.extend({ branch: z.string().min(1), page: z.literal(1).default(1) }),
+]);
+export type RepositoryNavigation = z.infer<typeof RepositoryNavigationSchema>;
+
+export const RepositorySelectionSchema = z.union([
+	...RepositoryNavigationSchema.options,
 	z.object({
 		operation: z.literal('dependencies'),
 		commit,
@@ -186,12 +191,29 @@ export interface DependencyInspection {
 	warnings: string[];
 }
 
-export interface WorkingBranchWriter {
-	browse?(input: {
+export const MAX_REPOSITORY_FILE_BYTES = 256 * 1024;
+
+export type RepositoryFileResult =
+	| { status: 'ok'; bytes: Uint8Array }
+	| { status: 'missing' | 'unsupported' | 'too_large' };
+
+export interface RepositoryReader {
+	browse(input: {
 		repository: string;
 		selection: RepositorySelection;
 		signal?: AbortSignal;
 	}): Promise<RepositoryBrowseResult>;
+	/** Read a regular file at a full commit without following links or fetching a checkout. */
+	readFile(input: {
+		repository: string;
+		commit: string;
+		path: string;
+		signal?: AbortSignal;
+	}): Promise<RepositoryFileResult>;
+}
+
+export interface WorkingBranchWriter {
+	browse?: RepositoryReader['browse'];
 	/** Existing refs are a conflict, even when they point at fromCommit. */
 	createBranch(input: {
 		repository: string;
@@ -403,6 +425,12 @@ export interface SourceControlRegistry {
 		actor?: PublicationActor,
 	): SourceControlPublisher | undefined;
 	publicationActor?(provider: string, userId: UserId): Promise<PublicationActor>;
+	/** Resolve a fresh connected account for one operation. Never substitute installation access. */
+	getUserRepositoryReader?(
+		provider: string,
+		projectId: ProjectId,
+		userId: UserId,
+	): Promise<RepositoryReader | undefined>;
 	getReader(provider: string, projectId?: ProjectId): SourceControlReader | undefined;
 	/** Provider ids that can publish change requests. */
 	publisherProviders(): readonly string[];

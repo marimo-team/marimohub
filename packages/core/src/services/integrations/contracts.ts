@@ -71,6 +71,7 @@ export interface ResolvedAgentContext {
 }
 
 export interface ChatMcpServer {
+	scope: 'project' | 'org';
 	id: IntegrationId;
 	name: string;
 	revision: string;
@@ -85,6 +86,11 @@ export interface ChatTraceRecipient {
 	id: IntegrationId;
 	revision: string;
 	open(allowedEndpoints: readonly string[]): Promise<ChatTraceDestination>;
+}
+
+export interface IntegrationPublication {
+	beforePublish(): Promise<void>;
+	onUncertain?(): void;
 }
 
 /** Application service for project integrations and inherited organization integrations. */
@@ -118,6 +124,7 @@ export interface ProjectIntegrationsService {
 		input: UpdateIntegrationInput,
 		actor: UserId,
 		expectedVersion?: string,
+		publication?: IntegrationPublication,
 	): Promise<IntegrationDetail>;
 	/** Returns false when the integration was already absent. */
 	delete(projectId: ProjectId, id: IntegrationId, expectedVersion?: string): Promise<boolean>;

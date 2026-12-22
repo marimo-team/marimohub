@@ -3568,6 +3568,38 @@ components:
         - items
         - partial
         - coverage
+    ChatMcpServerSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        scope:
+          type: string
+          enum:
+            - project
+            - org
+        can_manage:
+          type: boolean
+        excluded:
+          type: boolean
+        tools:
+          type: array
+          items:
+            type: string
+        issue:
+          type:
+            - string
+            - 'null'
+      required:
+        - id
+        - name
+        - scope
+        - can_manage
+        - excluded
+        - tools
+        - issue
     ChatSkillSummary:
       type: object
       properties:
@@ -3614,7 +3646,8 @@ components:
                 - kind
         revision:
           type: string
-          description: Integration version or deployment manifest digest.
+          description: Version shared by all skills in the integration, or a deployment
+            manifest digest.
         access:
           type: object
           properties:
@@ -3626,17 +3659,25 @@ components:
               description: The caller can manage the source integration.
             chat_writable:
               type: boolean
-              description: Whether chat may edit this skill.
+              description: Chat can propose an update to this project skill. Each change
+                requires one-time review.
           required:
             - can_read
             - can_manage
             - chat_writable
+        runtime_warnings:
+          type: array
+          items:
+            type: string
         runtime_requirements:
           type: array
           items:
             type: string
             enum:
               - sandbox_directory
+              - references
+              - sandbox_assets
+              - script_execution
       required:
         - ref
         - name
@@ -5480,6 +5521,32 @@ components:
         kind_schema_version:
           type: integer
           exclusiveMinimum: 0
+        skills:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              content:
+                type: string
+              files:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    path:
+                      type: string
+                    base64:
+                      type: string
+                  required:
+                    - path
+                    - base64
+            required:
+              - name
+              - content
+          description: An empty array means no skills. Omitted if the snapshot is
+            unavailable or was not requested.
         created_by:
           type: string
           minLength: 1
@@ -16882,12 +16949,317 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/chat-repository:
+    post:
+      operationId: conversations.browseRepository
+      security: *a5
+      x-cli-hidden: true
+      tags: &a6
+        - Conversations
+      summary: Browse GitHub branches or a pinned directory with the connected account
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repository:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                selection:
+                  anyOf:
+                    - type: object
+                      properties:
+                        operation:
+                          type: string
+                          enum:
+                            - branches
+                        page:
+                          type: integer
+                          exclusiveMinimum: 0
+                          maximum: 2147483647
+                          default: 1
+                      required:
+                        - operation
+                    - type: object
+                      properties:
+                        operation:
+                          type: string
+                          enum:
+                            - directory
+                        path:
+                          type: string
+                          default: ''
+                        commit:
+                          type: string
+                          pattern: ^[a-f0-9]{40}$/i
+                          description: Commit SHA from the branches listing.
+                        page:
+                          type: integer
+                          exclusiveMinimum: 0
+                          maximum: 2147483647
+                          default: 1
+                      required:
+                        - operation
+                        - commit
+                      additionalProperties: false
+                    - type: object
+                      properties:
+                        operation:
+                          type: string
+                          enum:
+                            - directory
+                        path:
+                          type: string
+                          default: ''
+                        branch:
+                          type: string
+                          minLength: 1
+                        page:
+                          type: number
+                          enum:
+                            - 1
+                          default: 1
+                      required:
+                        - operation
+                        - branch
+                      additionalProperties: false
+              required:
+                - repository
+                - selection
+              additionalProperties: false
+      responses:
+        '200':
+          description: GitHub repository browser
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    anyOf:
+                      - type: object
+                        properties:
+                          repository:
+                            type: string
+                          branches:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                value:
+                                  type: string
+                                label:
+                                  type: string
+                                commit:
+                                  type: string
+                              required:
+                                - value
+                                - label
+                                - commit
+                          next_page:
+                            type:
+                              - number
+                              - 'null'
+                        required:
+                          - repository
+                          - branches
+                          - next_page
+                      - type: object
+                        properties:
+                          repository:
+                            type: string
+                          commit:
+                            type: string
+                          path:
+                            type: string
+                          entries:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                name:
+                                  type: string
+                                type:
+                                  type: string
+                                  enum:
+                                    - directory
+                                    - file
+                                    - submodule
+                                    - symlink
+                              required:
+                                - name
+                                - type
+                          next_page:
+                            type:
+                              - number
+                              - 'null'
+                          truncated:
+                            type: boolean
+                        required:
+                          - repository
+                          - commit
+                          - path
+                          - entries
+                          - next_page
+                          - truncated
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/chat-mcp-servers:
+    get:
+      operationId: conversations.listMcpServers
+      x-cli-hidden: true
+      tags: *a6
+      summary: Browse allowed MCP tools for a project or private conversation
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          required: false
+          name: cid
+          in: query
+      responses:
+        '200':
+          description: Chat MCP servers and available tool names
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      can_create:
+                        type: boolean
+                      servers:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/ChatMcpServerSummary'
+                    required:
+                      - can_create
+                      - servers
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/chat-skills:
     get:
       operationId: conversations.listSkills
       x-cli-hidden: true
-      tags: &a6
-        - Conversations
+      tags: *a6
       summary: List effective project chat skills without instructions
       parameters:
         - schema:
@@ -17347,6 +17719,47 @@ paths:
             schema:
               type: object
               properties:
+                add_repository:
+                  type: object
+                  properties:
+                    repository:
+                      type: string
+                      maxLength: 200
+                    ref:
+                      type: string
+                      pattern: ^[a-f0-9]{40}$
+                    paths:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          type:
+                            type: string
+                            enum:
+                              - file
+                              - directory
+                          path:
+                            type: string
+                            minLength: 1
+                            maxLength: 512
+                          page:
+                            type: integer
+                            minimum: 1
+                            maximum: 34
+                        required:
+                          - type
+                          - path
+                          - page
+                        additionalProperties: false
+                      maxItems: 8
+                  required:
+                    - repository
+                    - ref
+                    - paths
+                  additionalProperties: false
+                exclude_mcp_server:
+                  type: string
+                  pattern: ^intg-[0-9a-z]{16}$
                 title:
                   type: string
                   minLength: 1
@@ -17407,6 +17820,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -17552,6 +18034,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -17667,6 +18197,48 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -17807,6 +18379,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -17952,6 +18593,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -18067,6 +18756,48 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -18136,7 +18867,7 @@ paths:
       operationId: conversations.update
       x-cli-hidden: true
       tags: *a6
-      summary: Choose the notebook shown beside a conversation
+      summary: Update the working notebook, repository pins or MCP server access
       parameters:
         - schema:
             type: string
@@ -18156,17 +18887,116 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                working_notebook:
-                  type:
-                    - string
-                    - 'null'
-                  pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
-                  description: Notebook shown beside the conversation; null closes the pane.
-              required:
-                - working_notebook
-              additionalProperties: false
+              anyOf:
+                - type: object
+                  properties:
+                    add_repository:
+                      type: object
+                      properties:
+                        repository:
+                          type: string
+                          maxLength: 200
+                        ref:
+                          type: string
+                          pattern: ^[a-f0-9]{40}$
+                        paths:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - file
+                                  - directory
+                              path:
+                                type: string
+                                minLength: 1
+                                maxLength: 512
+                              page:
+                                type: integer
+                                minimum: 1
+                                maximum: 34
+                            required:
+                              - type
+                              - path
+                              - page
+                            additionalProperties: false
+                          maxItems: 8
+                      required:
+                        - repository
+                        - ref
+                        - paths
+                      additionalProperties: false
+                  required:
+                    - add_repository
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    remove_repository:
+                      type: object
+                      properties:
+                        repository:
+                          type: string
+                          maxLength: 200
+                        ref:
+                          type: string
+                          pattern: ^[a-f0-9]{40}$
+                        paths:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - file
+                                  - directory
+                              path:
+                                type: string
+                                minLength: 1
+                                maxLength: 512
+                            required:
+                              - type
+                              - path
+                            additionalProperties: false
+                          maxItems: 8
+                      required:
+                        - repository
+                        - ref
+                        - paths
+                      additionalProperties: false
+                  required:
+                    - remove_repository
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    mcp_server:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          pattern: ^intg-[0-9a-z]{16}$
+                        excluded:
+                          type: boolean
+                      required:
+                        - id
+                        - excluded
+                      additionalProperties: false
+                  required:
+                    - mcp_server
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    working_notebook:
+                      type:
+                        - string
+                        - 'null'
+                      pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+                      description: Notebook shown beside the conversation; null closes the pane.
+                  required:
+                    - working_notebook
+                  additionalProperties: false
       responses:
         '200':
           description: Private project conversation
@@ -18223,6 +19053,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -18368,6 +19267,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -18483,6 +19430,48 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -18673,6 +19662,34 @@ paths:
                       - mediaType
                       - data
                   maxItems: 4
+                selections:
+                  type: object
+                  properties:
+                    skills:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            pattern: ^[a-z0-9-]{1,64}$
+                          ref:
+                            type: string
+                            minLength: 1
+                            maxLength: 200
+                          revision:
+                            type: string
+                            minLength: 1
+                            maxLength: 64
+                        required:
+                          - name
+                          - ref
+                          - revision
+                        additionalProperties: false
+                      maxItems: 16
+                  required:
+                    - skills
+                  additionalProperties: false
                 content:
                   type: string
                   maxLength: 8000
@@ -18735,6 +19752,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -18880,6 +19966,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -18995,6 +20129,48 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19145,6 +20321,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -19290,6 +20535,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -19405,6 +20698,48 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19531,6 +20866,34 @@ paths:
                           - mediaType
                           - data
                       maxItems: 4
+                    selections:
+                      type: object
+                      properties:
+                        skills:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name:
+                                type: string
+                                pattern: ^[a-z0-9-]{1,64}$
+                              ref:
+                                type: string
+                                minLength: 1
+                                maxLength: 200
+                              revision:
+                                type: string
+                                minLength: 1
+                                maxLength: 64
+                            required:
+                              - name
+                              - ref
+                              - revision
+                            additionalProperties: false
+                          maxItems: 16
+                      required:
+                        - skills
+                      additionalProperties: false
                     content:
                       type: string
                       maxLength: 8000
@@ -19663,9 +21026,10 @@ paths:
       operationId: conversations.stop
       tags: *a6
       summary: Stop the running reply
-      description: Stops the turn running for this conversation on any instance.
-        Completed tool results stay saved and the task can be continued. Returns
-        stopped=false when no turn is running.
+      description: Requests a stop on any instance. Completed results stay saved.
+        Returns stopped=false if no turn is running or a skill update is already
+        publishing. In the latter case, the stop prevents further work but may
+        not cancel that update.
       parameters:
         - schema:
             type: string
@@ -19795,6 +21159,75 @@ paths:
                                       enum:
                                         - up
                                         - down
+                                    requested_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 16
+                                    loaded_skills:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          name:
+                                            type: string
+                                            pattern: ^[a-z0-9-]{1,64}$
+                                          ref:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 200
+                                          revision:
+                                            type: string
+                                            minLength: 1
+                                            maxLength: 64
+                                        required:
+                                          - name
+                                          - ref
+                                          - revision
+                                        additionalProperties: false
+                                      maxItems: 40
+                                    skill_issue:
+                                      oneOf:
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - context_limit
+                                          required:
+                                            - reason
+                                        - type: object
+                                          properties:
+                                            reason:
+                                              type: string
+                                              enum:
+                                                - unavailable
+                                            names:
+                                              type: array
+                                              items:
+                                                type: string
+                                                pattern: ^[a-z0-9-]{1,64}$
+                                              maxItems: 16
+                                          required:
+                                            - reason
+                                            - names
                                     attachments:
                                       type: array
                                       items:
@@ -19940,6 +21373,54 @@ paths:
                                                   - label
                                               can_remember:
                                                 type: boolean
+                                              skill_review:
+                                                type: object
+                                                properties:
+                                                  integration_id:
+                                                    type: string
+                                                    pattern: ^intg-[0-9a-z]{16}$
+                                                  skill_name:
+                                                    type: string
+                                                    pattern: ^[a-z0-9-]{1,64}$
+                                                  expected_revision:
+                                                    type: string
+                                                    pattern: ^[1-9][0-9]{0,15}$
+                                                  content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                    x-max-utf8-bytes: 65536
+                                                    description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                                                  reason:
+                                                    type: string
+                                                    maxLength: 2000
+                                                    x-max-utf8-bytes: 2000
+                                                    description: Reason for the proposed change. Maximum 2000 UTF-8 bytes.
+                                                  review_id:
+                                                    type: string
+                                                    format: uuid
+                                                  source_name:
+                                                    type: string
+                                                  previous_content:
+                                                    type: string
+                                                    maxLength: 65536
+                                                required:
+                                                  - integration_id
+                                                  - skill_name
+                                                  - expected_revision
+                                                  - content
+                                                  - reason
+                                                  - review_id
+                                                  - source_name
+                                                  - previous_content
+                                                additionalProperties: false
+                                              saved_revision:
+                                                type: string
+                                              skill_error:
+                                                type: string
+                                                enum:
+                                                  - conflict
+                                                  - blocked
+                                                  - failed
                                               status:
                                                 type: string
                                                 enum:
@@ -20055,6 +21536,48 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
+                          excluded_mcp_servers:
+                            type: array
+                            items:
+                              type: string
+                              pattern: ^intg-[0-9a-z]{16}$
+                            maxItems: 1000
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -20126,6 +21649,7 @@ paths:
       x-cli-hidden: true
       tags: *a6
       summary: Answer a tool consent request
+      description: Skill updates require a separate skill review.
       parameters:
         - schema:
             type: string
@@ -20161,6 +21685,7 @@ paths:
                     - deny
               required:
                 - decision
+              additionalProperties: false
       responses:
         '200':
           description: Permission decision outcome
@@ -20207,6 +21732,137 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review:
+    post:
+      operationId: conversations.permissions.reviewSkill
+      x-cli-hidden: true
+      tags: *a6
+      summary: Approve, reject, or edit a proposed skill update
+      description: The answering credential must have integration.read and
+        integration.manage on the project. Send the current review_id. An edit
+        requires the full replacement content and creates a new diff for
+        approval.
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^[0-9A-HJKMNP-TV-Z]{26}$
+          required: true
+          name: cid
+          in: path
+        - schema:
+            type: string
+            format: uuid
+          required: true
+          name: rid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - approve
+                        - reject
+                    review_id:
+                      type: string
+                      format: uuid
+                  required:
+                    - action
+                    - review_id
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    action:
+                      type: string
+                      enum:
+                        - edit
+                    review_id:
+                      type: string
+                      format: uuid
+                    content:
+                      type: string
+                      maxLength: 65536
+                      x-max-utf8-bytes: 65536
+                      description: Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes.
+                  required:
+                    - action
+                    - review_id
+                    - content
+                  additionalProperties: false
+      responses:
+        '200':
+          description: Permission decision outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      accepted:
+                        type: boolean
+                      reason:
+                        type: string
+                        enum:
+                          - closed
+                    required:
+                      - accepted
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
           content:
             application/json:
               schema:
@@ -26814,6 +28470,18 @@ paths:
                                   type: string
                                 content:
                                   type: string
+                                files:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      path:
+                                        type: string
+                                      base64:
+                                        type: string
+                                    required:
+                                      - path
+                                      - base64
                               required:
                                 - name
                                 - content
@@ -26896,7 +28564,7 @@ paths:
       operationId: integrations.project.versions
       tags:
         - Integrations
-      summary: List an integration's config versions (metadata only)
+      summary: List an integration's config versions (metadata by default)
       parameters:
         - schema:
             type: string
@@ -26924,6 +28592,17 @@ paths:
             example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
           required: false
           name: cursor
+          in: query
+        - schema:
+            type: string
+            enum:
+              - 'true'
+            description: Include Agent context skill snapshots (managers only, up to four
+              versions per page).
+          required: false
+          description: Include Agent context skill snapshots (managers only, up to four
+            versions per page).
+          name: include_skills
           in: query
       responses:
         '200':
@@ -30523,6 +32202,17 @@ paths:
             example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
           required: false
           name: cursor
+          in: query
+        - schema:
+            type: string
+            enum:
+              - 'true'
+            description: Include Agent context skill snapshots (managers only, up to four
+              versions per page).
+          required: false
+          description: Include Agent context skill snapshots (managers only, up to four
+            versions per page).
+          name: include_skills
           in: query
       responses:
         '200':

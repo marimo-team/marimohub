@@ -12,18 +12,26 @@ const REASONS: Record<NonNullable<ConversationContinuation['reason']>, string> =
 
 export function ContinuationControls({
 	continuation,
+	skillIssue,
 	busy,
 	onResume,
 	onDismiss,
 }: {
 	continuation: ConversationContinuation | undefined;
 	busy: boolean;
+	skillIssue?: boolean;
 	onResume: (acknowledgeUncertain: boolean) => Promise<boolean>;
 	onDismiss?: () => Promise<unknown>;
 }) {
 	const [reviewOpen, setReviewOpen] = useState(false);
 	if (!continuation || continuation.status === 'running') return null;
 	const needsReview = continuation.status === 'needs_review';
+	const dismiss = onDismiss && (
+		<Button size="sm" variant="ghost" isDisabled={busy} onPress={() => void onDismiss()}>
+			Dismiss task
+		</Button>
+	);
+	if (skillIssue && !needsReview) return dismiss;
 	return (
 		<aside aria-label="Saved task" className="rounded-lg border bg-background p-3 text-sm">
 			<p className="font-medium">{needsReview ? 'Review the interrupted task' : 'Task paused'}</p>
@@ -44,11 +52,7 @@ export function ContinuationControls({
 				>
 					{needsReview ? 'Review and continue' : 'Continue task'}
 				</Button>
-				{onDismiss ? (
-					<Button size="sm" variant="ghost" isDisabled={busy} onPress={() => void onDismiss()}>
-						Dismiss task
-					</Button>
-				) : null}
+				{dismiss}
 			</div>
 			<ConfirmDialog
 				isOpen={reviewOpen && !busy}

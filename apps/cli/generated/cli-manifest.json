@@ -565,6 +565,20 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "add_repository",
+						"cli_name": "add-repository",
+						"required": false,
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
+						"name": "exclude_mcp_server",
+						"cli_name": "exclude-mcp-server",
+						"required": false,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
 						"name": "title",
 						"cli_name": "title",
 						"required": false,
@@ -774,6 +788,13 @@
 						"required": true,
 						"value_type": "string",
 						"repeatable": false
+					},
+					{
+						"name": "selections",
+						"cli_name": "selections",
+						"required": false,
+						"value_type": "object",
+						"repeatable": false
 					}
 				]
 			},
@@ -789,7 +810,7 @@
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/conversations/{cid}/stop",
 			"summary": "Stop the running reply",
-			"description": "Stops the turn running for this conversation on any instance. Completed tool results stay saved and the task can be continued. Returns stopped=false when no turn is running.",
+			"description": "Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.",
 			"parameters": [
 				{
 					"name": "cid",
@@ -1320,6 +1341,15 @@
 					"cli_name": "cursor",
 					"in": "query",
 					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "include_skills",
+					"cli_name": "include-skills",
+					"in": "query",
+					"required": false,
+					"description": "Include Agent context skill snapshots (managers only, up to four versions per page).",
 					"value_type": "string",
 					"repeatable": false
 				},
@@ -2707,7 +2737,7 @@
 			"command": ["integrations", "project", "versions"],
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/integrations/{iid}/versions",
-			"summary": "List an integration's config versions (metadata only)",
+			"summary": "List an integration's config versions (metadata by default)",
 			"parameters": [
 				{
 					"name": "iid",
@@ -2730,6 +2760,15 @@
 					"cli_name": "cursor",
 					"in": "query",
 					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "include_skills",
+					"cli_name": "include-skills",
+					"in": "query",
+					"required": false,
+					"description": "Include Agent context skill snapshots (managers only, up to four versions per page).",
 					"value_type": "string",
 					"repeatable": false
 				},

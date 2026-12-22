@@ -1,3 +1,4 @@
+import { DEPLOYMENT_SKILL_OWNER, isSkillList } from '@/lib/agentSkills';
 import { asRecord } from '@marimo-hub/core/validation';
 import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
@@ -797,14 +798,18 @@ async function listAllCursorPages<T>(
 	return items;
 }
 
-async function listAllIntegrations(scope: IntegrationsScope): Promise<IntegrationEntry[]> {
+async function listAllIntegrations(
+	scope: IntegrationsScope,
+	signal?: AbortSignal,
+): Promise<IntegrationEntry[]> {
 	return listAllCursorPages(async (cursor) => {
 		const query = { limit: 500, ...(cursor ? { cursor } : {}) };
 		return apiData(
 			scope === 'org'
-				? apiClient.GET('/api/v1/org/integrations', { params: { query } })
+				? apiClient.GET('/api/v1/org/integrations', { params: { query }, signal })
 				: apiClient.GET('/api/v1/projects/{pid}/integrations', {
 						params: { path: { pid: scope.pid }, query },
+						signal,
 					}),
 		);
 	}, 'Integration listing did not advance; refusing a partial result.');
@@ -848,6 +853,27 @@ export function useIntegrationsQuery(scope: IntegrationsScope, enabled = true) {
 	});
 }
 
+async function integrationDetail(scope: IntegrationsScope, iid: string, signal?: AbortSignal) {
+	const result = await apiDataWithResponse(
+		scope === 'org'
+			? apiClient.GET('/api/v1/org/integrations/{iid}', { params: { path: { iid } }, signal })
+			: apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}', {
+					params: { path: { pid: scope.pid, iid } },
+					signal,
+				}),
+	);
+	return { detail: result.data, etag: result.response.headers.get('etag') ?? undefined };
+}
+
+function inheritedSettings(pid: string, iid: string, signal?: AbortSignal) {
+	return apiData(
+		apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/inherited-settings', {
+			params: { path: { pid, iid } },
+			signal,
+		}),
+	);
+}
+
 /** Fetches the current config with secret fields redacted. */
 export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationId?: string) {
 	return useQuery({
@@ -857,20 +883,33 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 				: projectKeys.integration(scope.pid, integrationId ?? ''),
 		enabled: Boolean(integrationId),
 		refetchOnMount: 'always',
-		queryFn: async () => {
-			const iid = integrationId ?? '';
-			const result = await apiDataWithResponse(
+		queryFn: () => integrationDetail(scope, integrationId ?? ''),
+	});
+}
+
+export function useSkillHistory(scope: IntegrationsScope, iid: string) {
+	return useInfiniteQuery({
+		queryKey: [...integrationsListKey(scope), 'skill-history', iid],
+		initialPageParam: undefined as string | undefined,
+		gcTime: 0,
+		refetchOnMount: 'always',
+		retry: false,
+		refetchOnWindowFocus: false,
+		queryFn: ({ pageParam, signal }) => {
+			const query = { include_skills: 'true' as const, cursor: pageParam };
+			return apiData(
 				scope === 'org'
-					? apiClient.GET('/api/v1/org/integrations/{iid}', { params: { path: { iid } } })
-					: apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}', {
-							params: { path: { pid: scope.pid, iid } },
+					? apiClient.GET('/api/v1/org/integrations/{iid}/versions', {
+							params: { path: { iid }, query },
+							signal,
+						})
+					: apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/versions', {
+							params: { path: { pid: scope.pid, iid }, query },
+							signal,
 						}),
 			);
-			return {
-				detail: result.data,
-				etag: result.response.headers.get('etag') ?? undefined,
-			};
 		},
+		getNextPageParam: nextCursor,
 	});
 }
 
@@ -878,16 +917,65 @@ export function useInheritedSettingsQuery(pid: string, iid: string) {
 	return useQuery({
 		queryKey: projectKeys.inheritedSettings(pid, iid),
 		refetchOnMount: 'always',
-		queryFn: () =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/inherited-settings', {
-					params: { path: { pid, iid } },
-				}),
-			),
+		queryFn: () => inheritedSettings(pid, iid),
 	});
 }
 
-export function useCreateIntegration(scope: IntegrationsScope) {
+// Cache names only. Apply the proposed override locally so typing never switches query keys.
+export function useSkillOwners(
+	scope: IntegrationsScope,
+	entryId: string | undefined,
+	name: string,
+	enabled: boolean,
+	chat?: { deploymentNames: readonly string[] },
+) {
+	return useQuery({
+		queryKey: [...integrationsListKey(scope), 'skill-owners', entryId],
+		enabled,
+		staleTime: 0,
+		retry: false,
+		queryFn: async ({ signal }) => {
+			const entries = await listAllIntegrations(scope, signal);
+			const owners: { skill: string; integration: string; inherited: boolean }[] = [];
+			const inheritedNames = entries.flatMap((entry) =>
+				entry.scope === 'org' ? [entry.name] : [],
+			);
+			if (entries.find((entry) => entry.id === entryId)?.enabled === false)
+				return { owners, inheritedNames };
+			for (const peer of entries) {
+				if (peer.id === entryId || peer.kind !== 'agent_context' || !peer.enabled || peer.shadowed)
+					continue;
+				const inherited = scope !== 'org' && peer.scope === 'org';
+				let skills: unknown;
+				if (inherited) {
+					const settings = await inheritedSettings(scope.pid, peer.id, signal);
+					if (settings.kind === 'agent_context') skills = settings.skills;
+				} else {
+					skills = (await integrationDetail(scope, peer.id, signal)).detail.config.skills;
+				}
+				if (isSkillList(skills)) {
+					for (const skill of skills)
+						owners.push({ skill: skill.name, integration: peer.name, inherited });
+				}
+			}
+			return { owners, inheritedNames };
+		},
+		select: ({ owners, inheritedNames }) => {
+			const taken = new Map<string, string>();
+			for (const { skill, integration, inherited } of owners) {
+				if (!chat && inherited && integration === name) continue;
+				taken.set(skill, integration);
+			}
+			for (const skill of chat?.deploymentNames ?? []) taken.set(skill, DEPLOYMENT_SKILL_OWNER);
+			return { taken, shadowsInherited: !!chat && !entryId && inheritedNames.includes(name) };
+		},
+	});
+}
+
+export function useCreateIntegration(
+	scope: IntegrationsScope,
+	opts?: { suppressErrorToast?: boolean },
+) {
 	return useApiMutation(
 		(body: { kind: string; name: string; config: Record<string, unknown> }) =>
 			apiData(
@@ -899,12 +987,17 @@ export function useCreateIntegration(scope: IntegrationsScope) {
 						}),
 			),
 		() => integrationsInvalidations(scope),
+		opts,
 	);
 }
 
-export function useUpdateIntegration(scope: IntegrationsScope) {
+export function useUpdateIntegration(
+	scope: IntegrationsScope,
+	opts?: { suppressErrorToast?: boolean },
+) {
 	const invalidate = useInvalidate();
 	return useMutation({
+		meta: opts,
 		mutationFn: ({
 			id,
 			etag,

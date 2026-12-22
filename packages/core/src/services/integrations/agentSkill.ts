@@ -1,10 +1,11 @@
+export { MAX_SKILL_BYTES as MAX_AGENT_SKILL_BYTES } from './skillBundle';
+import type { SkillBundle } from './skillBundle';
 import { parse } from 'yaml';
 import type { IntegrationId } from '../../ids';
 import { ValidationError } from '../../errors';
 import { isRecord } from '../../internal/validation';
 
 export const AGENT_SKILL_NAME = /^[a-z0-9-]{1,64}$/;
-export const MAX_AGENT_SKILL_BYTES = 64 * 1024;
 
 export interface AgentSkill {
 	name: string;
@@ -12,12 +13,13 @@ export interface AgentSkill {
 	description?: string;
 }
 
-export interface IntegrationSkill extends AgentSkill {
+export interface IntegrationSkill extends AgentSkill, SkillBundle {
 	integration: {
 		id: IntegrationId;
 		name: string;
 		scope: 'project' | 'org';
 		version: number;
+		allowSkillUpdatesFromChat: boolean;
 	};
 }
 

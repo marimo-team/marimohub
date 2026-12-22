@@ -1483,7 +1483,10 @@ If traces are missing, check the endpoint allowlist, credentials, routing fields
 ## MCP server
 
 Add the exact HTTPS URL of the Streamable HTTP endpoint to `MARIMOHUB_CHAT_MCP_ENDPOINTS`.
-Create an **MCP server** integration at organization or project scope. If the server requires a bearer token, set `bearer_token`.
+Create an **MCP server** integration at organization or project scope. Project managers
+can also use **+ → MCP servers → Add server** in chat. Set `bearer_token` if required.
+List each permitted tool in `allowed_tools`. An empty or omitted list exposes no tools.
+Chat never installs local commands or plugins.
 
 An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wandb__list_artifacts`.
 
@@ -1494,12 +1497,14 @@ An integration named `wandb` maps the server's `list_artifacts` tool to `mcp__wa
 }
 ```
 
-Chat discovers up to 16 active servers per turn and accepts up to 64 tool names per server.
-An omitted or empty allowlist exposes no tools. Chat admits up to 128 tools in total, including hub tools
-and the skill loader when present. When the tool count reaches 128, chat reports how many tools it omitted. If adding a
-server would cause a name collision or take the combined external tool definitions over
-48,000 UTF-16 code units of serialized JSON, chat skips that server and displays a warning.
-See [project chat](./ai.md#project-chat) for consent rules.
+After applying [conversation exclusions](./ai.md#mcp-servers-in-chat), chat discovers
+up to 16 enabled servers per turn and accepts up to 64 tool names per server.
+The 128-tool limit includes Hub tools, the attachment loader and any available
+skill tools. The skill loader also reads bundle references. Proposing an update
+uses a separate tool.
+Chat reports how many tools it omitted. It skips a server with a warning if tool
+names collide or the combined external tool definitions exceed 48,000 UTF-16
+code units of serialized JSON.
 
 Enable **Send user identity** to include a 60-second RS256 token in
 `X-MarimoHub-User-Assertion` on approved calls. Discovery uses only the shared credential.
@@ -1511,8 +1516,80 @@ Use `user_id` and `project_id` to authorize the call.
 
 ## Agent context
 
-Share instructions, skills, and agent configuration across a deployment or project.
-See [Shared instructions and skills](./surfaces.md#shared-instructions-and-skills) for composition rules and file locations.
+In **Integrations**, add or edit **Agent context**. Project managers can also
+[manage skills in Chat](./ai.md#chat-skills) without leaving a draft.
+
+Under **Skills**, search by name or description and press Enter to open the
+first match. Choose **New skill** to start from scratch or **Duplicate** to
+adapt a skill. **Preview** renders the Markdown body. **All skills** keeps
+your edits in the draft. Saving applies all edits to the integration together.
+
+### Restore one skill
+
+Project managers can restore project skills. Super admins manage inherited
+skills in **Org integrations**.
+
+1. Save or discard draft edits, then open **History** from the skill list or
+   an individual skill.
+2. Select a version to see the diff, timestamp, and author when known.
+   Choose **Load older versions** to find earlier changes.
+3. Select **Preview restore** to review `SKILL.md` and its supporting files.
+   **Restore skill** saves a new integration version immediately. Other skills,
+   instructions, and settings stay unchanged.
+
+History follows exact names. To recreate a removed or renamed skill, choose
+its old name and a version before removal. Any renamed copy stays in place.
+If another skill uses that name or missing versions prevent checking for
+reuse, copy the content into a **New skill** with a unique name.
+
+If someone edits the integration first, reopen it to review the latest changes.
+Losing access closes the preview and hides the history.
+
+### Import skills
+
+1. Select **Import skills** and choose a `SKILL.md` file, a skill folder, a
+   `skills/` directory, a Claude Code plugin, or a collection of plugins.
+2. Review the source paths and select the skills to import. Unchanged skills
+   are skipped. Use **Replace** only for a copy in this draft. If another
+   integration or the deployment uses the name, **Rename** the incoming skill.
+3. Choose **Import selected** and review the draft. In Chat, select **Save skills**.
+   In Integrations, select **Add integration** or **Save changes**. If someone
+   else edited the integration, copy your changes before reopening it.
+
+The browser finds `<name>/SKILL.md` under `skills/`, `.agents/skills/`, and
+`.claude/skills/`, including inside nested plugins. A plugin’s
+`.claude-plugin/plugin.json` can point to additional local directories such as
+`./guides`. If the manifest omits `skills` and the plugin has no `skills/`
+directory, the importer looks for `SKILL.md` at the plugin root.
+
+Imported skills need a YAML `name` and a `description` of 1–1,024 characters.
+Use single hyphens only between letters or digits, including when renaming.
+A folder import includes files under `references/`, `assets/`, and `scripts/`.
+Expand files to review text for secrets before sharing. Editing Markdown keeps
+supporting files. Replacing or restoring a skill replaces the whole bundle.
+
+- Each skill allows 32 supporting files, 256 KiB per file and 512 KiB total.
+  References must be UTF-8 text up to 64 KiB. The integration limit is 2 MiB.
+- Relative paths allow 240 characters and up to six components below the
+  supporting directory. Each component allows 1–64 ASCII letters, digits,
+  underscores, dots, or hyphens. Start with a letter, digit, or underscore.
+  Trailing dots, hidden files, and nested agent instructions are rejected.
+
+The importer rejects YAML aliases and merge keys, embedded hooks,
+`allowed-tools` grants, and inline or fenced Claude Code dynamic context commands.
+Ordinary Markdown code examples are preserved.
+
+See [Shared instructions and skills](./surfaces.md#shared-instructions-and-skills)
+for limits, naming rules, and file locations.
+
+### Chat updates
+
+Enable **Allow skill updates from chat** on a project **Agent context**
+integration to let Chat propose edits to existing skills. A manager must
+[approve each diff](./ai.md#review-an-assistant-edit) separately.
+The setting defaults to off, including on copies and overrides. Managers can
+[save a workflow as a new skill](./ai.md#save-a-workflow-as-a-skill) or edit
+skills manually with it off.
 
 <!--@include: ./partials/integrations/agent_context.md-->
 
@@ -1532,8 +1609,9 @@ Members can view the list and protected configuration. Project managers and
 - **Add** selects a kind and opens its schema-based form.
 - **Test connection** runs against the current draft for supported kinds. It
   includes edited references and unchanged inline values.
-- **Edit** appends an immutable configuration version. List versions at
-  `GET …/integrations/{iid}/versions`.
+- **Edit** appends an immutable configuration version. `GET …/integrations/{iid}/versions`
+  lists metadata. For Agent context, managers can add `?include_skills=true`
+  to read up to four skill snapshots per page.
 - **Enable or disable** controls whether new sessions receive the integration.
   Disable a broken integration to restore session access.
 - **Delete** removes the integration and its complete version history.
@@ -1574,7 +1652,7 @@ The project integration list marks inherited entries with an **org** badge. Proj
 can select **View** only for inherited **Agent context** and **MCP server** entries that
 are enabled and have no project override. Other inherited integrations show only a summary.
 
-- **Agent context** shows instructions and skill contents.
+- **Agent context** shows instructions and a searchable list of skills. You can preview each skill or read its source.
 - **MCP server** shows allowed tools and whether calls send the user's identity.
 
 Viewers and editors see the list summary. The manager view omits raw agent settings,

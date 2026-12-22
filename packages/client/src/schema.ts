@@ -1338,6 +1338,40 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/chat-repository': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		put?: never;
+		/** Browse GitHub branches or a pinned directory with the connected account */
+		post: operations['conversations.browseRepository'];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	'/api/v1/projects/{pid}/chat-mcp-servers': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Browse allowed MCP tools for a project or private conversation */
+		get: operations['conversations.listMcpServers'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/chat-skills': {
 		parameters: {
 			query?: never;
@@ -1439,7 +1473,7 @@ export interface paths {
 		delete: operations['conversations.delete'];
 		options?: never;
 		head?: never;
-		/** Choose the notebook shown beside a conversation */
+		/** Update the working notebook, repository pins or MCP server access */
 		patch: operations['conversations.update'];
 		trace?: never;
 	};
@@ -1515,7 +1549,7 @@ export interface paths {
 		put?: never;
 		/**
 		 * Stop the running reply
-		 * @description Stops the turn running for this conversation on any instance. Completed tool results stay saved and the task can be continued. Returns stopped=false when no turn is running.
+		 * @description Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.
 		 */
 		post: operations['conversations.stop'];
 		delete?: never;
@@ -1550,8 +1584,31 @@ export interface paths {
 		};
 		get?: never;
 		put?: never;
-		/** Answer a tool consent request */
+		/**
+		 * Answer a tool consent request
+		 * @description Skill updates require a separate skill review.
+		 */
 		post: operations['conversations.permissions.decide'];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	'/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		put?: never;
+		/**
+		 * Approve, reject, or edit a proposed skill update
+		 * @description The answering credential must have integration.read and integration.manage on the project. Send the current review_id. An edit requires the full replacement content and creates a new diff for approval.
+		 */
+		post: operations['conversations.permissions.reviewSkill'];
 		delete?: never;
 		options?: never;
 		head?: never;
@@ -2364,7 +2421,7 @@ export interface paths {
 			path?: never;
 			cookie?: never;
 		};
-		/** List an integration's config versions (metadata only) */
+		/** List an integration's config versions (metadata by default) */
 		get: operations['integrations.project.versions'];
 		put?: never;
 		post?: never;
@@ -4712,6 +4769,16 @@ export interface components {
 					| 'unknown';
 			}[];
 		};
+		ChatMcpServerSummary: {
+			id: string;
+			name: string;
+			/** @enum {string} */
+			scope: 'project' | 'org';
+			can_manage: boolean;
+			excluded: boolean;
+			tools: string[];
+			issue: string | null;
+		};
 		ChatSkillSummary: {
 			/** @description Stable for a skill name and source. Use this value for detail reads. */
 			ref: string;
@@ -4731,17 +4798,23 @@ export interface components {
 						/** @enum {string} */
 						kind: 'deployment';
 				  };
-			/** @description Integration version or deployment manifest digest. */
+			/** @description Version shared by all skills in the integration, or a deployment manifest digest. */
 			revision: string;
 			access: {
 				/** @description The caller can read the full skill instructions. */
 				can_read: boolean;
 				/** @description The caller can manage the source integration. */
 				can_manage: boolean;
-				/** @description Whether chat may edit this skill. */
+				/** @description Chat can propose an update to this project skill. Each change requires one-time review. */
 				chat_writable: boolean;
 			};
-			runtime_requirements: 'sandbox_directory'[];
+			runtime_warnings?: string[];
+			runtime_requirements: (
+				| 'sandbox_directory'
+				| 'references'
+				| 'sandbox_assets'
+				| 'script_execution'
+			)[];
 		};
 		NotebookPreview: {
 			id: string;
@@ -5554,6 +5627,15 @@ export interface components {
 		IntegrationVersion: {
 			version: number;
 			kind_schema_version: number;
+			/** @description An empty array means no skills. Omitted if the snapshot is unavailable or was not requested. */
+			skills?: {
+				name: string;
+				content: string;
+				files?: {
+					path: string;
+					base64: string;
+				}[];
+			}[];
 			created_by: string;
 			/** Format: date-time */
 			created_at: string;
@@ -15637,6 +15719,231 @@ export interface operations {
 			};
 		};
 	};
+	'conversations.browseRepository': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': {
+					repository: string;
+					selection:
+						| {
+								/** @enum {string} */
+								operation: 'branches';
+								/** @default 1 */
+								page?: number;
+						  }
+						| {
+								/** @enum {string} */
+								operation: 'directory';
+								/** @default  */
+								path?: string;
+								/** @description Commit SHA from the branches listing. */
+								commit: string;
+								/** @default 1 */
+								page?: number;
+						  }
+						| {
+								/** @enum {string} */
+								operation: 'directory';
+								/** @default  */
+								path?: string;
+								branch: string;
+								/**
+								 * @default 1
+								 * @enum {number}
+								 */
+								page?: 1;
+						  };
+				};
+			};
+		};
+		responses: {
+			/** @description GitHub repository browser */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data:
+							| {
+									repository: string;
+									branches: {
+										value: string;
+										label: string;
+										commit: string;
+									}[];
+									next_page: number | null;
+							  }
+							| {
+									repository: string;
+									commit: string;
+									path: string;
+									entries: {
+										name: string;
+										/** @enum {string} */
+										type: 'directory' | 'file' | 'submodule' | 'symlink';
+									}[];
+									next_page: number | null;
+									truncated: boolean;
+							  };
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Conflict */
+			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'conversations.listMcpServers': {
+		parameters: {
+			query?: {
+				cid?: string;
+			};
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Chat MCP servers and available tool names */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							can_create: boolean;
+							servers: components['schemas']['ChatMcpServerSummary'][];
+						};
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
 	'conversations.listSkills': {
 		parameters: {
 			query?: never;
@@ -16024,6 +16331,17 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					add_repository?: {
+						repository: string;
+						ref: string;
+						paths: {
+							/** @enum {string} */
+							type: 'file' | 'directory';
+							path: string;
+							page: number;
+						}[];
+					};
+					exclude_mcp_server?: string;
 					title?: string;
 				};
 			};
@@ -16055,6 +16373,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16117,6 +16455,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16156,6 +16510,16 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -16267,6 +16631,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16329,6 +16713,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16368,6 +16768,16 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -16519,10 +16929,40 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				'application/json': {
-					/** @description Notebook shown beside the conversation; null closes the pane. */
-					working_notebook: string | null;
-				};
+				'application/json':
+					| {
+							add_repository: {
+								repository: string;
+								ref: string;
+								paths: {
+									/** @enum {string} */
+									type: 'file' | 'directory';
+									path: string;
+									page: number;
+								}[];
+							};
+					  }
+					| {
+							remove_repository: {
+								repository: string;
+								ref: string;
+								paths: {
+									/** @enum {string} */
+									type: 'file' | 'directory';
+									path: string;
+								}[];
+							};
+					  }
+					| {
+							mcp_server: {
+								id: string;
+								excluded: boolean;
+							};
+					  }
+					| {
+							/** @description Notebook shown beside the conversation; null closes the pane. */
+							working_notebook: string | null;
+					  };
 			};
 		};
 		responses: {
@@ -16552,6 +16992,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16614,6 +17074,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16653,6 +17129,16 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -16753,6 +17239,13 @@ export interface operations {
 							| 'application/vnd.ms-excel';
 						data: string;
 					}[];
+					selections?: {
+						skills: {
+							name: string;
+							ref: string;
+							revision: string;
+						}[];
+					};
 					content: string;
 				};
 			};
@@ -16784,6 +17277,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -16846,6 +17359,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -16885,6 +17414,16 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -17002,6 +17541,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -17064,6 +17623,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -17103,6 +17678,16 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -17261,6 +17846,13 @@ export interface operations {
 									| 'application/vnd.ms-excel';
 								data: string;
 							}[];
+							selections?: {
+								skills: {
+									name: string;
+									ref: string;
+									revision: string;
+								}[];
+							};
 							content: string;
 							/** @enum {boolean} */
 							resume?: false;
@@ -17443,6 +18035,26 @@ export interface operations {
 									metadata: {
 										/** @enum {string} */
 										rating?: 'up' | 'down';
+										requested_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										loaded_skills?: {
+											name: string;
+											ref: string;
+											revision: string;
+										}[];
+										skill_issue?:
+											| {
+													/** @enum {string} */
+													reason: 'context_limit';
+											  }
+											| {
+													/** @enum {string} */
+													reason: 'unavailable';
+													names: string[];
+											  };
 										attachments?: {
 											name: string;
 											/** @enum {string} */
@@ -17505,6 +18117,22 @@ export interface operations {
 														label: string;
 													};
 													can_remember: boolean;
+													skill_review?: {
+														integration_id: string;
+														skill_name: string;
+														expected_revision: string;
+														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+														content: string;
+														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+														reason: string;
+														/** Format: uuid */
+														review_id: string;
+														source_name: string;
+														previous_content: string;
+													};
+													saved_revision?: string;
+													/** @enum {string} */
+													skill_error?: 'conflict' | 'blocked' | 'failed';
 													/** @enum {string} */
 													status:
 														| 'open'
@@ -17544,6 +18172,16 @@ export interface operations {
 										name: string;
 									}[];
 								};
+								repositories?: {
+									repository: string;
+									ref: string;
+									paths: {
+										/** @enum {string} */
+										type: 'file' | 'directory';
+										path: string;
+									}[];
+								}[];
+								excluded_mcp_servers?: string[];
 								working_notebook?: string;
 							};
 						};
@@ -17683,6 +18321,110 @@ export interface operations {
 			};
 			/** @description Not found */
 			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'conversations.permissions.reviewSkill': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				cid: string;
+				rid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json':
+					| {
+							/** @enum {string} */
+							action: 'approve' | 'reject';
+							/** Format: uuid */
+							review_id: string;
+					  }
+					| {
+							/** @enum {string} */
+							action: 'edit';
+							/** Format: uuid */
+							review_id: string;
+							/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+							content: string;
+					  };
+			};
+		};
+		responses: {
+			/** @description Permission decision outcome */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							accepted: boolean;
+							/** @enum {string} */
+							reason?: 'closed';
+						};
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
 				headers: {
 					[name: string]: unknown;
 				};
@@ -23700,6 +24442,10 @@ export interface operations {
 									skills?: {
 										name: string;
 										content: string;
+										files?: {
+											path: string;
+											base64: string;
+										}[];
 									}[];
 							  }
 							| {
@@ -23785,6 +24531,8 @@ export interface operations {
 			query?: {
 				limit?: number;
 				cursor?: string;
+				/** @description Include Agent context skill snapshots (managers only, up to four versions per page). */
+				include_skills?: 'true';
 			};
 			header?: never;
 			path: {
@@ -26923,6 +27671,8 @@ export interface operations {
 			query?: {
 				limit?: number;
 				cursor?: string;
+				/** @description Include Agent context skill snapshots (managers only, up to four versions per page). */
+				include_skills?: 'true';
 			};
 			header?: never;
 			path: {

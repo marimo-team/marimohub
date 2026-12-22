@@ -17,6 +17,12 @@ export function toolLabel(name: string): string {
 
 /** One line describing where a consent request ended up. */
 export function permissionOutcome(permission: ConversationPermission): string {
+	if (permission.saved_revision) return `Saved version ${permission.saved_revision}`;
+	if (permission.skill_error === 'conflict') return 'The skill changed. Review a fresh proposal.';
+	if (permission.skill_error === 'blocked')
+		return 'Update not saved. Check access and chat update settings.';
+	if (permission.skill_error === 'failed')
+		return 'Could not confirm the update. Check the current version.';
 	switch (permission.status) {
 		case 'open':
 			return 'Waiting for your answer';
@@ -57,6 +63,16 @@ export function toolStatus(part: ToolPart): ToolStatus {
 	if (part.state === 'output-available') return 'succeeded';
 	if (part.state === 'output-error' || part.state === 'output-denied') return 'failed';
 	return 'running';
+}
+
+export function readToolPreview(value: unknown): unknown {
+	if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
+	try {
+		return JSON.parse(value);
+	} catch {
+		// Bounded tool previews may end mid-object.
+		return undefined;
+	}
 }
 
 function preview(value: unknown): string | undefined {

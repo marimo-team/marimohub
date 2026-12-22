@@ -1,13 +1,14 @@
+import { isRecord } from '@marimo-hub/core/validation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { Chat, useChat } from '@ai-sdk/react';
-import { DefaultChatTransport } from 'ai';
+import { APICallError, DefaultChatTransport } from 'ai';
 import type { UIMessage } from 'ai';
-import type { components, paths } from '@marimo-hub/client';
-import type { ChatUpload } from '@marimo-hub/core/chat/attachments';
+import type { components, operations, paths } from '@marimo-hub/client';
 import { projectPath } from './request';
+import type { ChatDraft } from '@/lib/chatFiles';
 import { uploadDataUrl } from '@/lib/chatFiles';
 import { withBasePath } from '@/lib/basePath';
 import { CHAT_UI_THROTTLE_MS, CONVERSATION_POLL_MS } from '@/lib/timing';
@@ -17,16 +18,25 @@ import { projectKeys } from './queryKeys';
 type ConversationResult =
 	paths['/api/v1/projects/{pid}/conversations/{cid}']['get']['responses'][200]['content']['application/json']['data'];
 export type Conversation = ConversationResult['conversation'];
+export type ChatRepository = NonNullable<Conversation['repositories']>[number];
+type CreateConversationBody =
+	paths['/api/v1/projects/{pid}/conversations']['post']['requestBody']['content']['application/json'];
+type UpdateConversationBody =
+	paths['/api/v1/projects/{pid}/conversations/{cid}']['patch']['requestBody']['content']['application/json'];
+export type AddRepository = NonNullable<CreateConversationBody['add_repository']>;
 export type ConversationMessage = Conversation['messages'][number];
 export type ConversationPart = ConversationMessage['parts'][number];
 export type ConversationPermission = Extract<ConversationPart, { type: 'data-permission' }>['data'];
 export type ConversationContinuation = NonNullable<Conversation['continuation']>;
 export type ConversationSummary =
 	paths['/api/v1/projects/{pid}/conversations']['get']['responses'][200]['content']['application/json']['data']['conversations'][number];
+export type ChatSkillPin = NonNullable<ConversationMessage['metadata']['requested_skills']>[number];
 export type ChatSkillSummary = components['schemas']['ChatSkillSummary'];
 export type ChatPermissionGrant =
 	paths['/api/v1/projects/{pid}/chat-permissions']['get']['responses'][200]['content']['application/json']['data']['grants'][number];
-export type PermissionDecision = 'allow' | 'always' | 'deny';
+export type PermissionDecision =
+	| operations['conversations.permissions.decide']['requestBody']['content']['application/json']['decision']
+	| operations['conversations.permissions.reviewSkill']['requestBody']['content']['application/json'];
 
 /** Stored parts already use the AI SDK part shapes, so one message type serves both. */
 export type ChatUIMessage = UIMessage<
@@ -83,14 +93,51 @@ function streamUrl(pid: string, cid: string): string {
 	);
 }
 
+export type ChatMcpServer = components['schemas']['ChatMcpServerSummary'];
+export function useChatMcpServers(pid: string, cid: string | null) {
+	return useQuery({
+		...catalogQuery(pid, 'chat-mcp-servers', cid),
+		retry: false,
+		queryFn: ({ signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/chat-mcp-servers', {
+					params: { path: { pid }, query: { cid: cid ?? undefined } },
+					signal,
+				}),
+			),
+	});
+}
+
+function catalogQuery(pid: string, ...parts: (string | boolean | null)[]) {
+	return {
+		queryKey: [...projectKeys.integrations(pid), ...parts] as const,
+		staleTime: 0,
+		gcTime: 0,
+	};
+}
+
 export function useChatSkills(pid: string, options: { enabled?: boolean } = {}) {
 	return useQuery({
-		queryKey: [...projectKeys.integrations(pid), 'chat-skills'],
+		...catalogQuery(pid, 'chat-skills'),
 		enabled: options.enabled ?? true,
 		queryFn: ({ signal }) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/chat-skills', {
 					params: { path: { pid } },
+					signal,
+				}),
+			),
+	});
+}
+
+export function useChatSkill(pid: string, { ref, revision, access }: ChatSkillSummary) {
+	return useQuery({
+		...catalogQuery(pid, 'chat-skills', ref, revision, access.can_read),
+		enabled: access.can_read,
+		queryFn: ({ signal }) =>
+			apiData(
+				apiClient.GET('/api/v1/projects/{pid}/chat-skills/{ref}', {
+					params: { path: { pid, ref } },
 					signal,
 				}),
 			),
@@ -166,15 +213,28 @@ function refreshConversation(client: QueryClient, pid: string, cid?: string) {
 	void client.invalidateQueries({ queryKey: conversationKeys.list(pid), exact: true });
 }
 
+type BrowseBody =
+	paths['/api/v1/projects/{pid}/chat-repository']['post']['requestBody']['content']['application/json'];
+
+export function browseRepository(pid: string, body: BrowseBody, signal: AbortSignal) {
+	return apiData(
+		apiClient.POST('/api/v1/projects/{pid}/chat-repository', {
+			params: { path: { pid } },
+			body,
+			signal,
+		}),
+	);
+}
+
 export function useCreateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: async (title: string) => {
+		mutationFn: async (input: string | CreateConversationBody) => {
 			const result = await apiData(
 				apiClient.POST('/api/v1/projects/{pid}/conversations', {
 					params: { path: { pid } },
-					body: { title: title.slice(0, 120) },
+					body: typeof input === 'string' ? { title: input.slice(0, 120) } : input,
 				}),
 			);
 			client.setQueryData(conversationKeys.detail(pid, result.conversation.id), result);
@@ -236,11 +296,11 @@ export function useUpdateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: (input: { cid: string; working_notebook: string | null }) =>
+		mutationFn: ({ cid, ...body }: { cid: string } & UpdateConversationBody) =>
 			apiData(
 				apiClient.PATCH('/api/v1/projects/{pid}/conversations/{cid}', {
-					params: { path: { pid, cid: input.cid } },
-					body: { working_notebook: input.working_notebook },
+					params: { path: { pid, cid } },
+					body,
 				}),
 			),
 		onSuccess: (result, input) => {
@@ -269,13 +329,16 @@ export function useDismissContinuation(pid: string) {
 export function useDecidePermission(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
-		mutationFn: (input: { cid: string; rid: string; decision: PermissionDecision }) =>
-			apiData(
-				apiClient.POST('/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}', {
-					params: { path: { pid, cid: input.cid, rid: input.rid } },
-					body: { decision: input.decision },
-				}),
-			),
+		mutationFn: (input: { cid: string; rid: string; decision: PermissionDecision }) => {
+			const { cid, rid, decision } = input;
+			const params = { path: { pid, cid, rid } };
+			const path = '/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}';
+			return apiData(
+				typeof decision === 'string'
+					? apiClient.POST(path, { params, body: { decision } })
+					: apiClient.POST(`${path}/skill-review`, { params, body: decision }),
+			);
+		},
 		onSuccess: (_result, input) => {
 			refreshConversation(client, pid, input.cid);
 			if (input.decision === 'always')
@@ -311,34 +374,31 @@ export function useRevokeChatPermission(pid: string) {
 }
 
 type TurnBody =
-	| { content: string; attachments?: ChatUpload[] }
-	| { resume: true; acknowledge_uncertain?: boolean };
+	paths['/api/v1/projects/{pid}/conversations/{cid}/stream']['post']['requestBody']['content']['application/json'];
 
-/** Reads the API error envelope that the transport surfaces as the error message. */
-export function chatErrorMessage(error: unknown, fallback: string): string {
-	if (!(error instanceof Error)) return fallback;
+// The stream route returns a Hub error envelope only before claiming a turn.
+// An SSE error or a network failure can follow a completed write.
+export function chatRejection(error: Error): string | undefined {
+	if (!APICallError.isInstance(error) || !error.responseBody) return;
 	try {
-		const parsed: unknown = JSON.parse(error.message);
+		const parsed: unknown = JSON.parse(error.responseBody);
 		if (
-			typeof parsed === 'object' &&
-			parsed !== null &&
-			'error' in parsed &&
-			typeof parsed.error === 'object' &&
-			parsed.error !== null &&
-			'message' in parsed.error &&
+			isRecord(parsed) &&
+			parsed.success === false &&
+			isRecord(parsed.error) &&
+			typeof parsed.error.code === 'string' &&
 			typeof parsed.error.message === 'string'
 		)
 			return parsed.error.message;
 	} catch {
-		// Not an envelope; fall through to the raw message.
+		// A gateway error does not establish whether the turn ran.
 	}
-	return error.message || fallback;
 }
 
 export interface ConversationChatCallbacks {
 	onFinish?: (cid: string) => void;
 	/** `cid` names the session the error came from; a superseded session may still report. */
-	onError?: (error: Error, cid: string) => void;
+	onError?: (error: Error, cid: string, assistantId?: string) => void;
 	onWorkingNotebook?: (notebookId: string, cid: string) => void;
 }
 
@@ -378,7 +438,8 @@ function createSession(
 			onFinish: () => callbacks.current.onFinish?.(cid),
 			onError: (error) => {
 				session.failed = true;
-				callbacks.current.onError?.(error, cid);
+				const last = session.chat.messages.at(-1);
+				callbacks.current.onError?.(error, cid, last?.role === 'assistant' ? last.id : undefined);
 			},
 			onData: (part) => {
 				if (part.type === 'data-working-notebook')
@@ -460,9 +521,18 @@ export function useConversationChat(
 		if (live || resuming || hold) return;
 		active.chat.messages = toUIMessages(conversation, pid);
 	}, [active, conversation, live, resuming, hold, pid]);
+	const client = useQueryClient();
+	const savedSkill = helpers.messages
+		.at(-1)
+		?.parts.findLast((part) => part.type === 'data-permission' && part.data.saved_revision);
+	const savedId = savedSkill?.type === 'data-permission' ? savedSkill.data.id : undefined;
+	useEffect(() => {
+		if (savedId) void client.invalidateQueries({ queryKey: projectKeys.integrations(pid) });
+	}, [savedId, client, pid]);
 	const { sendMessage } = helpers;
 	const send = useCallback(
-		async (content: string, attachments: ChatUpload[] = []) => {
+		async ({ text: content, attachments: filesToSend, skills }: ChatDraft) => {
+			const attachments = filesToSend.map((file) => file.upload);
 			if (active) active.failed = false;
 			const files = attachments.map((file) => ({
 				type: 'file' as const,
@@ -471,9 +541,19 @@ export function useConversationChat(
 				url: uploadDataUrl(file),
 			}));
 			await sendMessage(
-				{ text: content, files },
 				{
-					body: { content, ...(attachments.length > 0 && { attachments }) } satisfies TurnBody,
+					text: content,
+					files,
+					...(skills.length > 0 && {
+						metadata: { created_at: new Date().toISOString(), requested_skills: skills },
+					}),
+				},
+				{
+					body: {
+						content,
+						...(skills.length > 0 && { selections: { skills } }),
+						...(attachments.length > 0 && { attachments }),
+					} satisfies TurnBody,
 				},
 			);
 			return !(active?.failed ?? false);

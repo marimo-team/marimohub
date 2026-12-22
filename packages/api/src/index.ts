@@ -14,6 +14,18 @@ export type {
 	Services,
 	SessionLifetimeConfig,
 } from './context';
+export type {
+	ChatRuntime,
+	ChatCapability,
+	ChatSelections,
+	RuntimeInput,
+	RuntimeEvent,
+	RuntimeResult,
+	RuntimeHost,
+	RuntimeTool,
+	SkillReference,
+	SkillSelection,
+} from './chat/runtime';
 export { DEFAULT_CHAT_CONFIG, DEFAULT_JOBS_CONFIG } from './context';
 export { resolveJobSandboxEnv } from './sandboxEnv';
 export {

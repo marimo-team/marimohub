@@ -147,6 +147,7 @@ describe('agent context tiers', () => {
 				name: 'zzz-project',
 				config: {
 					instructions: 'Use the analytics catalog.',
+					allow_skill_updates_from_chat: true,
 					skills: [{ name: 'project', content: '# Project' }],
 					opencode_json: JSON.stringify({
 						plugin: ['project-plugin'],
@@ -189,6 +190,56 @@ describe('agent context tiers', () => {
 		await project.create(pid, { kind: 'agent_context', name: 'project', config }, actor);
 		await expect(project.resolveForSession(pid, context)).rejects.toThrow(/Duplicate agent skill/);
 	});
+
+	const shared = {
+		kind: 'agent_context',
+		name: 'team',
+		config: { skills: [{ name: 'report', content: 'Org instructions' }] },
+	};
+	it('checks other active skills even when renaming a disabled override', async () => {
+		const { org, project, pid } = stores();
+		await org.create(shared, actor);
+		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		await project.update(pid, local.id, { enabled: false }, actor);
+		const other = await project.create(pid, { ...shared, name: 'other' }, actor);
+		await expect(project.update(pid, local.id, { name: 'local' }, actor)).rejects.toThrow(
+			/skill name conflict/,
+		);
+		await project.update(pid, other.id, { enabled: false }, actor);
+		await project.update(pid, local.id, { name: 'local' }, actor);
+		expect((await project.resolveAgentContext(pid)).skills).toMatchObject([{ name: 'report' }]);
+	});
+
+	it('applies the new override and enabled flag to the proposed active set', async () => {
+		const { org, project, pid } = stores();
+		await org.create(shared, actor);
+		await org.create({ ...shared, name: 'new' }, actor);
+		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		await expect(project.update(pid, local.id, { name: 'other' }, actor)).rejects.toThrow(
+			/skill name conflict/,
+		);
+		await project.update(
+			pid,
+			local.id,
+			{ name: 'new', enabled: false, config: shared.config },
+			actor,
+		);
+		expect((await project.resolveAgentContext(pid)).skills).toMatchObject([{ name: 'report' }]);
+	});
+
+	it('uses the proposed skill content and ignores disabled org entries', async () => {
+		const { org, project, pid } = stores();
+		const parent = await org.create(shared, actor);
+		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		const update = { name: 'local', config: shared.config };
+		await expect(project.update(pid, local.id, update, actor)).rejects.toThrow(
+			/skill name conflict/,
+		);
+		await org.update(parent.id, { enabled: false }, actor);
+		await project.update(pid, local.id, update, actor);
+		expect((await project.resolveAgentContext(pid)).skills).toMatchObject([{ name: 'report' }]);
+	});
+
 	it('preserves whole-integration shadowing, including disabled project opt-outs', async () => {
 		const { org, project, pid } = stores();
 		await org.create(
@@ -247,6 +298,24 @@ it('leaves the previous version intact after an invalid update', async () => {
 	});
 });
 
+it('keeps the chat policy out of rendered agent settings', () => {
+	const settings = {
+		instructions: 'Shared instructions',
+		skills: [{ name: 'report', content: 'Report' }],
+		opencode_json: '{"model":"test"}',
+		claude_settings_json: '{"env":{}}',
+	};
+	const input = { ...context, instanceName: 'team', projectId: createProjectId() };
+	for (const enabled of [true, false]) {
+		expect(
+			agentContext.render({
+				...input,
+				config: { ...settings, allow_skill_updates_from_chat: enabled },
+			}),
+		).toEqual({ agentContext: settings });
+	}
+});
+
 it('resolves chat context without rendering unrelated integrations or exposing agent settings', async () => {
 	const { org, project, pid, registry } = stores();
 	await project.create(
@@ -283,7 +352,13 @@ it('resolves chat context without rendering unrelated integrations or exposing a
 			{
 				name: 'team',
 				description: 'Team workflow',
-				integration: { id: shared.id, name: 'org', scope: 'org', version: 1 },
+				integration: {
+					id: shared.id,
+					name: 'org',
+					scope: 'org',
+					version: 1,
+					allowSkillUpdatesFromChat: false,
+				},
 				content: '---\ndescription: Team workflow\n---\nSkill body',
 			},
 		],
@@ -397,4 +472,45 @@ it('honors same-name shadowing by another integration kind', async () => {
 		actor,
 	);
 	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: '', skills: [] });
+});
+
+it('materializes only references and assets from the active revision in both agent homes', async () => {
+	const { project, pid } = stores();
+	const files = ['assets/logo.png', 'references/tips.md', 'scripts/start.sh'].map((path) => ({
+		path,
+		base64: btoa('data'),
+	}));
+	const skill = { name: 'demo', content: 'demo', files };
+	const entry = await project.create(
+		pid,
+		{ name: 'test', kind: 'agent_context', config: { skills: [skill] } },
+		actor,
+	);
+	const rendered = await project.resolveForSession(pid, context);
+	const home = rendered?.files.filter((file) => file.relativeTo === 'home');
+	expect(home).toHaveLength(6);
+	for (const dir of ['.agents', '.claude'])
+		for (const file of files.slice(0, 2)) {
+			expect(home).toContainEqual({
+				relativeTo: 'home',
+				path: `${dir}/skills/demo/${file.path}`,
+				content: file.base64,
+			});
+		}
+	await project.update(
+		pid,
+		entry.id,
+		{ config: { skills: [{ name: 'demo', content: 'demo' }] } },
+		actor,
+	);
+	expect(
+		(await project.resolveForSession(pid, context))?.files.filter(
+			(file) => file.relativeTo === 'home',
+		),
+	).toHaveLength(2);
+	const history = await project.listVersions(pid, entry.id, { limit: 4, includeSkills: true });
+	expect(history.items.map((item) => item.skills)).toEqual([
+		[{ name: 'demo', content: 'demo' }],
+		[skill],
+	]);
 });

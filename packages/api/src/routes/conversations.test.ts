@@ -226,6 +226,13 @@ describe('project conversations', () => {
 			}),
 			404,
 		);
+		await expectError(
+			await other.request('POST', `${path}/permissions/${crypto.randomUUID()}/skill-review`, {
+				action: 'approve',
+				review_id: crypto.randomUUID(),
+			}),
+			404,
+		);
 		await expectError(await other.request('DELETE', path), 404);
 		// The owner's turn is untouched by all of that.
 		expect(
@@ -539,6 +546,14 @@ describe('project conversations', () => {
 		const path = await startConversation(request, pid);
 		const first = request('POST', `${path}/stream`, { content: 'one' });
 		const rid = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))))!.id;
+		expect(
+			await expectOk(
+				await request('POST', `${path}/permissions/${rid}/skill-review`, {
+					action: 'approve',
+					review_id: crypto.randomUUID(),
+				}),
+			),
+		).toEqual({ accepted: false, reason: 'closed' });
 		await expectOk(await request('POST', `${path}/permissions/${rid}`, { decision: 'always' }));
 		expect(permissionChunks(await readChunks(await first)).at(-1)?.status).toBe('remembered');
 		const grants = await expectOk(
@@ -586,8 +601,8 @@ describe('project conversations', () => {
 		expect(notebooks.items).toEqual([]);
 	});
 
-	it('records a denied call and continues the turn', async () => {
-		const { request } = await fixture([
+	it('accepts an ordinary denial without integration grants and continues the turn', async () => {
+		const { request, bucket, model } = await fixture([
 			toolCallStream('create_notebook', { title: 'Nope', code: 'import marimo' }),
 			textStream('Understood, not creating it.'),
 		]);
@@ -595,7 +610,21 @@ describe('project conversations', () => {
 		const path = await startConversation(request, pid);
 		const streaming = request('POST', `${path}/stream`, { content: 'make it' });
 		const rid = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))))!.id;
-		await expectOk(await request('POST', `${path}/permissions/${rid}`, { decision: 'deny' }));
+		const limited = createTestApi({
+			bucket,
+			deps: chatAi(model),
+			subject: {
+				credential: {
+					kind: 'external-access-token',
+					grant: { actions: ['project.read'], projects: '*' },
+				},
+			},
+		});
+		expect(
+			await expectOk(
+				await limited.request('POST', `${path}/permissions/${rid}`, { decision: 'deny' }),
+			),
+		).toEqual({ accepted: true });
 		const chunks = await readChunks(await streaming);
 		expect(permissionChunks(chunks).at(-1)?.status).toBe('denied');
 		const output = chunks.find((chunk) => chunk.type === 'tool-output-available');

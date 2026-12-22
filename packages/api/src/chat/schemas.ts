@@ -1,14 +1,41 @@
 import { z } from '@hono/zod-openapi';
-import { ChatUploadsSchema, CHAT_LIMITS, PermissionDecisionSchema } from '@marimo-hub/core/chat';
+import {
+	ChatRepositorySchema,
+	RepositoryPathSchema,
+	McpServerIdSchema,
+	ChatSkillPinsSchema,
+	ChatUploadsSchema,
+	CHAT_LIMITS,
+	PermissionDecisionSchema,
+} from '@marimo-hub/core/chat';
+import { withinRepositoryDepth } from '@marimo-hub/core/git-repo';
 import { NotebookId } from '@marimo-hub/core';
 
+export const AddRepositorySchema = ChatRepositorySchema.extend({
+	paths: z
+		.array(
+			RepositoryPathSchema.extend({
+				page: z.number().int().min(1).max(CHAT_LIMITS.repositoryDirectoryPages),
+			}),
+		)
+		.max(CHAT_LIMITS.repositoryPaths)
+		.refine(
+			(paths) => paths.every((item) => withinRepositoryDepth(item.path, item.type)),
+			'Repository path exceeds the browsing depth limit',
+		),
+});
+export type AddRepository = z.infer<typeof AddRepositorySchema>;
+
 export const CreateConversationBody = z.object({
+	add_repository: AddRepositorySchema.optional(),
+	exclude_mcp_server: McpServerIdSchema.optional(),
 	title: z.string().trim().min(1).max(120).optional(),
 });
 
 export const SendMessageBody = z
 	.strictObject({
 		attachments: ChatUploadsSchema.optional(),
+		selections: z.strictObject({ skills: ChatSkillPinsSchema }).optional(),
 		content: z.string().trim().max(CHAT_LIMITS.messageCharacters),
 	})
 	.refine(
@@ -26,13 +53,20 @@ export const StreamTurnBody = z.union([
 	z.strictObject({ resume: z.literal(true), acknowledge_uncertain: z.boolean().optional() }),
 ]);
 
-export const UpdateConversationBody = z.strictObject({
-	working_notebook: z
-		.string()
-		.regex(NotebookId.regex)
-		.transform(NotebookId.parse)
-		.nullable()
-		.openapi({ description: 'Notebook shown beside the conversation; null closes the pane.' }),
-});
+export const UpdateConversationBody = z.union([
+	z.strictObject({ add_repository: AddRepositorySchema }),
+	z.strictObject({ remove_repository: ChatRepositorySchema }),
+	z.strictObject({
+		mcp_server: z.strictObject({ id: McpServerIdSchema, excluded: z.boolean() }),
+	}),
+	z.strictObject({
+		working_notebook: z
+			.string()
+			.regex(NotebookId.regex)
+			.transform(NotebookId.parse)
+			.nullable()
+			.openapi({ description: 'Notebook shown beside the conversation; null closes the pane.' }),
+	}),
+]);
 
-export const PermissionDecisionBody = z.object({ decision: PermissionDecisionSchema });
+export const PermissionDecisionBody = z.strictObject({ decision: PermissionDecisionSchema });

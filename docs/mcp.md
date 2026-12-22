@@ -353,8 +353,9 @@ private chat conversations. Human credentials only.
 | `revoke_permission`    | Forget a remembered consent.                                          |
 | `decide_permission`    | Answer an open consent card of a running turn.                        |
 
-Consent-gated tools cannot prompt during an MCP `send`: they are skipped and the
-assistant is told. Approve changes in the hub UI.
+During an MCP `send`, Chat skips tools that need a prompt and tells the assistant.
+[Skill updates](./ai.md#chat-skills) require interactive review in Chat.
+`decide_permission` cannot approve them.
 
 ## Run and schedule jobs
 

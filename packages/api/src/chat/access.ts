@@ -2,7 +2,14 @@ import { withAbortSignal } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project, ProjectId } from '@marimo-hub/core';
 import { ForbiddenError, NotFoundError } from '@marimo-hub/core/errors';
 import type { ApiDeps, ResolvedApiDeps } from '../context';
-import { delegatedPrincipalFailure, loadVisibleProject, principalDeadline } from '../shared';
+import {
+	assertProjectActionOn,
+	authorizationService,
+	canDeploymentAction,
+	delegatedPrincipalFailure,
+	loadVisibleProject,
+	principalDeadline,
+} from '../shared';
 
 export interface ConversationOperationContext {
 	deps: ResolvedApiDeps;
@@ -12,9 +19,8 @@ export interface ConversationOperationContext {
 	appBaseUrl?: string;
 }
 
-/** True when a configured model and chat budgets make project chat usable. */
 export function chatAvailable(deps: Pick<ApiDeps, 'ai'>): boolean {
-	return Boolean(deps.ai?.languageModel && deps.ai.chat);
+	return Boolean(deps.ai?.chat && (deps.ai.chatRuntime || deps.ai.languageModel));
 }
 
 export function requireChat(deps: Pick<ApiDeps, 'ai'>): void {
@@ -60,6 +66,28 @@ export async function loadAuthorizedChatProject({
 	);
 	signal?.throwIfAborted();
 	chatPrincipalDeadline(principal);
+	return project;
+}
+
+export async function chatIntegrationManagement(
+	deps: ResolvedApiDeps,
+	principal: AuthenticatedPrincipal,
+	project: Project,
+) {
+	const [manage, org] = await Promise.all([
+		authorizationService(deps).authorize(principal, 'integration.manage', {
+			kind: 'project',
+			project,
+		}),
+		deps.orgIntegrations !== undefined &&
+			canDeploymentAction(principal, 'org-integration.manage', deps),
+	]);
+	return { project: manage.allowed, org };
+}
+
+export async function authorizeChatCatalog(input: ConversationOperationContext) {
+	const project = await authorizeConversation(input);
+	await assertProjectActionOn(project, input.principal, 'integration.read', input.deps);
 	return project;
 }
 

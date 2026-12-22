@@ -90,21 +90,52 @@ function pythonErrorType(value: unknown): string | undefined {
 	return errorType;
 }
 
+const PRIVATE_KEY_BLOCK =
+	/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g;
+
 const SECRET_ASSIGNMENT =
-	/\b(password|passwd|passphrase|(?:client[_-]?)?secret|(?:(?:access|refresh|id)[_-]?)?token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization)\b\s*[=:]\s*(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?!\[Redacted\])[^\s"',;&]+)/gi;
+	/\b((?:[a-z][a-z0-9_]*_)?(?:password|passwd|passphrase|(?:client[_-]?)?secret|(?:(?:access|refresh|id)[_-]?)?token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization))\b\s*[=:]\s*(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?!\[Redacted\])[^\s"',;&]+)/gi;
 
 const QUOTED_FIELD =
 	/(["'])([\w-]+)\1(\s*:\s*)("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|[^\s"'{}[\],]+)/g;
 
+// Inline masking can consume just a YAML scalar marker, leaving the indented value exposed.
+function redactCredentialBlocks(text: string) {
+	if (!text.includes(':') || !/[\r\n]/.test(text)) return text;
+	const lines = text.split(/\r?\n|\r/);
+	const output: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const field = /^([ \t]*(?:-[ \t]+)?)(["']?)([\w.-]+(?: [\w.-]+)*)\2[ \t]*:/.exec(line);
+		if (field && isPrivateKey(field[3].replaceAll('.', '_'))) {
+			let end = i + 1;
+			while (end < lines.length) {
+				const child = lines[end];
+				if (child.trim() && child.length - child.trimStart().length <= field[1].length) break;
+				end++;
+			}
+			if (end > i + 1) {
+				output.push(`${field[0]} [Redacted]`);
+				i = end - 1;
+				continue;
+			}
+		}
+		output.push(line);
+	}
+	return output.length === lines.length ? text : output.join('\n');
+}
+
 /** Mask inline credentials in free text; links survive so the model can still use them. */
 export function redactSecretText(value: string): string {
-	return value
+	return redactCredentialBlocks(value)
+		.replaceAll(PRIVATE_KEY_BLOCK, '[Redacted]')
 		.replaceAll(QUOTED_FIELD, (field, quote: string, key: string, separator: string) =>
 			isPrivateKey(key) ? `${quote}${key}${quote}${separator}${quote}[Redacted]${quote}` : field,
 		)
 		.replaceAll(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [Redacted]')
+		.replaceAll(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}/g, '[Redacted]')
 		.replaceAll(SECRET_ASSIGNMENT, '$1=[Redacted]')
-		.replaceAll(/([a-z][a-z0-9+.-]*:\/\/)[^\s"'/@]+@/gi, '$1[Redacted]@');
+		.replaceAll(/([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s"'/@]+@/gi, '$1[Redacted]@');
 }
 
 /** Previews additionally drop links: stored transcripts should not point at internal hosts. */

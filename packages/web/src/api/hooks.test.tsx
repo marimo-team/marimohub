@@ -33,7 +33,7 @@ import {
 	useUserSearchQuery,
 	useVersionQuery,
 } from './hooks';
-import { useChatSkills } from './conversations';
+import { useChatSkills, useDecidePermission } from './conversations';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
@@ -807,6 +807,27 @@ describe('admin diagnostic mutation toast suppression', () => {
 	});
 });
 
+it('sends only reviewed changes to the skill review endpoint', async () => {
+	const fetchMock = stubFetch(async () => jsonOk({ accepted: true }));
+	const { result } = renderHookWithClient(() => useDecidePermission(PID));
+	const path = `/api/v1/projects/${PID}/conversations/chat/permissions/request`;
+	const review_id = crypto.randomUUID();
+	const decisions = [
+		'allow',
+		{ action: 'edit', review_id, content: '  New guide\r\n' },
+		{ action: 'approve', review_id },
+		{ action: 'reject', review_id },
+	] as const;
+	for (const [index, decision] of decisions.entries()) {
+		await act(async () => {
+			await result.current.mutateAsync({ cid: 'chat', rid: 'request', decision });
+		});
+		const request = requestOf(fetchMock, index);
+		expect(requestUrl(request)).toBe(index === 0 ? path : `${path}/skill-review`);
+		expect(await request.json()).toEqual(index === 0 ? { decision } : decision);
+	}
+});
+
 it.each(['org' as const, { pid: PID }])(
 	'refreshes chat skill summaries after a %j integration edit',
 	async (scope) => {
@@ -815,7 +836,9 @@ it.each(['org' as const, { pid: PID }])(
 		const fetchMock = stubFetch(async (url, init) => {
 			if (init?.method === 'PATCH') return jsonOk({ id: 'int-1' });
 			if (url !== path) throw new Error(String(url));
-			return jsonOk({ skills: [{ name: 'analysis', revision: String(++reads) }] });
+			const revision = String(++reads);
+			const access = { chat_writable: scope !== 'org' && reads > 1 };
+			return jsonOk({ skills: [{ name: 'analysis', revision, access }] });
 		});
 		const { result } = renderHookWithClient(() => ({
 			catalog: useChatSkills(PID),
@@ -823,9 +846,13 @@ it.each(['org' as const, { pid: PID }])(
 		}));
 		await waitFor(() => expect(result.current.catalog.data?.skills[0].revision).toBe('1'));
 		await act(async () => {
-			await result.current.edit.mutateAsync({ id: 'int-1', name: 'updated' });
+			await result.current.edit.mutateAsync({
+				id: 'int-1',
+				config: { allow_skill_updates_from_chat: true },
+			});
 		});
 		await waitFor(() => expect(result.current.catalog.data?.skills[0].revision).toBe('2'));
+		expect(result.current.catalog.data?.skills[0].access.chat_writable).toBe(scope !== 'org');
 		expect(urlsOf(fetchMock)).toHaveLength(3);
 	},
 );

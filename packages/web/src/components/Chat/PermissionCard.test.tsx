@@ -86,3 +86,99 @@ describe('PermissionCard', () => {
 		for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
 	});
 });
+
+const skillReview = {
+	review_id: 'v1',
+	source_name: 'Team guides',
+	integration_id: 'intg-1234567890abcdef',
+	skill_name: 'review',
+	expected_revision: '3',
+	reason: '[click me](javascript:alert(1))',
+	previous_content: `${'a'.repeat(65000)} BEFORE`,
+	content: `<img src=x onerror="alert(1)">${'b'.repeat(65000)} AFTER`,
+};
+const skillCard = {
+	...permission,
+	kind: 'skill_update',
+	skill_review: skillReview,
+	can_remember: true,
+};
+
+it('shows both complete untrusted files as text and only approves the reviewed proposal', () => {
+	const onDecide = vi.fn(async () => ({ accepted: true }));
+	const { container } = render(<PermissionCard permission={skillCard} onDecide={onDecide} />);
+	const diff = screen.getByRole('region', { name: 'Skill diff' });
+	expect(diff.textContent).toContain(skillReview.content);
+	expect(diff.textContent).toContain(skillReview.previous_content);
+	expect(screen.getByText(skillReview.reason)).toBeInTheDocument();
+	expect(container.querySelector('img,a,script')).toBeNull();
+	expect(screen.queryByText(/always allow/i)).toBeNull();
+	fireEvent.click(screen.getByRole('button', { name: 'Approve update' }));
+	expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
+		action: 'approve',
+		review_id: 'v1',
+	});
+});
+
+it('submits an edit for a new review and requires a separate approval', async () => {
+	const onDecide = vi.fn(async () => ({ accepted: true }));
+	const { rerender } = render(<PermissionCard permission={skillCard} onDecide={onDecide} />);
+	fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+	expect(screen.queryByRole('button', { name: 'Approve update' })).toBeNull();
+	const content = 'Revised by the user\n';
+	fireEvent.change(screen.getByRole('textbox'), { target: { value: content } });
+	fireEvent.click(screen.getByRole('button', { name: 'Review changes' }));
+	expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
+		action: 'edit',
+		review_id: 'v1',
+		content,
+	});
+	rerender(
+		<PermissionCard
+			permission={{ ...skillCard, skill_review: { ...skillReview, review_id: 'v2', content } }}
+			onDecide={onDecide}
+		/>,
+	);
+	expect(screen.getByRole('region', { name: 'Skill diff' }).textContent).toContain(content);
+	fireEvent.click(screen.getByRole('button', { name: 'Approve update' }));
+	expect(onDecide).toHaveBeenLastCalledWith('request', { action: 'approve', review_id: 'v2' });
+});
+
+it('distinguishes literal escapes from bidi controls and retains CRLF during edits', () => {
+	const onDecide = vi.fn(async () => ({ accepted: true }));
+	const review = { ...skillReview, previous_content: '\\u{202e}\r\n', content: '\u202e\r\n' };
+	render(
+		<PermissionCard permission={{ ...skillCard, skill_review: review }} onDecide={onDecide} />,
+	);
+	const diff = screen.getByRole('region', { name: 'Skill diff' });
+	expect(diff.textContent).not.toContain('\u202e');
+	expect(diff.textContent).toContain('\\u{5c}u{202e}');
+	expect(diff.textContent).toContain('\\u{202e}');
+	fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+	const edit = screen.getByRole('textbox');
+	const submit = screen.getByRole('button', { name: 'Review changes' });
+	for (const value of ['  ', 'é'.repeat(32769), review.previous_content]) {
+		fireEvent.change(edit, { target: { value } });
+		expect(submit).toBeDisabled();
+	}
+	fireEvent.change(edit, { target: { value: 'first\nsecond\n' } });
+	fireEvent.click(submit);
+	expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
+		action: 'edit',
+		review_id: 'v1',
+		content: 'first\r\nsecond\r\n',
+	});
+});
+
+it('falls back to both complete files when line comparison exceeds the work limit', () => {
+	const previous_content = 'one\n'.repeat(9000);
+	const content = 'two\n'.repeat(9000);
+	render(
+		<PermissionCard
+			permission={{ ...skillCard, skill_review: { ...skillReview, previous_content, content } }}
+		/>,
+	);
+	const diff = screen.getByRole('region', { name: 'Skill diff' });
+	expect(diff.textContent).toContain(previous_content);
+	expect(diff.textContent).toContain(content);
+});

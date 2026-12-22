@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	boundedOutput,
 	redactSecrets,
+	redactSecretText,
 	toolErrorSummary,
 	toolPreview,
 	toolOutputPreview,
@@ -101,6 +102,56 @@ describe('toolPreview', () => {
 		expect(
 			redactSecrets(String.raw`password="two words" token='one\' two' and bEaReR abc.def`),
 		).toBe('password=[Redacted] token=[Redacted] and bEaReR [Redacted]');
+	});
+
+	it('masks prefixed environment assignments and private keys, including an unfinished block', () => {
+		expect(
+			redactSecrets(
+				'GITHUB_CLIENT_SECRET=fixture_only DATABASE_PASSWORD=fixture_only TOKEN_COUNT=7',
+			),
+		).toBe('GITHUB_CLIENT_SECRET=[Redacted] DATABASE_PASSWORD=[Redacted] TOKEN_COUNT=7');
+		const source = [
+			'-----BEGIN PRIVATE KEY-----',
+			'fixture_only',
+			'-----END PRIVATE KEY-----',
+			'public text',
+			'-----BEGIN OPENSSH PRIVATE KEY-----',
+			'fixture_only',
+		].join('\n');
+		expect(redactSecrets(source)).toBe('[Redacted]\npublic text\n[Redacted]');
+	});
+
+	it.each(['|-', '|+', '>+', '>-', '|2-', '>+2', '>', '|', '!!str |-', '&secret >-'])(
+		'masks YAML credential blocks with %s without swallowing neighboring settings',
+		(indicator) => {
+			const text = [
+				`  - "api key": ${indicator} # folded`,
+				'      LemonPoppy!',
+				'',
+				'      MorePrivate!',
+				`    public: ${indicator}`,
+				'      public value',
+				`  database_password: ${indicator}`,
+				'    ThirdPrivate!',
+			].join('\r\n');
+			const result = redactSecrets(text);
+			expect(result).not.toMatch(/LemonPoppy|MorePrivate|ThirdPrivate/);
+			expect(result).toContain('public value');
+			expect(result).toContain('[Redacted]');
+		},
+	);
+
+	it.each([
+		'password:\n  |-\n    LemonPoppy!',
+		'password: # from vault\r\n\r\n  >+\r\n    LemonPoppy!',
+		'credentials:\n  nested:\n    password: \n      LemonPoppy!',
+		'password: !!str\n  LemonPoppy!',
+		'password: plain\n  LemonPoppy!',
+	])('omits indented credential data regardless of scalar style (%#)', (block) => {
+		const redacted = redactSecretText(`${block}\npublic: keep`);
+		expect(redacted).not.toContain('LemonPoppy!');
+		expect(redacted).toContain('[Redacted]');
+		expect(redacted).toContain('public: keep');
 	});
 
 	it('masks OAuth credentials in URLs and diagnostic assignments', () => {

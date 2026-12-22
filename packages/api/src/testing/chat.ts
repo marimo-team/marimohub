@@ -3,6 +3,7 @@ import { MockLanguageModelV3 } from 'ai/test';
 import type { LanguageModelV3StreamPart, LanguageModelV3StreamResult } from '@ai-sdk/provider';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
+import { stubSourceControl } from './index';
 
 // Scripted language-model responses for chat tests. Each helper is one
 // `doStream` result; pass several to `chatModel` to script a multi-step turn.
@@ -12,18 +13,23 @@ const USAGE = {
 	outputTokens: { total: 1, text: 1, reasoning: 0 },
 };
 
-export function finish(unified: 'stop' | 'tool-calls' | 'length'): LanguageModelV3StreamPart {
+type FinishReason = 'stop' | 'tool-calls' | 'length' | 'error' | 'content-filter';
+
+export function finish(unified: FinishReason): LanguageModelV3StreamPart {
 	return { type: 'finish', finishReason: { unified, raw: unified }, usage: USAGE };
 }
 
-export function textStream(text: string): LanguageModelV3StreamResult {
+export function textStream(
+	text: string,
+	reason: FinishReason = 'stop',
+): LanguageModelV3StreamResult {
 	return {
 		stream: simulateReadableStream<LanguageModelV3StreamPart>({
 			chunks: [
 				{ type: 'text-start', id: 't' },
 				{ type: 'text-delta', id: 't', delta: text },
 				{ type: 'text-end', id: 't' },
-				finish('stop'),
+				finish(reason),
 			],
 		}),
 	};
@@ -84,4 +90,29 @@ export function chatAi(
 			...overrides,
 		},
 	};
+}
+
+export function chatRepository() {
+	const pin = {
+		repository: 'https://github.com/team/private',
+		ref: 'b'.repeat(40),
+		paths: [{ type: 'file' as const, path: 'app.py' }],
+	};
+	const sourceControl: NonNullable<ApiDeps['sourceControl']> = {
+		...stubSourceControl(),
+		getUserRepositoryReader: async () => ({
+			browse: async () => ({
+				path: '',
+				commit: pin.ref,
+				entries: [{ name: 'app.py', type: 'file' }],
+				next_page: null,
+				truncated: false,
+			}),
+			readFile: async () => ({
+				status: 'ok',
+				bytes: new TextEncoder().encode('confidential implementation'),
+			}),
+		}),
+	};
+	return { pin, sourceControl, addRepository: { ...pin, paths: [{ ...pin.paths[0], page: 1 }] } };
 }

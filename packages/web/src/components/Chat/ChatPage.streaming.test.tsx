@@ -71,6 +71,501 @@ describe('ChatPage', () => {
 		}
 		const streamWrites = (writes: Write[]) => writes.filter((write) => write.path === streamPath);
 
+		it('keeps a failed queued submission available without overwriting a newer draft', async () => {
+			const { hold, options } = heldTurn();
+			const pins = ['audit', 'quality'].map((name) => ({
+				name,
+				ref: `project:source:${name}`,
+				revision: '2',
+			}));
+			let attempts = 0;
+			const { user, writes } = setup({
+				...options,
+				skillResponse: () =>
+					jsonOk({
+						skills: pins.map((pin) => ({
+							...pin,
+							access: { can_read: false },
+							source: { kind: 'deployment' },
+						})),
+					}),
+				streamResponse: () =>
+					++attempts === 2
+						? jsonError('CONFLICT', 'Another response is running', 409)
+						: options.streamResponse(),
+			});
+			await startTurn(user);
+			for (const pin of pins) await selectSkill(user, pin.name);
+			await user.type(textbox(), 'Review this{Enter}Newer draft');
+			const queued = screen.getByRole('region', { name: 'Queued messages' });
+			expect(within(queued).getByText('/audit /quality')).toBeVisible();
+			await act(async () => hold.resolve());
+			await screen.findByText('Another response is running');
+			const expected = { content: 'Review this', selections: { skills: pins } };
+			expect(streamWrites(writes)[1]?.body).toEqual(expected);
+			expect(textbox()).toHaveValue('Newer draft');
+			await user.click(await screen.findByRole('button', { name: 'Retry message' }));
+			await waitFor(() => expect(streamWrites(writes)[2]?.body).toEqual(expected));
+			expect(textbox()).toHaveValue('Newer draft');
+		});
+
+		const pin = { name: 'setup', ref: 'deployment:setup', revision: '2' };
+		const task = 'Create my report';
+		const request = {
+			...textMessage('request', 'user', task),
+			metadata: { created_at: record.created_at, requested_skills: [pin] },
+		};
+		const skillResponse = () =>
+			jsonOk({ skills: [{ ...pin, access: { can_read: false }, source: { kind: 'deployment' } }] });
+
+		const salesFile = { name: 'sales.csv', mediaType: 'text/csv', data: btoa('a,b') };
+		async function attachSales(user: ReturnType<typeof setupUser>) {
+			await user.upload(
+				screen.getByLabelText('Choose attachments'),
+				new File(['a,b'], salesFile.name, { type: salesFile.mediaType }),
+			);
+			await screen.findByRole('button', { name: 'Remove sales.csv' });
+		}
+		async function selectSkill(user: ReturnType<typeof setupUser>, name: string) {
+			await user.type(textbox(), `/${name}`);
+			await screen.findByRole('option', { name: new RegExp(name) });
+			await user.keyboard('{Enter}');
+		}
+		async function sendPinned(user: ReturnType<typeof setupUser>, name = pin.name) {
+			await screen.findByText('Persisted project findings');
+			await selectSkill(user, name);
+			await user.keyboard(`${task}{Enter}`);
+		}
+
+		it('keeps a first submission recoverable when creation fails behind a newer draft', async () => {
+			const creation = deferred<Response>();
+			let attempts = 0;
+			const { user, writes } = setup({
+				createResponse: () =>
+					++attempts === 1 ? creation.promise : jsonOk({ conversation: record }),
+				skillResponse,
+			});
+			await screen.findByRole('textbox', { name: 'Message the project assistant' });
+			await attachSales(user);
+			await selectSkill(user, pin.name);
+			await user.keyboard(`${task}{Enter}Newer draft`);
+			await act(async () => creation.resolve(jsonError('UNAVAILABLE', 'Chat unavailable')));
+			await screen.findByText('Chat unavailable');
+			expect(textbox()).toHaveValue('Newer draft');
+			const restore = await screen.findByRole('button', { name: 'Restore draft' });
+			expect(restore).toBeDisabled();
+			await user.click(screen.getByRole('button', { name: 'Add context' }));
+			await user.click(screen.getByRole('menuitem', { name: 'Open notebook beside chat' }));
+			await screen.findByText('Persisted project findings');
+			expect(textbox()).toHaveValue('Newer draft');
+			await user.clear(textbox());
+			await user.click(screen.getByRole('button', { name: 'Restore draft' }));
+			expect(textbox()).toHaveValue(task);
+			expect(screen.getByRole('button', { name: 'Remove sales.csv' })).toBeVisible();
+			expect(screen.getByRole('button', { name: 'Remove skill setup' })).toBeVisible();
+			expect(writes).toHaveLength(2);
+			expect(streamWrites(writes)).toEqual([]);
+		});
+
+		it('waits for a revoked repository pin to be removed before retrying a queued draft', async () => {
+			const { hold, options } = heldTurn();
+			const removal = deferred<Response>();
+			const repository = {
+				repository: 'https://github.com/team/analytics',
+				ref: 'a'.repeat(40),
+				paths: [{ type: 'file', path: 'sales.py' }],
+			};
+			let attempts = 0;
+			const { user, writes } = setup({
+				...options,
+				skillResponse,
+				detailResponse: () =>
+					jsonOk({
+						conversation: {
+							...(attempts > 1 ? completed : record),
+							repositories: [repository],
+						},
+					}),
+				patchResponse: () => removal.promise,
+				streamResponse: () =>
+					++attempts === 2
+						? jsonError('VALIDATION_ERROR', 'A pinned GitHub repository is unavailable.', 422)
+						: options.streamResponse(),
+			});
+			await startTurn(user);
+			const remove = screen.getByRole('button', { name: /Remove repository team/ });
+			expect(remove).toBeDisabled();
+			await attachSales(user);
+			await sendPinned(user);
+			await user.type(textbox(), 'Newer draft');
+			await act(async () => hold.resolve());
+			await screen.findByText('A pinned GitHub repository is unavailable.');
+			const retry = await screen.findByRole('button', { name: 'Retry message' });
+			await user.click(remove);
+			await waitFor(() => expect(writes.at(-1)?.body).toEqual({ remove_repository: repository }));
+			expect(retry).toBeDisabled();
+			expect(streamWrites(writes)).toHaveLength(2);
+			await act(async () => removal.resolve(jsonOk({ conversation: completed })));
+			await waitFor(() => expect(retry).toBeEnabled());
+			await user.click(retry);
+			await waitFor(() => expect(streamWrites(writes)).toHaveLength(3));
+			for (const write of streamWrites(writes).slice(1))
+				expect(write.body).toEqual({
+					content: task,
+					attachments: [salesFile],
+					selections: { skills: [pin] },
+				});
+			expect(textbox()).toHaveValue('Newer draft');
+		});
+
+		const unavailableChunks = [
+			{ type: 'start', messageId: 'issue' },
+			{ type: 'message-metadata', messageMetadata: { created_at: record.created_at } },
+			{ type: 'error', errorText: 'A selected skill is unavailable.' },
+		];
+		function rejectedSelection(selected: typeof pin, id = 'issue') {
+			return [
+				{ ...request, metadata: { ...request.metadata, requested_skills: [selected] } },
+				{
+					id,
+					role: 'assistant',
+					parts: [],
+					metadata: {
+						created_at: record.created_at,
+						skill_issue: { reason: 'unavailable', names: [selected.name] },
+					},
+				},
+			];
+		}
+
+		it.each(['', 'Newer draft'])(
+			'recovers a disconnected queued draft only after refresh, keeping "%s"',
+			async (newer) => {
+				const { hold, options } = heldTurn();
+				const refreshed = deferred<Response>();
+				let attempts = 0;
+				const { user, writes } = setup({
+					...options,
+					skillResponse,
+					detailResponse: () => (attempts === 2 ? refreshed.promise : options.detailResponse()),
+					streamResponse: () => {
+						if (++attempts === 2) throw new TypeError('Failed to fetch');
+						return options.streamResponse();
+					},
+				});
+				await startTurn(user);
+				await attachSales(user);
+				await sendPinned(user);
+				if (newer) await user.type(textbox(), newer);
+				await act(async () => hold.resolve());
+				await screen.findByText('Failed to fetch');
+				expect(screen.queryByRole('button', { name: 'Restore draft' })).not.toBeInTheDocument();
+				await act(async () => refreshed.resolve(options.detailResponse()));
+				const restore = await screen.findByRole('button', { name: 'Restore draft' });
+				expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
+				expect(textbox()).toHaveValue(newer);
+				if (newer) {
+					expect(restore).toBeDisabled();
+					await user.clear(textbox());
+				}
+				await user.click(restore);
+				expect(textbox()).toHaveValue(task);
+				expect(screen.getByRole('button', { name: 'Remove sales.csv' })).toBeVisible();
+				expect(screen.getByRole('button', { name: 'Remove skill setup' })).toBeVisible();
+				expect(streamWrites(writes)).toHaveLength(2);
+				await user.click(screen.getByRole('button', { name: 'Send message' }));
+				await waitFor(() =>
+					expect(streamWrites(writes)[2]?.body).toEqual({
+						content: task,
+						selections: { skills: [pin] },
+						attachments: [salesFile],
+					}),
+				);
+			},
+		);
+		it('retains a disconnected draft when the first reconciliation request also fails', async () => {
+			let offline = false;
+			const { user, writes } = setup({
+				route: saved,
+				skillResponse,
+				streamResponse: () => {
+					offline = true;
+					throw new TypeError('Failed to fetch');
+				},
+				detailResponse: () =>
+					offline
+						? jsonError('SERVICE_UNAVAILABLE', 'Unavailable', 503)
+						: jsonOk({ conversation: record }),
+			});
+			await sendPinned(user);
+			const retry = await screen.findByRole('button', { name: 'Retry' });
+			expect(screen.queryByRole('button', { name: 'Restore draft' })).not.toBeInTheDocument();
+			offline = false;
+			await user.click(retry);
+			await user.click(await screen.findByRole('button', { name: 'Restore draft' }));
+			expect(textbox()).toHaveValue(task);
+			expect(streamWrites(writes)).toHaveLength(1);
+		});
+
+		it('preserves a queued sibling skill and its file when approval invalidates the pin', async () => {
+			const hold = deferred<void>();
+			const sibling = { name: 'audit', ref: 'project:source:audit', revision: '2' };
+			const tool = { toolCallId: 'write', dynamic: true };
+			const permission = {
+				type: 'data-permission',
+				id: 'permission',
+				data: {
+					id: 'permission',
+					tool_call_id: tool.toolCallId,
+					kind: 'skill_update',
+					status: 'open',
+					action: 'Update skill review',
+					details: [],
+					can_remember: false,
+					expires_at: '2099-01-01T00:00:00Z',
+					scope: { key: 'propose_skill_update', label: 'this project' },
+					skill_review: {
+						review_id: 'proposal',
+						source_name: 'Team',
+						integration_id: 'source',
+						skill_name: 'review',
+						expected_revision: '2',
+						previous_content: 'Old',
+						content: 'New',
+						reason: 'Clarify',
+					},
+				},
+			};
+			const approved = {
+				...permission,
+				data: { ...permission.data, status: 'allowed', saved_revision: '3' },
+			};
+			let current = record;
+			let attempts = 0;
+			const { user, writes } = setup({
+				route: saved,
+				detailResponse: () => jsonOk({ conversation: current }),
+				skillResponse: () =>
+					jsonOk({
+						skills: [
+							{
+								...sibling,
+								revision: current === record ? '2' : '3',
+								source: { kind: 'agent_context', id: 'source', name: 'Team' },
+								access: { can_read: true },
+							},
+						],
+					}),
+				streamResponse: () => {
+					if (++attempts === 1)
+						return uiStream(
+							[
+								{ type: 'start', messageId: 'reply-1' },
+								{
+									type: 'tool-input-available',
+									...tool,
+									toolName: 'propose_skill_update',
+									input: '{}',
+								},
+								permission,
+							],
+							{
+								hold: hold.promise,
+								rest: [
+									approved,
+									{ type: 'tool-output-available', ...tool, output: 'Saved' },
+									{ type: 'finish' },
+								],
+								onDone: () => {
+									current = completed;
+								},
+							},
+						);
+					if (attempts > 2) return uiStream(secondChunks);
+					current = {
+						...completed,
+						messages: [...completed.messages, ...rejectedSelection(sibling)],
+					};
+					return uiStream(unavailableChunks);
+				},
+			});
+			await startTurn(user);
+			const approve = await screen.findByRole('button', { name: 'Approve update' });
+			await attachSales(user);
+			await sendPinned(user, sibling.name);
+			await user.type(textbox(), 'Newer draft');
+			await user.click(approve);
+			await waitFor(() =>
+				expect(writes.at(-1)).toEqual({
+					method: 'POST',
+					path: '/api/v1/projects/sales/conversations/conversation-1/permissions/permission/skill-review',
+					body: { action: 'approve', review_id: 'proposal' },
+				}),
+			);
+			await act(async () => hold.resolve());
+			const restore = await screen.findByRole('button', { name: 'Restore draft' });
+			expect(restore).toBeDisabled();
+			expect(textbox()).toHaveValue('Newer draft');
+			expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
+			await user.clear(textbox());
+			await user.click(restore);
+			expect(textbox()).toHaveValue(task);
+			expect(screen.getByRole('button', { name: 'Remove sales.csv' })).toBeVisible();
+			const stale = screen.getByRole('button', {
+				name: 'Remove skill audit (changed or unavailable)',
+			});
+			expect(streamWrites(writes)).toHaveLength(2);
+			await user.click(stale);
+			await user.type(textbox(), ' ');
+			await selectSkill(user, sibling.name);
+			await user.keyboard('{Enter}');
+			const body = {
+				content: task,
+				attachments: [salesFile],
+			};
+			await waitFor(() =>
+				expect(streamWrites(writes).map((w) => w.body)).toEqual([
+					{ content: 'First question' },
+					{ ...body, selections: { skills: [sibling] } },
+					{ ...body, selections: { skills: [{ ...sibling, revision: '3' }] } },
+				]),
+			);
+		});
+
+		it.each(['empty', 'file only', 'different reply'])(
+			'recovers only a matching skill rejection after refresh (%s)',
+			async (scenario) => {
+				const refreshed = deferred<Response>();
+				let sent = false;
+				const { user } = setup({
+					route: saved,
+					skillResponse,
+					detailResponse: () => (sent ? refreshed.promise : jsonOk({ conversation: record })),
+					streamResponse: () => {
+						sent = true;
+						return uiStream(unavailableChunks);
+					},
+				});
+				await sendPinned(user);
+				await screen.findByText('A selected skill is unavailable.');
+				expect(textbox()).toHaveValue('');
+				if (scenario === 'file only') await attachSales(user);
+				const id = scenario === 'different reply' ? 'other' : 'issue';
+				const conversation = {
+					...record,
+					messages: [...record.messages, ...rejectedSelection(pin, id)],
+				};
+				await act(async () => refreshed.resolve(jsonOk({ conversation })));
+				await screen.findByText(/Changed or unavailable skills/);
+				if (scenario === 'different reply') {
+					expect(textbox()).toHaveValue('');
+					expect(screen.queryByRole('button', { name: 'Restore draft' })).not.toBeInTheDocument();
+					return;
+				}
+				if (scenario === 'file only') {
+					const restore = await screen.findByRole('button', { name: 'Restore draft' });
+					expect(restore).toBeDisabled();
+					await user.click(screen.getByRole('button', { name: 'Remove sales.csv' }));
+					await user.click(restore);
+				}
+				await waitFor(() => expect(textbox()).toHaveValue(task));
+				expect(
+					await screen.findByRole('button', {
+						name: 'Remove skill setup (changed or unavailable)',
+					}),
+				).toBeVisible();
+				expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
+			},
+		);
+
+		it.each(['interrupted', 'disconnected', 'uncertain', 'gateway'])(
+			'uses saved task recovery after a pinned write (%s)',
+			async (mode) => {
+				const hold = deferred<void>();
+				let accepted = false;
+				const review = mode === 'uncertain';
+				const call = { name: 'create_notebook', id: 'write' };
+				const tool = { toolName: call.name, toolCallId: call.id };
+				const output = { id: 'notebook-1' };
+				const result = JSON.stringify(output);
+				const part = {
+					type: 'dynamic-tool',
+					...tool,
+					...(review
+						? { state: 'input-available' }
+						: { state: 'output-available', output: result }),
+				};
+				const reply = {
+					id: 'reply-1',
+					role: 'assistant',
+					metadata: { created_at: record.created_at, loaded_skills: [pin] },
+					parts: [part],
+				};
+				const interrupted = {
+					...record,
+					messages: [...record.messages, request, reply],
+					continuation: {
+						task,
+						status: review ? 'needs_review' : 'paused',
+						reason: 'interrupted',
+						observations: review ? [] : [{ ...call, result }],
+						unresolved_calls: review ? [call] : [],
+					},
+				};
+				const { user, writes } = setup({
+					route: saved,
+					skillResponse,
+					detailResponse: () => jsonOk({ conversation: accepted ? interrupted : record }),
+					streamResponse: async () => {
+						if (accepted) return uiStream(secondChunks);
+						if (mode === 'disconnected' || mode === 'gateway') {
+							await hold.promise;
+							accepted = true;
+							if (mode === 'gateway') return new Response('Bad gateway', { status: 502 });
+							throw new TypeError('Failed to fetch');
+						}
+						const chunks: unknown[] = [
+							{ type: 'start', messageId: reply.id },
+							{ type: 'tool-input-available', ...tool, input: { title: 'Report' }, dynamic: true },
+						];
+						if (!review)
+							chunks.push({ type: 'tool-output-available', toolCallId: call.id, output });
+						return uiStream(chunks, {
+							hold: hold.promise,
+							rest: [{ type: 'error', errorText: 'Provider failed' }],
+							onDone: () => {
+								accepted = true;
+							},
+						});
+					},
+				});
+				await sendPinned(user);
+				await user.type(textbox(), 'Newer draft');
+				await act(async () => hold.resolve());
+				const action = await screen.findByRole('button', {
+					name: review ? 'Review and continue' : 'Continue task',
+				});
+				expect(textbox()).toHaveValue('Newer draft');
+				expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
+				expect(screen.queryByRole('button', { name: 'Restore draft' })).not.toBeInTheDocument();
+				expect(streamWrites(writes).map((w) => w.body)).toEqual([
+					{ content: task, selections: { skills: [pin] } },
+				]);
+				await user.click(action);
+				if (review) {
+					expect(streamWrites(writes)).toHaveLength(1);
+					await user.click(await screen.findByRole('button', { name: /I checked the outcome/ }));
+				}
+				await waitFor(() =>
+					expect(streamWrites(writes)[1]?.body).toEqual({
+						resume: true,
+						acknowledge_uncertain: review,
+					}),
+				);
+				expect(textbox()).toHaveValue('Newer draft');
+			},
+		);
+
 		it('queues a message typed during a response and sends it when the turn ends', async () => {
 			const { hold, options } = heldTurn();
 			const { user, writes } = setup(options);

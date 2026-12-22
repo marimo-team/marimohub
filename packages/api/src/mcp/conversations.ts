@@ -35,7 +35,10 @@ const RequestSchema = z.discriminatedUnion('action', [
 		message_limit: z.number().int().min(1).max(80).default(10),
 		include_tool_details: z.boolean().default(false),
 	}),
-	z.strictObject({ action: z.literal('create'), ...CreateConversationBody.shape }),
+	z.strictObject({
+		action: z.literal('create'),
+		...CreateConversationBody.omit({ add_repository: true }).shape,
+	}),
 	z.strictObject({
 		action: z.literal('send'),
 		conversation: ConversationIdSchema,
@@ -163,7 +166,7 @@ export function registerConversationTools(
 							cid: action.conversation,
 							...(action.action === 'resume'
 								? { resume: true, acknowledgeUncertain: action.acknowledge_uncertain }
-								: { content: action.content }),
+								: { content: action.content, selections: action.selections }),
 						});
 						const message = conversation.messages.at(-1);
 						if (message?.role !== 'assistant')

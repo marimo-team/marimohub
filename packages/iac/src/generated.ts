@@ -753,11 +753,20 @@ export interface components {
 			instructions?: string;
 			/** @description Up to 16 skills shared with project chat and sandbox agents. */
 			skills?: {
+				/** @description Up to 32 files and 512 KiB per skill, 2 MiB per integration. References must be UTF-8 text up to 64 KiB. */
+				files?: {
+					/** @description Relative path under references/, assets/ or scripts/. */
+					path: string;
+					/** @description Standard padded base64. Up to 256 KiB decoded. */
+					base64: string;
+				}[];
 				/** @description Unique across active skills. The sandbox reserves marimo-pair. */
 				name: string;
 				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
 				content: string;
 			}[];
+			/** @description Let Chat propose edits to existing project skills. Off by default. Each edit needs one-time approval. Managers can draft new skills with this off. */
+			allow_skill_updates_from_chat?: boolean;
 			/** @description OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. */
 			opencode_json?: string;
 			/** @description Claude Code user settings JSON; do not include secrets. Maximum 16384 UTF-8 bytes. */
@@ -768,11 +777,20 @@ export interface components {
 			instructions?: string;
 			/** @description Up to 16 skills shared with project chat and sandbox agents. */
 			skills?: {
+				/** @description Up to 32 files and 512 KiB per skill, 2 MiB per integration. References must be UTF-8 text up to 64 KiB. */
+				files?: {
+					/** @description Relative path under references/, assets/ or scripts/. */
+					path: string;
+					/** @description Standard padded base64. Up to 256 KiB decoded. */
+					base64: string;
+				}[];
 				/** @description Unique across active skills. The sandbox reserves marimo-pair. */
 				name: string;
 				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
 				content: string;
 			}[];
+			/** @description Let Chat propose edits to existing project skills. Off by default. Each edit needs one-time approval. Managers can draft new skills with this off. */
+			allow_skill_updates_from_chat?: boolean;
 			/** @description OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. */
 			opencode_json?: string;
 			/** @description Claude Code user settings JSON; do not include secrets. Maximum 16384 UTF-8 bytes. */

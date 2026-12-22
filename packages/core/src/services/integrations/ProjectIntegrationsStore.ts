@@ -1,3 +1,4 @@
+import { agentContextConfig } from './kinds/agentContext';
 import { chatTraceConfig, traceDestination } from './kinds/chatTraces';
 import { mcpServerConfig } from './kinds/mcpServer';
 import { hasInheritedSettings } from '../../ports/integrations';
@@ -157,6 +158,7 @@ import type { StoredSecretValue } from './secretFields';
 import type { IntegrationDefinition } from './sdk';
 import type {
 	IntegrationTestOptions,
+	IntegrationPublication,
 	OrgIntegrationsService,
 	ProjectIntegrationsService,
 	IntegrationListOptions,
@@ -237,6 +239,21 @@ const ORG_SCOPE: IntegrationScope = {
 	where: 'at the org level',
 };
 
+function activeHeads(
+	scope: IntegrationScope,
+	project: IntegrationRecord[],
+	org: IntegrationRecord[],
+) {
+	// A disabled project entry still opts out of the same-name org integration.
+	const projectNames = new Set(project.map((h) => h.name));
+	return [
+		...org
+			.filter((h) => h.enabled && !projectNames.has(h.name))
+			.map((head) => ({ scope: ORG_SCOPE, head })),
+		...project.filter((h) => h.enabled).map((head) => ({ scope, head })),
+	].sort((a, b) => a.head.name.localeCompare(b.head.name));
+}
+
 /**
  * A head carrying `deleted_at` is a tombstone: the terminal state a delete CAS's
  * it into before sweeping the objects. The bucket port has no conditional
@@ -301,6 +318,7 @@ async function curatedCredentialError<T>(run: () => Promise<T>, message: string)
 
 export interface IntegrationsStoreOptions {
 	versionCacheMaxEntries?: number;
+	versionCacheMaxBytes?: number;
 	packageRegistryCredentials?: PackageRegistryCredentialProvider;
 	/** Required with the credential provider; token acquisition shares this probe across tests and startup. */
 	packageRegistryProbe?: IntegrationProbe;
@@ -358,7 +376,11 @@ const sharedDatabaseTestBudget: SlidingWindowBudget<'test'> = createSlidingWindo
  * consumers use the tier facades below, which pin the scope.
  */
 class ScopedIntegrationsStore {
-	private readonly versions: BoundedLruMap<string, IntegrationVersionRecord>;
+	private readonly versions: BoundedLruMap<
+		string,
+		{ record: IntegrationVersionRecord; bytes: number }
+	>;
+	private readonly versionCacheMaxBytes: number;
 	private readonly packageRegistryCredentials?: PackageRegistryCredentialProvider;
 	private readonly packageRegistryProbe?: IntegrationProbe;
 	private readonly bucket: Bucket;
@@ -379,7 +401,11 @@ class ScopedIntegrationsStore {
 	private readonly databaseTestBudget: SlidingWindowBudget<'test'>;
 
 	constructor(options: IntegrationsStoreOptions) {
-		this.versions = new BoundedLruMap(options.versionCacheMaxEntries ?? 4096);
+		this.versionCacheMaxBytes = options.versionCacheMaxBytes ?? 16 * 1024 * 1024;
+		this.versions = new BoundedLruMap(options.versionCacheMaxEntries ?? 4096, {
+			maxWeight: this.versionCacheMaxBytes,
+			weigh: (entry) => entry.bytes,
+		});
 		this.packageRegistryCredentials = options.packageRegistryCredentials;
 		this.packageRegistryProbe = options.packageRegistryProbe;
 		this.bucket = options.bucket;
@@ -825,6 +851,7 @@ class ScopedIntegrationsStore {
 		input: UpdateIntegrationInput,
 		actor: UserId,
 		expectedVersion?: string,
+		publication?: IntegrationPublication,
 	): Promise<IntegrationDetail> {
 		const head = await this.getHead(scope, id);
 		assertVersionMatch(head.updated_at, expectedVersion);
@@ -842,10 +869,8 @@ class ScopedIntegrationsStore {
 		// Validation + encryption run BEFORE any visible write, so the common
 		// failure modes (invalid config, missing KEK, unknown kind) cannot leave a
 		// half-applied PATCH — e.g. a committed rename with a rejected config.
-		const { sealed } = await all({
-			nameAvailable: async () => {
-				if (newName !== undefined) await this.assertNameFree(scope, newName);
-			},
+		const { sealed, heads } = await all({
+			heads: async () => (newName === undefined ? undefined : this.assertNameFree(scope, newName)),
 			sealed: async () => {
 				if (input.config === undefined) return;
 				const previous = await this.loadCurrent(scope, head);
@@ -855,6 +880,11 @@ class ScopedIntegrationsStore {
 				};
 			},
 		});
+
+		if (scope.projectId && newName !== undefined && heads) {
+			const proposed = { ...head, name: newName, enabled: input.enabled ?? head.enabled };
+			await this.checkReactivatedSkills(scope, heads, head.name, proposed, sealed?.config);
+		}
 
 		let appended: number | undefined;
 		let updated: IntegrationRecord | undefined;
@@ -958,7 +988,14 @@ class ScopedIntegrationsStore {
 						};
 						return attempted;
 					},
-					headNotFound,
+					{
+						...headNotFound,
+						beforeApply: publication?.beforePublish,
+						// A known CAS loss cannot require ambiguous-write recovery if the next guard fails.
+						onConflict: () => {
+							attempted = undefined;
+						},
+					},
 				);
 			} catch (error) {
 				if (
@@ -1006,10 +1043,15 @@ class ScopedIntegrationsStore {
 				throw error;
 			}
 		});
-		await transaction.run();
-		if (newName !== undefined) await this.releaseName(scope, head.name, id);
-		const { version, config } = await this.loadCurrent(scope, updated!);
-		return this.toDetail(scope, updated!, version, config);
+		try {
+			await transaction.run();
+			if (newName !== undefined) await this.releaseName(scope, head.name, id);
+			const { version, config } = await this.loadCurrent(scope, updated!);
+			return this.toDetail(scope, updated!, version, config);
+		} catch (error) {
+			if (!canRollback || updated) publication?.onUncertain?.();
+			throw error;
+		}
 	}
 
 	/**
@@ -1127,6 +1169,9 @@ class ScopedIntegrationsStore {
 	): Promise<IntegrationVersionPage> {
 		const head = await this.getHead(scope, id);
 		const integrationPaths = scope.integration(id);
+		if (page.includeSkills && head.kind !== 'agent_context') {
+			throw new BadRequestError('Skill history requires an Agent context integration.');
+		}
 		const after = decodeVersionCursor(page.cursor);
 		// `current_version` only ever grows, so every cursor this store mints is at
 		// or below the head it is read against; one above it is forged (or belongs
@@ -1159,19 +1204,21 @@ class ScopedIntegrationsStore {
 					if (!body) return null;
 					const record = await readStored(IntegrationVersionRecordSchema, body, key);
 					this.assertVersionIdentity(head, version, record, key);
-					return record;
+					const skills =
+						page.includeSkills && record.schema_version === CURRENT_INTEGRATION_CONFIG_VERSION
+							? agentContextConfig.shape.skills.safeParse(record.config.skills)
+							: undefined;
+					return {
+						...(skills?.success ? { skills: skills.data ?? [] } : {}),
+						version: record.version,
+						kind_schema_version: record.kind_schema_version,
+						created_by: record.created_by,
+						created_at: record.created_at,
+						...(record.change_note ? { change_note: record.change_note } : {}),
+					};
 				},
 			);
-			for (const record of records) {
-				if (record === null) continue;
-				items.push({
-					version: record.version,
-					kind_schema_version: record.kind_schema_version,
-					created_by: record.created_by,
-					created_at: record.created_at,
-					...(record.change_note ? { change_note: record.change_note } : {}),
-				});
-			}
+			for (const record of records) if (record !== null) items.push(record);
 		}
 		return {
 			items,
@@ -1205,6 +1252,7 @@ class ScopedIntegrationsStore {
 				return codec.decrypt(envelope, { path: contextFor(at) });
 			},
 		});
+		if (head.kind === 'agent_context') delete resolved.allow_skill_updates_from_chat;
 		return this.create(
 			target,
 			{
@@ -2198,12 +2246,14 @@ class ScopedIntegrationsStore {
 		version: number,
 	): Promise<IntegrationVersionRecord> {
 		const key = scope.integration(head.id).version(version);
-		let record = this.versions.get(key);
-		if (!record) {
-			const body = await this.bucket.get(key);
-			if (!body) throw new NotFoundError(`Integration ${head.id} version ${version} not found`);
-			record = await readStored(IntegrationVersionRecordSchema, body, key);
+		const cached = this.versions.get(key);
+		if (cached) {
+			this.assertVersionIdentity(head, version, cached.record, key);
+			return structuredClone(cached.record);
 		}
+		const body = await this.bucket.get(key);
+		if (!body) throw new NotFoundError(`Integration ${head.id} version ${version} not found`);
+		const record = await readStored(IntegrationVersionRecordSchema, body, key);
 		// The record ENVELOPE version (distinct from the kind's schemaVersion):
 		// interpreting a newer envelope with these semantics could mis-handle
 		// fields it added. Older envelopes route through an upgrade seam here once
@@ -2215,7 +2265,8 @@ class ScopedIntegrationsStore {
 			);
 		}
 		this.assertVersionIdentity(head, version, record, key);
-		this.versions.set(key, record);
+		if (body.size > this.versionCacheMaxBytes) return record;
+		this.versions.set(key, { record, bytes: body.size });
 		return structuredClone(record);
 	}
 
@@ -2276,13 +2327,54 @@ class ScopedIntegrationsStore {
 		scope: IntegrationScope,
 		name: string,
 		reconciliation = false,
-	): Promise<void> {
+	): Promise<IntegrationRecord[]> {
 		const heads = await this.listHeads(scope);
 		if (heads.some((h) => h.name === name || h.rename_from === name)) {
 			throw new (reconciliation ? ConflictError : ValidationError)(
 				`An integration named "${name}" already exists ${scope.where}.`,
 			);
 		}
+		return heads;
+	}
+
+	private async checkReactivatedSkills(
+		scope: IntegrationScope,
+		project: IntegrationRecord[],
+		oldName: string,
+		proposed: IntegrationRecord,
+		config?: Record<string, unknown>,
+	) {
+		const org = await this.listHeads(ORG_SCOPE);
+		const restored = org.find(
+			(head) => head.name === oldName && head.enabled && head.kind === 'agent_context',
+		);
+		if (!restored) return;
+
+		const next = project.map((head) => (head.id === proposed.id ? proposed : head));
+		const peers = activeHeads(scope, next, org).filter(
+			({ head }) => head.kind === 'agent_context' && head !== restored,
+		);
+		if (peers.length === 0) return;
+
+		// Project managers cannot read the shadowed settings, including skill names.
+		const skills = async (source: IntegrationScope, head: IntegrationRecord) => {
+			try {
+				const effective =
+					head === proposed && config !== undefined
+						? config
+						: (await this.loadCurrent(source, head)).config;
+				return agentContextConfig.parse(effective).skills ?? [];
+			} catch {
+				throw new UnavailableError('Could not check inherited skills.');
+			}
+		};
+		const names = new Set((await skills(ORG_SCOPE, restored)).map((skill) => skill.name));
+		if (names.size === 0) return;
+		await mapWithConcurrency(peers, BUCKET_SCAN_CONCURRENCY, async ({ scope: source, head }) => {
+			if ((await skills(source, head)).some((skill) => names.has(skill.name))) {
+				throw new ValidationError('Renaming this integration would cause a skill name conflict.');
+			}
+		});
 	}
 
 	private nameClaimConfig(scope: IntegrationScope, name: string) {
@@ -2661,8 +2753,16 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		input: UpdateIntegrationInput,
 		actor: UserId,
 		expectedVersion?: string,
+		publication?: IntegrationPublication,
 	): Promise<IntegrationDetail> {
-		return this.store.update(projectScope(projectId), id, input, actor, expectedVersion);
+		return this.store.update(
+			projectScope(projectId),
+			id,
+			input,
+			actor,
+			expectedVersion,
+			publication,
+		);
 	}
 
 	delete(projectId: ProjectId, id: IntegrationId, expectedVersion?: string): Promise<boolean> {
@@ -2902,16 +3002,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 			this.store.listHeads(scope),
 			this.store.listHeads(ORG_SCOPE),
 		]);
-		// Shadowing keys off existence, not `enabled`: a disabled same-name project
-		// instance still suppresses the org one (that is the opt-out), and it keeps
-		// the active set free of cross-scope name collisions.
-		const projectNames = new Set(project.map((h) => h.name));
-		return [
-			...org
-				.filter((h) => h.enabled && !projectNames.has(h.name))
-				.map((head) => ({ scope: ORG_SCOPE, head })),
-			...project.filter((h) => h.enabled).map((head) => ({ scope, head })),
-		].sort((a, b) => a.head.name.localeCompare(b.head.name));
+		return activeHeads(scope, project, org);
 	}
 
 	async listChatTraceDestinations(projectId: ProjectId) {
@@ -2938,13 +3029,14 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		const active = await this.activeIntegrations(projectId);
 		return active
 			.filter(({ head }) => head.kind === 'mcp_server')
-			.map(({ head }) => {
+			.map(({ head, scope }) => {
 				const assertCurrent = () =>
 					this.withBrowseScope(projectId, head.id, (scope) =>
 						this.store.assertChatIntegrationCurrent(scope, head, 'mcp_server'),
 					);
 				return {
 					id: head.id,
+					scope: scope.projectId ? ('project' as const) : ('org' as const),
 					name: head.name,
 					revision: head.updated_at,
 					assertCurrent,

@@ -1,3 +1,9 @@
+import {
+	safeBundleInstructions,
+	skillFiles,
+	exceedsSupportLimit,
+	MAX_SKILLS,
+} from '../skillBundle';
 import { z } from 'zod';
 import { ValidationError } from '../../../errors';
 import { isRecord } from '../../../internal/validation';
@@ -32,20 +38,36 @@ export const agentContextConfig = z.strictObject({
 	instructions: boundedText(32 * 1024, 'Shared Markdown instructions for coding agents').optional(),
 	skills: z
 		.array(
-			z.strictObject({
-				name: z
-					.string()
-					.regex(AGENT_SKILL_NAME)
-					.describe('Unique across active skills. The sandbox reserves marimo-pair.'),
-				content: boundedText(
-					MAX_AGENT_SKILL_BYTES,
-					'Complete SKILL.md. The model receives the optional description from YAML frontmatter',
+			z
+				.strictObject({
+					files: skillFiles.optional(),
+					name: z
+						.string()
+						.regex(AGENT_SKILL_NAME)
+						.describe('Unique across active skills. The sandbox reserves marimo-pair.'),
+					content: boundedText(
+						MAX_AGENT_SKILL_BYTES,
+						'Complete SKILL.md. The model receives the optional description from YAML frontmatter',
+					),
+				})
+				.refine(
+					(skill) => !skill.files || safeBundleInstructions(skill.content),
+					'Remove dynamic commands, hooks and tool grants from bundled skills.',
 				),
-			}),
 		)
-		.max(16)
+		.max(MAX_SKILLS)
+		.refine(
+			(skills) => !exceedsSupportLimit(skills),
+			'Supporting files exceed 2 MiB per integration.',
+		)
 		.optional()
 		.describe('Up to 16 skills shared with project chat and sandbox agents.'),
+	allow_skill_updates_from_chat: z
+		.boolean()
+		.optional()
+		.describe(
+			'Let Chat propose edits to existing project skills. Off by default. Each edit needs one-time approval. Managers can draft new skills with this off.',
+		),
 	opencode_json: jsonSettings(
 		'OpenCode JSON configuration; reference custom environment variables for tokens',
 	).optional(),
@@ -81,15 +103,16 @@ export const agentContext = defineIntegration({
 		instructions: { order: 1, widget: 'textarea' },
 		skills: { order: 2 },
 		'skills.*.content': { widget: 'textarea' },
+		allow_skill_updates_from_chat: { order: 3 },
 		opencode_json: {
-			order: 3,
+			order: 4,
 			widget: 'textarea',
 			code_language: 'json',
 			code_schema: 'opencode',
 			file_accept: ['.json'],
 		},
 		claude_settings_json: {
-			order: 4,
+			order: 5,
 			widget: 'textarea',
 			code_language: 'json',
 			code_schema: 'claude-settings',
@@ -99,6 +122,7 @@ export const agentContext = defineIntegration({
 	validate: validateAgentSkills,
 	render({ config }) {
 		validateAgentSkills(config);
-		return { agentContext: config };
+		const { allow_skill_updates_from_chat: _policy, ...agentContext } = config;
+		return { agentContext };
 	},
 });

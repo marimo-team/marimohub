@@ -2,9 +2,11 @@ import { ChatUploadsSchema, decodeChatFile } from './attachments';
 import type { ChatUpload } from './attachments';
 import { ulid } from 'ulidx';
 import { z } from 'zod';
+import type { ProjectIntegrationsService } from '../integrations/contracts';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
 import { paths } from '../../paths';
+import { canonicalJson } from '../../internal/canonicalJson';
 import { readStored } from '../../schema';
 import { deleteByPrefix } from '../catalog/storage';
 import { withCasRetry } from '../catalog/cas';
@@ -17,27 +19,39 @@ import {
 } from '../../errors';
 import {
 	CHAT_LIMITS,
+	ConversationContinuationSchema,
+	ChatRepositorySchema,
+	McpServerIdSchema,
+	MAX_EXCLUDED_MCP_SERVERS,
 	ConversationIdSchema,
 	ConversationIndexSchema,
 	ConversationMessagePartSchema,
 	ConversationObservationSchema,
 	ConversationSchema,
+	ConversationSelectionsSchema,
 	StoredConversationSchema,
 	conversationRecordLength,
 	conversationTextLength,
+	integrationSkillRef,
+	isPinnedRepository,
 	messageText,
 	summarizeConversation,
 } from './schema';
 import type {
+	ChatRepository,
+	ChatRepositorySelection,
 	ChatRating,
+	ChatSkillPin,
 	FeedbackTarget,
 	Conversation,
 	ConversationContinuation,
 	ConversationMessage,
 	ConversationMessagePart,
 	ConversationPermission,
+	ConversationSelections,
 	ConversationSummary,
-	PermissionDecision,
+	ConsentDecision,
+	SkillReview,
 	StoredConversation,
 } from './schema';
 
@@ -49,19 +63,28 @@ export interface ConversationServiceOptions {
 }
 
 export type TurnCheckpoint =
-	| { type: 'tool_started'; id: string; name: string }
+	| {
+			type: 'loaded_skills';
+			value: ChatSkillPin[];
+			confirm: (skills: ChatSkillPin[]) => Promise<void>;
+	  }
+	| { type: 'skill_issue'; value: NonNullable<ConversationMessage['metadata']['skill_issue']> }
+	| { type: 'tool_started'; id: string; name: string; skillReview?: SkillReview }
 	| {
 			type: 'tool_completed';
 			id: string;
 			name: string;
 			result: string;
 			outcome?: 'known' | 'uncertain';
+			savedSkill?: Pick<SkillReview, 'integration_id' | 'expected_revision'> & { revision: string };
 	  }
 	| { type: 'paused'; reason: 'tool_limit' | 'context_limit' };
 
 /** What a turn runner receives while it owns the claimed turn. */
 export interface TurnContext {
 	assistantMessageId: string;
+	resumeMessageId?: string;
+	selections?: ConversationSelections;
 	/** The saved task to continue, when this turn resumes an interrupted one. */
 	continuation?: ConversationContinuation;
 	/** An interrupted task retained as context without automatically resuming it. */
@@ -90,9 +113,41 @@ export class ChatTurnStoppedError extends ConflictError {
 	}
 }
 
+const RELEASED_TURN = {
+	pending: undefined,
+	permission_decisions: undefined,
+	skill_decisions: undefined,
+};
 const DEFAULT_TITLE = 'New conversation';
 const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
+
+interface ResumeOptions {
+	authorizeRepositories?: (pins: readonly ChatRepositorySelection[]) => Promise<void>;
+	selections?: ConversationSelections;
+	acknowledgeUncertain?: boolean;
+	readOnlyToolNames?: ReadonlySet<string>;
+}
+
+function sameRepositoryPin(a: ChatRepository, b: ChatRepository) {
+	return (
+		a.repository === b.repository &&
+		a.ref === b.ref &&
+		JSON.stringify(a.paths) === JSON.stringify(b.paths)
+	);
+}
+
+function interruptAssistant(head: StoredConversation) {
+	const last = head.messages.at(-1);
+	if (last?.role !== 'assistant') return;
+	if (last.parts.length === 0 && !last.metadata.skill_issue && !last.metadata.loaded_skills?.length)
+		head.messages.pop();
+	for (const part of last.parts) {
+		if (part.type === 'text' && part.state === 'streaming') part.state = 'done';
+		if (part.type === 'data-permission' && part.data.status === 'open')
+			part.data.status = 'cancelled';
+	}
+}
 
 function assistantMessage(conversation: Conversation, messageId: string) {
 	return conversation.messages.find((item) => item.id === messageId && item.role === 'assistant');
@@ -157,13 +212,10 @@ export class ConversationService {
 		if (task && !this.live(conversation.pending)) {
 			// A pause checkpoint can precede the final write that releases the turn.
 			if (conversation.pending || task.status === 'running') {
-				conversation.pending = undefined;
-				conversation.permission_decisions = undefined;
+				Object.assign(conversation, RELEASED_TURN);
 				task.status = 'paused';
 				task.reason = 'interrupted';
-				const last = conversation.messages.at(-1);
-				if (last?.role === 'assistant' && last.parts.length === 0)
-					conversation.messages = conversation.messages.slice(0, -1);
+				interruptAssistant(conversation);
 			}
 			if (task.unresolved_calls.length > 0) task.status = 'needs_review';
 		}
@@ -174,11 +226,11 @@ export class ConversationService {
 		pid: ProjectId,
 		owner: UserId,
 		id: string,
-		change: (head: StoredConversation) => void | false,
+		change: (head: StoredConversation) => void | false | Promise<void | false>,
 	): Promise<StoredConversation> {
 		return withCasRetry(this.bucket, async (cas) => {
 			const { key, body, conversation } = await this.read(pid, owner, id);
-			if (change(conversation) === false) return conversation;
+			if ((await change(conversation)) === false) return conversation;
 			const next = StoredConversationSchema.parse(conversation);
 			await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: body.etag });
 			return next;
@@ -245,7 +297,13 @@ export class ConversationService {
 		return ConversationSchema.parse((await this.read(pid, owner, id)).conversation);
 	}
 
-	async create(pid: ProjectId, owner: UserId, title?: string): Promise<Conversation> {
+	async create(
+		pid: ProjectId,
+		owner: UserId,
+		title?: string,
+		excludedServer?: string,
+		repository?: ChatRepository,
+	): Promise<Conversation> {
 		const trimmed = (title ?? DEFAULT_TITLE).trim();
 		if (trimmed.length === 0 || trimmed.length > 120)
 			throw new ValidationError('Title must contain 1–120 characters');
@@ -254,6 +312,8 @@ export class ConversationService {
 			schema_version: 1,
 			id: ulid(),
 			title: trimmed,
+			...(repository && { repositories: [ChatRepositorySchema.parse(repository)] }),
+			...(excludedServer && { excluded_mcp_servers: [McpServerIdSchema.parse(excludedServer)] }),
 			created_at: timestamp,
 			updated_at: timestamp,
 			messages: [],
@@ -409,6 +469,64 @@ export class ConversationService {
 		});
 	}
 
+	async setRepository(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		pin: ChatRepository,
+		remove: boolean,
+	) {
+		const selection = ChatRepositorySchema.parse(pin);
+		return ConversationSchema.parse(
+			await this.mutate(pid, owner, id, (head) => {
+				if (this.live(head.pending))
+					throw new ConflictError(
+						'Wait for the response to finish before changing repository context',
+					);
+				const pins = head.repositories ?? [];
+				const index = pins.findIndex((item) => sameRepositoryPin(item, selection));
+				if (remove) {
+					if (index === -1) return false;
+					pins.splice(index, 1);
+				} else {
+					if (index !== -1) return false;
+					if (pins.length >= CHAT_LIMITS.repositories)
+						throw new ValidationError('Too many pinned repositories');
+					pins.push(selection);
+				}
+				head.repositories = pins.length > 0 ? pins : undefined;
+				head.updated_at = new Date(this.now()).toISOString();
+			}),
+		);
+	}
+
+	async setMcpServerExcluded(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		serverId: string,
+		excluded: boolean,
+		integrations?: Pick<ProjectIntegrationsService, 'list'>,
+	): Promise<Conversation> {
+		return ConversationSchema.parse(
+			await this.mutate(pid, owner, id, async (head) => {
+				const ids = new Set(head.excluded_mcp_servers);
+				if (excluded === ids.has(serverId)) return false;
+				if (excluded) ids.add(serverId);
+				else ids.delete(serverId);
+				if (ids.size > MAX_EXCLUDED_MCP_SERVERS) {
+					// The active catalog omits disabled and shadowed servers whose exclusions must survive.
+					if (!integrations) throw new ValidationError('Too many excluded MCP servers');
+					const existing = new Set<string>((await integrations.list(pid)).map((entry) => entry.id));
+					if (!existing.has(serverId)) throw new NotFoundError('MCP server not found');
+					for (const id of ids) if (!existing.has(id)) ids.delete(id);
+				}
+				head.excluded_mcp_servers = ids.size > 0 ? [...ids] : undefined;
+				head.updated_at = new Date(this.now()).toISOString();
+			}),
+		);
+	}
+
 	async setWorkingNotebook(
 		pid: ProjectId,
 		owner: UserId,
@@ -436,19 +554,16 @@ export class ConversationService {
 		);
 	}
 
-	/**
-	 * Ask the running turn to stop. The flag lives on the claim so the replica
-	 * that owns the turn sees it on its next head read. Returns false when no
-	 * turn is running.
-	 */
+	/** A stop after a publication claim prevents further work but cannot cancel that write. */
 	async requestStop(pid: ProjectId, owner: UserId, id: string): Promise<boolean> {
-		let stopped = false;
-		await this.mutate(pid, owner, id, (head) => {
-			if (!this.live(head.pending)) return;
-			head.pending = { ...head.pending!, stop_requested: true };
-			stopped = true;
+		const head = await this.mutate(pid, owner, id, (head) => {
+			if (!this.live(head.pending)) return false;
+			head.pending!.stop_requested = true;
 		});
-		return stopped;
+		return (
+			!!head.pending?.stop_requested &&
+			!head.skill_decisions?.some((entry) => entry.publication === 'publishing')
+		);
 	}
 
 	/**
@@ -461,6 +576,7 @@ export class ConversationService {
 		requestId: string,
 	): { permission: ConversationPermission; turnId: string } | 'missing' | 'expired' | 'closed' {
 		if (!this.live(head.pending)) return 'missing';
+		if (head.pending?.stop_requested) return 'closed';
 		const message = head.messages.at(-1);
 		if (message?.role !== 'assistant') return 'missing';
 		const part = message.parts.find(
@@ -473,13 +589,50 @@ export class ConversationService {
 			);
 			return earlier ? 'closed' : 'missing';
 		}
+		if ((part.data.kind === 'skill_update') !== Boolean(part.data.skill_review)) return 'closed';
 		if (Date.parse(part.data.expires_at) <= this.now()) return 'expired';
 		if (['expired', 'cancelled', 'unavailable', 'denied'].includes(part.data.status))
 			return 'closed';
 		return { permission: part.data, turnId: head.pending!.id };
 	}
 
-	private recordedDecision(head: StoredConversation, turnId: string, requestId: string) {
+	private claimSkillPublication(head: StoredConversation, id: string, review: SkillReview) {
+		const open = this.openPermission(head, id);
+		if (typeof open === 'string') throw new ConflictError('Skill approval is no longer current');
+		const entry = this.recordedSkillDecision(head, open.turnId, id, review);
+		if (
+			open.permission.status !== 'open' ||
+			canonicalJson(open.permission.skill_review) !== canonicalJson(review) ||
+			!entry ||
+			entry.publication ||
+			entry.answer.action !== 'approve'
+		)
+			throw new ConflictError('Skill approval is no longer current');
+		entry.publication = 'publishing';
+	}
+
+	private recordedSkillDecision(
+		head: StoredConversation,
+		turnId: string,
+		requestId: string,
+		review: SkillReview,
+	) {
+		// Each edit replaces the diff on the same transcript part.
+		return head.skill_decisions?.find(
+			(entry) =>
+				entry.turn_id === turnId &&
+				entry.request_id === requestId &&
+				entry.answer.review_id === review.review_id,
+		);
+	}
+
+	private recordedDecision(
+		head: StoredConversation,
+		turnId: string,
+		requestId: string,
+		review?: SkillReview,
+	) {
+		if (review) return this.recordedSkillDecision(head, turnId, requestId, review)?.answer;
 		return head.permission_decisions?.find(
 			(entry) => entry.turn_id === turnId && entry.request_id === requestId,
 		)?.decision;
@@ -495,28 +648,54 @@ export class ConversationService {
 		owner: UserId,
 		id: string,
 		requestId: string,
-		decision: PermissionDecision,
+		decision: ConsentDecision,
+		authorizeSkillReview?: () => Promise<void>,
 	): Promise<'accepted' | 'rejected' | 'missing'> {
+		const isSkillReview = typeof decision === 'object';
 		let outcome: 'accepted' | 'rejected' | 'missing' = 'rejected';
-		await this.mutate(pid, owner, id, (head) => {
+		await this.mutate(pid, owner, id, async (head) => {
 			outcome = 'rejected';
+			// A different credential may answer the turn. Recheck it on every CAS attempt.
+			if (isSkillReview) {
+				if (!authorizeSkillReview) return false;
+				await authorizeSkillReview();
+			}
 			const open = this.openPermission(head, requestId);
 			if (open === 'missing') {
 				// A turn that is over cannot gain a card; only a live turn is worth a retry.
 				outcome = this.live(head.pending) ? 'missing' : 'rejected';
-				return;
+				return false;
 			}
-			if (typeof open === 'string') return;
-			const existing = this.recordedDecision(head, open.turnId, requestId);
+			if (typeof open === 'string') return false;
+			const review = open.permission.skill_review;
+			const existing = this.recordedDecision(head, open.turnId, requestId, review);
+			if (isSkillReview) {
+				if (!review) return false;
+				// A replacement diff can stream before its write has displaced the previous one.
+				if (decision.review_id !== review.review_id) {
+					if (typeof existing === 'object' && existing.action === 'edit') outcome = 'missing';
+					return false;
+				}
+				if (
+					decision.action === 'edit' &&
+					(decision.content === review.previous_content || decision.content === review.content)
+				)
+					return false;
+			} else if (review) return false;
 			if (existing) {
-				outcome = existing === decision ? 'accepted' : 'rejected';
-				return;
+				outcome = canonicalJson(existing) === canonicalJson(decision) ? 'accepted' : 'rejected';
+				return false;
 			}
-			if (open.permission.status !== 'open') return;
-			head.permission_decisions = [
-				...(head.permission_decisions ?? []),
-				{ turn_id: open.turnId, request_id: requestId, decision },
-			];
+			if (open.permission.status !== 'open') return false;
+			const key = { turn_id: open.turnId, request_id: requestId };
+			if (!isSkillReview) {
+				(head.permission_decisions ??= []).push({ ...key, decision });
+			} else {
+				head.skill_decisions = [
+					...(head.skill_decisions ?? []).filter((entry) => entry.request_id !== requestId),
+					{ ...key, answer: decision },
+				];
+			}
 			outcome = 'accepted';
 		});
 		return outcome;
@@ -528,7 +707,8 @@ export class ConversationService {
 		owner: UserId,
 		id: string,
 		requestId: string,
-	): Promise<PermissionDecision | 'expired' | 'cancelled' | undefined> {
+		expectedReview?: SkillReview,
+	): Promise<ConsentDecision | 'expired' | 'cancelled' | undefined> {
 		let head: StoredConversation;
 		try {
 			head = (await this.read(pid, owner, id)).conversation;
@@ -542,7 +722,13 @@ export class ConversationService {
 		if (open === 'missing') return this.live(head.pending) ? undefined : 'cancelled';
 		if (open === 'closed') return 'cancelled';
 		if (open === 'expired') return 'expired';
-		return this.recordedDecision(head, open.turnId, requestId);
+		const review = open.permission.skill_review;
+		if (expectedReview) {
+			if (!review) return 'cancelled';
+			if (expectedReview.review_id !== review.review_id) return undefined;
+			if (canonicalJson(expectedReview) !== canonicalJson(review)) return 'cancelled';
+		} else if (review) return undefined;
+		return this.recordedDecision(head, open.turnId, requestId, review);
 	}
 
 	async resume(
@@ -550,7 +736,7 @@ export class ConversationService {
 		owner: UserId,
 		id: string,
 		complete: CompleteTurn,
-		options: { acknowledgeUncertain?: boolean; readOnlyToolNames?: ReadonlySet<string> } = {},
+		options: ResumeOptions = {},
 	): Promise<Conversation> {
 		return this.send(pid, owner, id, 'Continue the interrupted task.', complete, {
 			...options,
@@ -570,12 +756,7 @@ export class ConversationService {
 		id: string,
 		content: string,
 		complete: CompleteTurn,
-		options: {
-			attachments?: ChatUpload[];
-			resume?: boolean;
-			acknowledgeUncertain?: boolean;
-			readOnlyToolNames?: ReadonlySet<string>;
-		} = {},
+		options: ResumeOptions & { attachments?: ChatUpload[]; resume?: boolean } = {},
 	): Promise<Conversation> {
 		const uploads = ChatUploadsSchema.parse(options.attachments ?? []);
 		const text = content.trim() || uploads.map((file) => file.name).join(', ');
@@ -612,6 +793,25 @@ export class ConversationService {
 			throw new ValidationError('Conversation is full; start a new conversation');
 
 		const savedTask = options.resume ? previous.continuation : review;
+		const savedSelections = options.resume ? savedTask?.selections : undefined;
+		const skills = options.selections?.skills ?? savedSelections?.skills;
+		// A resume cannot acquire a later pin or restore access to one that was removed.
+		const repositories =
+			options.selections?.repositories ??
+			(options.resume
+				? savedSelections?.repositories?.filter(
+						(pin) =>
+							!isPinnedRepository(pin) ||
+							previous.repositories?.some((current) => sameRepositoryPin(current, pin)),
+					)
+				: previous.repositories);
+		const turnSelections =
+			skills?.length || repositories?.length
+				? ConversationSelectionsSchema.parse({ skills, repositories })
+				: undefined;
+		// Check the exact selections fenced by the claim's ETag before appending a message.
+		if (turnSelections?.repositories?.length)
+			await options.authorizeRepositories?.(turnSelections.repositories);
 		// Acknowledged uncertain calls stay on the head until this turn ends, so a
 		// failure here still leaves them listed for review.
 		const carried = new Set(
@@ -631,19 +831,26 @@ export class ConversationService {
 				},
 			};
 		});
+		const requested = turnSelections?.skills?.flatMap(({ name, ref, revision }) =>
+			ref && revision ? [{ name, ref, revision }] : [],
+		);
+		const userMessageId = ulid();
 		const assistantId = ulid();
 		const claimed: StoredConversation = StoredConversationSchema.parse({
 			...previous,
 			title:
 				previous.messages.length === 0 && (previous.auto_title ?? previous.title === DEFAULT_TITLE)
-					? text.slice(0, 120)
+					? content.trim().slice(0, 120) || 'Chat with attachments'
 					: previous.title,
 			auto_title: undefined,
 			updated_at: timestamp,
-			permission_decisions: undefined,
+			...RELEASED_TURN,
 			last_error: undefined,
 			continuation: {
 				status: 'running',
+				// A follow-up reviews the pending task without changing its resume context.
+				origin_message_id: savedTask ? savedTask.origin_message_id : userMessageId,
+				selections: review ? review.selections : turnSelections,
 				task: savedTask?.task ?? text,
 				observations: savedTask?.observations ?? [],
 				omitted_observations: savedTask?.omitted_observations,
@@ -652,10 +859,11 @@ export class ConversationService {
 			messages: [
 				...previous.messages,
 				{
-					id: ulid(),
+					id: userMessageId,
 					role: 'user',
 					metadata: {
 						created_at: timestamp,
+						...(requested?.length && { requested_skills: requested }),
 						...(files.length > 0 && { attachments: files.map((file) => file.metadata) }),
 					},
 					parts: content.trim() ? [{ type: 'text', text }] : [],
@@ -740,13 +948,16 @@ export class ConversationService {
 				await cas.put(key, JSON.stringify(next), { onlyIfEtagMatches: current.etag });
 				return next;
 			});
+		let confirmedSkills: ChatSkillPin[] = [];
 		const replaceAssistant = (
 			latest: StoredConversation,
-			update: (message: ConversationMessage) => ConversationMessage,
+			update?: (message: ConversationMessage) => ConversationMessage,
 		): ConversationMessage[] => {
 			const last = latest.messages.at(-1);
 			if (last?.id !== assistantId) throw new PreconditionFailedError('Turn claim changed');
-			return [...latest.messages.slice(0, -1), update(last)];
+			const message = update ? update(last) : last;
+			if (confirmedSkills.length > 0) message.metadata.loaded_skills = confirmedSkills;
+			return [...latest.messages.slice(0, -1), message];
 		};
 		const stamp = () => new Date(this.now()).toISOString();
 		const validateParts = (parts: readonly ConversationMessagePart[]) => {
@@ -771,16 +982,45 @@ export class ConversationService {
 		let started = 0;
 		const checkpoint = (event: TurnCheckpoint) =>
 			serialized(async () => {
+				if (event.type === 'loaded_skills') {
+					// Keep unconfirmed pins private across the storage await. Only a successful
+					// access recheck can publish them on the next assistant save.
+					const next = [
+						...new Map([...confirmedSkills, ...event.value].map((pin) => [pin.name, pin])).values(),
+					];
+					if (next.some((pin, index) => pin.revision !== confirmedSkills[index]?.revision)) {
+						await saveTurn((latest) => ({
+							...latest,
+							pending: { ...latest.pending!, loaded_skills: next },
+						}));
+					}
+					await event.confirm(next);
+					confirmedSkills = next;
+					return;
+				}
 				if (event.type === 'tool_started') {
 					if (started >= CHAT_LIMITS.toolCallsPerTurn)
 						throw new ResourceExhaustedError('Tool call limit reached');
 					started++;
 				}
 				await saveTurn((latest) => {
+					if (event.type === 'skill_issue') {
+						return {
+							...latest,
+							messages: replaceAssistant(latest, (message) => ({
+								...message,
+								metadata: {
+									...message.metadata,
+									skill_issue: event.value,
+								},
+							})),
+						};
+					}
 					const state = latest.continuation!;
-					let next: ConversationContinuation = { ...state };
+					let next = { ...state };
 					if (event.type === 'paused') next = { ...state, status: 'paused', reason: event.reason };
 					else if (event.type === 'tool_started') {
+						if (event.skillReview) this.claimSkillPublication(latest, event.id, event.skillReview);
 						const call = ConversationObservationSchema.omit({ result: true }).parse({
 							id: `${turnId}:${event.id}`,
 							name: event.name,
@@ -790,6 +1030,26 @@ export class ConversationService {
 							call,
 						];
 					} else {
+						const decision = latest.skill_decisions?.find((entry) => entry.request_id === event.id);
+						const saved = event.savedSkill;
+						// A follow-up may be reviewing a different interrupted task. Its pins stay untouched.
+						if (
+							saved &&
+							decision?.publication === 'publishing' &&
+							!review &&
+							state.selections?.skills
+						) {
+							next.selections = {
+								...state.selections,
+								skills: state.selections.skills.map((pin) =>
+									pin.ref === integrationSkillRef('project', saved.integration_id, pin.name) &&
+									pin.revision === saved.expected_revision
+										? { ...pin, revision: saved.revision }
+										: pin,
+								),
+							};
+						}
+						if (decision?.publication) decision.publication = 'settled';
 						const observation = ConversationObservationSchema.parse({
 							id: `${turnId}:${event.id}`,
 							name: event.name,
@@ -834,8 +1094,14 @@ export class ConversationService {
 		try {
 			const parts = await complete(claimed.messages.slice(0, -1), {
 				assistantMessageId: assistantId,
-				...(options.resume ? { continuation: claimed.continuation! } : {}),
-				...(review ? { review } : {}),
+				selections: turnSelections,
+				...(options.resume
+					? {
+							continuation: ConversationContinuationSchema.parse(claimed.continuation),
+							resumeMessageId: savedTask?.origin_message_id,
+						}
+					: {}),
+				...(review ? { review: ConversationContinuationSchema.parse(review) } : {}),
 				stopSignal: stop.signal,
 				saveParts,
 				checkpoint,
@@ -852,8 +1118,7 @@ export class ConversationService {
 					const open = state.unresolved_calls.filter((call) => !carried.has(call.id));
 					return {
 						...latest,
-						pending: undefined,
-						permission_decisions: undefined,
+						...RELEASED_TURN,
 						updated_at: stamp(),
 						continuation:
 							open.length > 0
@@ -877,18 +1142,10 @@ export class ConversationService {
 				await headWrites;
 				await this.mutate(pid, owner, id, (head) => {
 					if (head.pending?.id !== turnId) throw new PreconditionFailedError('Turn claim changed');
-					head.pending = undefined;
-					head.permission_decisions = undefined;
+					Object.assign(head, RELEASED_TURN);
 					head.updated_at = stamp();
-					const last = head.messages.at(-1);
-					if (last?.role === 'assistant' && last.parts.length === 0)
-						head.messages = head.messages.slice(0, -1);
-					else if (last?.role === 'assistant')
-						last.parts = last.parts.map((part) =>
-							part.type === 'text' && part.state === 'streaming'
-								? { ...part, state: 'done' }
-								: part,
-						);
+					if (confirmedSkills.length > 0) head.messages = replaceAssistant(head);
+					interruptAssistant(head);
 					head.last_error = stopped ? undefined : FAILED_MESSAGE;
 					head.continuation = {
 						...head.continuation!,

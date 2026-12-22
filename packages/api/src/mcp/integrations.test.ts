@@ -492,11 +492,7 @@ describe('MCP data discovery', () => {
 			emit,
 		});
 		const call = (name: string, input: Record<string, unknown>) =>
-			tools[name].execute!(input, {
-				toolCallId: `call-${name}`,
-				messages: [],
-				context: undefined,
-			}) as Promise<Record<string, unknown>>;
+			tools[name].execute(input, `call-${name}`) as Promise<Record<string, unknown>>;
 		return { session, emit, call };
 	}
 
