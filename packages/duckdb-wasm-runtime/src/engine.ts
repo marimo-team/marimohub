@@ -328,12 +328,14 @@ function columnReader(column: Vector<DataType>): CellReader {
 		const offset = listOffsets(data.valueOffsets);
 		return nullable((index) => {
 			const start = offset(index);
-			return Object.fromEntries(
-				Array.from({ length: offset(index + 1) - start }, (_, i) => [
-					String(key(start + i)),
-					value(start + i),
-				]),
+			const pairs = Array.from(
+				{ length: offset(index + 1) - start },
+				(_, i) => [key(start + i), value(start + i)] as const,
 			);
+			// JSON object keys would collapse distinct structs, lists and intervals.
+			if (pairs.some(([k]) => typeof k === 'object')) return pairs;
+			const object = Object.fromEntries(pairs.map(([k, v]) => [String(k), v]));
+			return Object.keys(object).length === pairs.length ? object : pairs;
 		});
 	}
 	if (DataType.isList(type) || DataType.isFixedSizeList(type)) {
@@ -365,6 +367,22 @@ function listOffsets(offsets: unknown) {
 
 const TIMESTAMP_INFINITY = (1n << 63n) - 1n;
 const DATE_INFINITY_MS = 2_147_483_647 * 86_400_000;
+
+function dateIso(millis: number) {
+	if (millis === DATE_INFINITY_MS) return 'infinity';
+	if (millis === -DATE_INFINITY_MS) return '-infinity';
+	if (Math.abs(millis) <= 8.64e15) return new Date(millis).toISOString();
+	// The Gregorian calendar repeats every 400 years. Shift into Date's range for month and day.
+	const cycle = 146_097 * 86_400_000;
+	const cycles = Math.floor(millis / cycle);
+	const shifted = new Date(millis - cycles * cycle);
+	const year = shifted.getUTCFullYear() + 400 * cycles;
+	return (
+		(year < 0 ? '-' : '+') +
+		String(Math.abs(year)).padStart(6, '0') +
+		shifted.toISOString().slice(4)
+	);
+}
 
 function timestampMillis(value: bigint, unit: TimeUnit) {
 	if (value === TIMESTAMP_INFINITY) return 'infinity';
@@ -451,11 +469,7 @@ function jsonValue(value: unknown, type?: DataType): unknown {
 		return scaledInteger(value.toString(), type.scale);
 	}
 	if (typeof value === 'bigint') return value.toString();
-	if (typeof value === 'number' && type && DataType.isDate(type)) {
-		if (value === DATE_INFINITY_MS) return 'infinity';
-		if (value === -DATE_INFINITY_MS) return '-infinity';
-		return new Date(value).toISOString();
-	}
+	if (typeof value === 'number' && type && DataType.isDate(type)) return dateIso(value);
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
 	if (value instanceof Date) return value.toISOString();
 	if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');

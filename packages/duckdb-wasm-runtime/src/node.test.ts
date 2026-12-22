@@ -637,6 +637,20 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		expect(result.rows).toEqual([[{ fee: '1.20', refund: '-0.01' }]]);
 	}, 15_000);
 
+	it('keeps distinct interval keys in a map', async ({ expect, onTestFinished }) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const { rows } = await executor.execute(
+			dataQuery("SELECT map([INTERVAL '1 day', INTERVAL '2 days'], ['first', 'second'])"),
+			signal,
+		);
+		expect(rows[0][0]).toEqual([
+			[{ months: 0, days: 1, nanoseconds: '0' }, 'first'],
+			[{ months: 0, days: 2, nanoseconds: '0' }, 'second'],
+		]);
+	}, 15_000);
+
 	it('keeps sub-day and whole-day timestamp differences distinct from zero', async ({
 		expect,
 		onTestFinished,
@@ -674,11 +688,13 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		onTestFinished(() => executor.terminate());
 		const sql = `SELECT version, valid_until FROM (VALUES
 			(1, DATE '2026-01-01'),
-			(2, DATE 'infinity')) history(version, valid_until) ORDER BY version`;
+			(2, DATE 'infinity'),
+			(3, DATE '300000-02-29')) history(version, valid_until) ORDER BY version`;
 		const { rows } = await executor.execute(dataQuery(sql), signal);
 		expect(rows).toEqual([
 			[1, '2026-01-01T00:00:00.000Z'],
 			[2, 'infinity'],
+			[3, '+300000-02-29T00:00:00.000Z'],
 		]);
 	}, 15_000);
 
