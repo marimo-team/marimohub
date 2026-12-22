@@ -33,6 +33,10 @@ export interface AiSessionConfig {
 	rules?: string;
 }
 
+export function aiModelChoices(model: string, allowedModels: readonly string[]): string[] {
+	return [...new Set([model, ...allowedModels])];
+}
+
 /** Claims carried by an AI session token; `sessionId` is the JWT `sub`. */
 export interface AiTokenClaims {
 	projectId: string;
@@ -61,7 +65,7 @@ function aiConfigTable(config: AiSessionConfig): TomlTable {
 		autocomplete_model: modelRef,
 	};
 	if (config.allowedModels !== undefined) {
-		const models = [...new Set([config.model, ...config.allowedModels])].map(
+		const models = aiModelChoices(config.model, config.allowedModels).map(
 			(model) => `${MARIMOHUB_AI_PROVIDER}/${model}`,
 		);
 		ai.models.custom_models = models;

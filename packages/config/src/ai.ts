@@ -203,10 +203,11 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 			: undefined;
 	// Claude on Bedrock only speaks Converse; everything else goes through the
 	// OpenAI-compatible endpoint, the same split the SQL helper makes.
-	const languageModel =
-		bedrockProvider !== undefined && isAnthropicBedrockModel(model)
-			? bedrockProvider(model)
-			: chatModel(model);
+	const languageModelFor = (id: string) =>
+		bedrockProvider !== undefined && isAnthropicBedrockModel(id)
+			? bedrockProvider(id)
+			: chatModel(id);
+	const languageModel = languageModelFor(model);
 	const maxTokens = parseIntEnv(env, 'MARIMOHUB_AI_MAX_TOKENS');
 	if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1)) {
 		throw new ConfigError(
@@ -228,6 +229,7 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 			rules: env.MARIMOHUB_AI_RULES,
 			tokenTtlSeconds: tokenTtl === undefined ? undefined : Seconds.of(tokenTtl),
 			languageModel,
+			languageModelFor,
 			chat: chatConfig(env),
 			converse:
 				bedrockProvider === undefined

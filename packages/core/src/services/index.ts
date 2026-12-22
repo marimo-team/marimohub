@@ -470,6 +470,7 @@ export {
 	projectSubject,
 } from './identity/federation';
 export {
+	aiModelChoices,
 	buildMarimoAiToml,
 	marimoAiContributor,
 	mintAiSessionToken,

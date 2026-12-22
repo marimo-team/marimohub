@@ -15,7 +15,12 @@ import type {
 	TurnContext,
 } from '@marimo-hub/core/chat';
 import { isRecord } from '@marimo-hub/core/validation';
-import { deadlineSignal, resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import {
+	aiModelChoices,
+	deadlineSignal,
+	resolveChatSkills,
+	withAbortSignal,
+} from '@marimo-hub/core';
 import type { NotebookId, Project } from '@marimo-hub/core';
 import { DomainError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
@@ -63,9 +68,18 @@ function conversations(deps: ApiDeps, leaseDurationMs?: number): ConversationSer
 	return new ConversationService(deps.bucket, Date.now, leaseDurationMs ? { leaseDurationMs } : {});
 }
 
+function chatModels(ai: NonNullable<ApiDeps['ai']>) {
+	if (ai.chatRuntime || !ai.languageModelFor || !ai.allowedModels?.length) return;
+	const models = aiModelChoices(ai.model, ai.allowedModels);
+	return models.length > 1 ? models : undefined;
+}
+
 export async function listConversations(input: ConversationOperationContext) {
 	await authorizeConversation(input);
-	return { conversations: await conversations(input.deps).list(input.pid, input.principal.id) };
+	return {
+		conversations: await conversations(input.deps).list(input.pid, input.principal.id),
+		models: chatModels(input.deps.ai!),
+	};
 }
 
 async function conversationResult(input: ConversationOperationContext, conversation: Conversation) {
@@ -324,6 +338,7 @@ export async function revokeChatPermission(
 export interface TurnInput extends ConversationOperationContext {
 	cid: string;
 	content?: string;
+	model?: string;
 	attachments?: ChatUpload[];
 	selections?: ChatSelections;
 	resume?: boolean;
@@ -427,7 +442,10 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						runtime:
 							ai.chatRuntime ??
 							inferenceRuntime({
-								model: ai.languageModel!,
+								model:
+									turn.model && turn.model !== ai.model
+										? ai.languageModelFor!(turn.model)
+										: ai.languageModel!,
 								providerOptions: ai.chatProviderOptions,
 								trace: { project_id: pid, conversation_id: cid },
 								telemetry: trace,
@@ -509,7 +527,12 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 					throw new ValidationError('Select pinned repositories on the conversation');
 			}
 		};
+		const models = chatModels(ai);
 		const options = {
+			resolveModel(saved: string | undefined) {
+				const requested = input.model ?? saved;
+				return requested && models?.includes(requested) ? requested : models?.[0];
+			},
 			selections,
 			readOnlyToolNames: session.readOnlyToolNames,
 			authorizeRepositories,

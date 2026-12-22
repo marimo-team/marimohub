@@ -17912,6 +17912,11 @@ paths:
                             - created_at
                             - updated_at
                             - message_count
+                      models:
+                        type: array
+                        items:
+                          type: string
+                        description: Selectable chat models, default first.
                     required:
                       - conversations
                 required:
@@ -18474,6 +18479,8 @@ paths:
                               type: string
                               pattern: ^intg-[0-9a-z]{16}$
                             maxItems: 1000
+                          model:
+                            type: string
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19033,6 +19040,8 @@ paths:
                               type: string
                               pattern: ^intg-[0-9a-z]{16}$
                             maxItems: 1000
+                          model:
+                            type: string
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19707,6 +19716,8 @@ paths:
                               type: string
                               pattern: ^intg-[0-9a-z]{16}$
                             maxItems: 1000
+                          model:
+                            type: string
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -19868,6 +19879,8 @@ paths:
             schema:
               type: object
               properties:
+                model:
+                  type: string
                 attachments:
                   type: array
                   items:
@@ -20406,6 +20419,8 @@ paths:
                               type: string
                               pattern: ^intg-[0-9a-z]{16}$
                             maxItems: 1000
+                          model:
+                            type: string
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -20497,6 +20512,8 @@ paths:
             schema:
               type: object
               properties:
+                model:
+                  type: string
                 acknowledge_uncertain:
                   type: boolean
               additionalProperties: false
@@ -20975,6 +20992,8 @@ paths:
                               type: string
                               pattern: ^intg-[0-9a-z]{16}$
                             maxItems: 1000
+                          model:
+                            type: string
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
@@ -21072,6 +21091,8 @@ paths:
               anyOf:
                 - type: object
                   properties:
+                    model:
+                      type: string
                     attachments:
                       type: array
                       items:
@@ -21141,12 +21162,14 @@ paths:
                   additionalProperties: false
                 - type: object
                   properties:
+                    model:
+                      type: string
+                    acknowledge_uncertain:
+                      type: boolean
                     resume:
                       type: boolean
                       enum:
                         - true
-                    acknowledge_uncertain:
-                      type: boolean
                   required:
                     - resume
                   additionalProperties: false
@@ -21813,6 +21836,8 @@ paths:
                               type: string
                               pattern: ^intg-[0-9a-z]{16}$
                             maxItems: 1000
+                          model:
+                            type: string
                           working_notebook:
                             type: string
                             pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$

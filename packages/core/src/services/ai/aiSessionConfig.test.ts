@@ -5,6 +5,7 @@ import { toBase64Url, utf8ToBase64Url } from '../../internal/base64url';
 import { hmacSha256 } from '../../internal/hmac';
 import { assembleMarimoToml } from '../marimoConfig';
 import {
+	aiModelChoices,
 	buildMarimoAiToml,
 	marimoAiContributor,
 	MARIMOHUB_AI_PROVIDER,
@@ -87,6 +88,9 @@ describe('buildMarimoAiToml', () => {
 			models: ['marimohub/gpt-4o-mini'],
 		},
 	])('limits the picker to proxy models with $name', ({ allowedModels, models }) => {
+		expect(aiModelChoices('gpt-4o-mini', allowedModels)).toEqual(
+			models.map((model) => model.slice('marimohub/'.length)),
+		);
 		const toml = buildMarimoAiToml({
 			baseUrl: 'https://app.example/api/ai/v1',
 			apiKey: 'mh_token',

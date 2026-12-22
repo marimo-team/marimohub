@@ -1,10 +1,13 @@
 import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
-import { useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
 import { PageTitle } from '@/components/ui/PageTitle';
-import { useRateMessage } from '@/api/conversations';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { userQueryOptions } from '@/api/hooks';
+import type { ConversationKeys } from '@/api/conversations';
+import { conversationKeys, useRateMessage } from '@/api/conversations';
 import { canManageProject } from '@/lib/roles';
 import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
@@ -50,6 +53,11 @@ function DraftMessages({
 					<li key={item.id} className="flex flex-wrap items-start gap-2">
 						<span className="min-w-0 basis-full whitespace-pre-wrap break-words sm:flex-1">
 							{item.draft.text}
+							{item.draft.model && (
+								<small className="block wrap-anywhere text-muted-foreground">
+									{item.draft.model}
+								</small>
+							)}
 							{item.draft.skills.length > 0 && (
 								<small className="block text-muted-foreground">
 									{item.draft.skills.map((s) => `/${s.name}`).join(' ')}
@@ -93,9 +101,10 @@ function DraftMessages({
 	);
 }
 
-function ProjectChat({ pid }: { pid: string }) {
-	const c = useProjectChatController(pid);
-	const rate = useRateMessage(pid);
+function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean }) {
+	const { pid, verified } = keys;
+	const c = useProjectChatController(keys);
+	const rate = useRateMessage(keys);
 	const [picker, setPicker] = useState<'mcp' | 'skills' | 'github' | SkillDraft>();
 	const addContext = useRef<HTMLButtonElement>(null);
 	const closePicker = () => {
@@ -106,6 +115,7 @@ function ProjectChat({ pid }: { pid: string }) {
 		});
 	};
 	const cid = c.cid;
+	if (failed) return null;
 	if (c.capabilities && !c.capabilities.chat.available)
 		return <Navigate to={`/projects/${encodeURIComponent(pid)}`} replace />;
 	const issue = c.skillIssue;
@@ -118,6 +128,7 @@ function ProjectChat({ pid }: { pid: string }) {
 			<DraftMessages chat={c} failed />
 			<ChatComposer
 				home={c.home}
+				modelPicker={c.modelPicker}
 				addContextRef={addContext}
 				onOpenPicker={setPicker}
 				pid={pid}
@@ -153,7 +164,11 @@ function ProjectChat({ pid }: { pid: string }) {
 		</>
 	);
 	return (
-		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
+		<section
+			inert={!verified}
+			aria-busy={!verified}
+			className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3"
+		>
 			<PageTitle>Chat</PageTitle>
 			{picker === 'github' && (
 				<RepositoryPicker
@@ -166,7 +181,7 @@ function ProjectChat({ pid }: { pid: string }) {
 			)}
 			{picker === 'mcp' && (
 				<McpPicker
-					pid={pid}
+					keys={keys}
 					cid={cid}
 					creating={c.creating}
 					onClose={closePicker}
@@ -184,7 +199,7 @@ function ProjectChat({ pid }: { pid: string }) {
 				/>
 			)}
 			{c.permissionsOpen && (
-				<PermissionsDialog pid={pid} onClose={() => c.setPermissionsOpen(false)} />
+				<PermissionsDialog keys={keys} onClose={() => c.setPermissionsOpen(false)} />
 			)}
 			<div className="flex min-h-0 flex-1">
 				<ConversationSidebar
@@ -373,7 +388,39 @@ function ProjectChat({ pid }: { pid: string }) {
 
 export function ChatPage() {
 	const { pid = '' } = useParams();
-	return <ProjectChat key={pid} pid={pid} />;
+	const client = useQueryClient();
+	const identity = useQuery({
+		...userQueryOptions(),
+		refetchOnMount: 'always',
+		refetchOnWindowFocus: 'always',
+	});
+	const verified = identity.isSuccess && identity.fetchStatus === 'idle';
+	const owner = identity.isFetchedAfterMount ? identity.data?.id : undefined;
+	const keys = useMemo(
+		() => (owner ? conversationKeys(owner, pid, verified) : null),
+		[owner, pid, verified],
+	);
+	// A fast /me can settle before React renders the disabled queries.
+	useEffect(() => {
+		if (keys?.verified) {
+			void client.refetchQueries({ queryKey: keys.list, type: 'active' }, { cancelRefetch: false });
+		}
+	}, [client, keys, identity.dataUpdatedAt]);
+	return (
+		<>
+			{identity.isError && (
+				<div role="alert" className="m-auto space-y-2 text-center text-sm">
+					<p>Couldn’t verify your account.</p>
+					<Button isDisabled={identity.isFetching} onPress={() => void identity.refetch()}>
+						Retry
+					</Button>
+				</div>
+			)}
+			{keys && (
+				<ProjectChat key={JSON.stringify(keys.list)} keys={keys} failed={identity.isError} />
+			)}
+		</>
+	);
 }
 
 export default ChatPage;

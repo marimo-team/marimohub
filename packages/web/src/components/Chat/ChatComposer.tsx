@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
 	ArrowUp,
+	Check,
 	BookMarked,
 	TriangleAlert,
 	X,
@@ -115,6 +116,7 @@ function ContextChips({
 
 export function ChatComposer({
 	home,
+	modelPicker,
 	pid,
 	skills,
 	repositories,
@@ -143,6 +145,7 @@ export function ChatComposer({
 	notebookDisabled,
 }: ContextChipsProps & {
 	home: boolean;
+	modelPicker?: { models: string[]; model: string; setModel: (id: string) => void };
 	pid: string;
 	onSelectSkill: (skill: ChatSkillPin) => void;
 	addContextRef: RefObject<HTMLButtonElement | null>;
@@ -210,6 +213,7 @@ export function ChatComposer({
 				}}
 				className={cn(
 					'flex flex-col gap-2 rounded-2xl border border-input bg-background transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30',
+					modelPicker && '@container/composer',
 					dragging && 'ring-2 ring-ring',
 					home ? 'px-4 py-3' : 'px-3 py-2',
 				)}
@@ -269,8 +273,8 @@ export function ChatComposer({
 						}
 					}}
 				/>
-				<div className="flex items-center justify-between gap-3">
-					<div className="flex min-w-0 items-center gap-2">
+				<div className="flex items-center justify-between gap-3 @max-md/composer:grid @max-md/composer:grid-cols-[auto_auto_minmax(0,1fr)_auto] @max-md/composer:gap-1">
+					<div className="flex min-w-0 items-center gap-2 @max-md/composer:contents">
 						<IconButton
 							type="button"
 							label="Attach files"
@@ -301,6 +305,30 @@ export function ChatComposer({
 								if (id === 'notebook') onToggleNotebook();
 							}}
 						/>
+						{modelPicker && (
+							<DropdownMenu
+								label={`Chat model: ${modelPicker.model}`}
+								triggerLabel={modelPicker.model}
+								selectedKey={modelPicker.model}
+								triggerClassName="max-w-80 shrink rounded-full @max-md/composer:order-first @max-md/composer:col-span-full @max-md/composer:max-w-full @max-md/composer:justify-start"
+								placement={home ? 'bottom start' : 'top start'}
+								options={modelPicker.models.map((id, index) => ({
+									id,
+									label: (
+										<>
+											<span className="max-w-[min(55vw,24rem)] wrap-anywhere">{id}</span>
+											{index === 0 && (
+												<span className="text-xs text-muted-foreground">Default</span>
+											)}
+											{id === modelPicker.model && (
+												<Check className="ml-auto size-4 shrink-0" aria-hidden />
+											)}
+										</>
+									),
+								}))}
+								onAction={modelPicker.setModel}
+							/>
+						)}
 						{notebookTitle ? (
 							<Button
 								type="button"
@@ -319,7 +347,7 @@ export function ChatComposer({
 							</Button>
 						) : null}
 					</div>
-					<div className="flex shrink-0 items-center gap-1">
+					<div className="flex shrink-0 items-center gap-1 @max-md/composer:col-start-4">
 						{onStop ? (
 							<Button
 								type="button"

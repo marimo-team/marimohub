@@ -33,7 +33,7 @@ import {
 	useUserSearchQuery,
 	useVersionQuery,
 } from './hooks';
-import { useChatSkills, useDecidePermission } from './conversations';
+import { conversationKeys, useChatSkills, useDecidePermission } from './conversations';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 import { toast } from 'sonner';
@@ -809,7 +809,9 @@ describe('admin diagnostic mutation toast suppression', () => {
 
 it('sends only reviewed changes to the skill review endpoint', async () => {
 	const fetchMock = stubFetch(async () => jsonOk({ accepted: true }));
-	const { result } = renderHookWithClient(() => useDecidePermission(PID));
+	const { result } = renderHookWithClient(() =>
+		useDecidePermission(conversationKeys('alice', PID)),
+	);
 	const path = `/api/v1/projects/${PID}/conversations/chat/permissions/request`;
 	const review_id = crypto.randomUUID();
 	const decisions = [

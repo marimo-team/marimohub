@@ -1,4 +1,5 @@
 import { parse } from 'smol-toml';
+import { chatAi, chatModel, textStream } from '../testing/chat';
 import { DEFAULT_THEME_CONFIG } from '@marimo-hub/core/theme';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { AppPoolService, createServices, paths } from '@marimo-hub/core';
@@ -521,6 +522,74 @@ describe('Session routes (app mode)', () => {
 			}
 		},
 	);
+
+	it('shares model choices with the editor while keeping a private chat selection out of its defaults', async () => {
+		const claude = 'eu.anthropic.claude-opus-4-7';
+		const oss = 'openai.gpt-oss-120b-1:0';
+		const fake = makeFakeSandbox();
+		const upstreamFetch = vi.fn(async (_request: Request) => Response.json({}));
+		const converse = vi.fn(async () => Response.json({}));
+		const { request, app } = createTestApi({
+			bucket,
+			compute: fakeComputeFrom(fake.instance),
+			deps: chatAi(chatModel(), {
+				model: claude,
+				allowedModels: [oss, claude, oss],
+				languageModelFor: () => chatModel(textStream('Private answer')),
+				upstreamFetch,
+				converse,
+			}),
+		});
+		const path = `/projects/${pid}/conversations`;
+		const { models } = await expectOk(await request('GET', path), 'conversations.list');
+		expect(models).toEqual([claude, oss]);
+		const { conversation } = await expectOk(
+			await request('POST', path, {}),
+			'conversations.create',
+		);
+		const reply = await expectOk(
+			await request('POST', `${path}/${conversation.id}/messages`, {
+				model: oss,
+				content: 'Private question',
+			}),
+			'conversations.send',
+		);
+		expect(reply.conversation.model).toBe(oss);
+
+		await expectCreatedSession(await request('POST', sessionsPath()));
+		const toml = fake.calls.writeFiles
+			.flat()
+			.find((file) => file.path.endsWith('/marimo/marimo.toml'))?.content;
+		expect(toml).toBeTypeOf('string');
+		expect(toml).not.toContain('provider-secret');
+		expect(toml).not.toContain('signing-secret');
+		const ai = parse(String(toml)).ai as {
+			models: { displayed_models: string[] };
+			custom_providers: { marimohub: { api_key: string } };
+		};
+		const choices = models!.map((model) => `marimohub/${model}`);
+		expect(ai.models).toMatchObject({
+			chat_model: choices[0],
+			edit_model: choices[0],
+			autocomplete_model: choices[0],
+			custom_models: choices,
+			displayed_models: choices,
+		});
+		for (const model of ai.models.displayed_models) {
+			const response = await app.request('/api/ai/v1/chat/completions', {
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${ai.custom_providers.marimohub.api_key}`,
+					'content-type': 'application/json',
+				},
+				body: JSON.stringify({ model, messages: [] }),
+			});
+			expect(response.status).toBe(200);
+		}
+		expect(converse).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: claude }));
+		expect(upstreamFetch).toHaveBeenCalledOnce();
+		expect(await upstreamFetch.mock.calls[0][0].json()).toMatchObject({ model: oss });
+	});
 
 	it('starts the editor with notebook defaults when AI token signing fails', async () => {
 		const fake = makeFakeSandbox();

@@ -287,7 +287,7 @@ describe('ChatPage', () => {
 		fireEvent.scroll(history);
 		const update = (content: string) =>
 			act(() => {
-				client.setQueryData(conversationKeys.detail('sales', record.id), {
+				client.setQueryData(conversationKeys('user-1', 'sales').detail(record.id), {
 					conversation: {
 						...record,
 						messages: [...record.messages, textMessage('reply', 'assistant', content)],

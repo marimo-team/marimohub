@@ -33,8 +33,8 @@ The full set of variables:
 | `MARIMOHUB_AI_AWS_REGION`        | Bedrock  | AWS region for Bedrock. Falls back to `AWS_REGION` or `AWS_DEFAULT_REGION`.                                                                                                          |
 | `MARIMOHUB_AI_UPSTREAM_BASE_URL` | API key  | Upstream OpenAI-compatible base URL, e.g. `https://api.openai.com/v1`. The proxy POSTs to `<base>/chat/completions`.                                                                 |
 | `MARIMOHUB_AI_UPSTREAM_API_KEY`  | API key  | The real upstream key. Held server-side; never injected into a sandbox.                                                                                                              |
-| `MARIMOHUB_AI_MODEL`             | yes      | Default model id surfaced to marimo, e.g. `gpt-4o-mini`.                                                                                                                             |
-| `MARIMOHUB_AI_ALLOWED_MODELS`    | no       | Comma-separated allowlist; off-list requests fall back to the default model. Unset allows any model on OpenAI-compatible upstreams; on Bedrock it restricts to `MARIMOHUB_AI_MODEL`. |
+| `MARIMOHUB_AI_MODEL`             | yes      | Default model ID for project chat and notebooks, e.g. `gpt-4o-mini`.                                                                                                                 |
+| `MARIMOHUB_AI_ALLOWED_MODELS`    | no       | Comma-separated model IDs for project chat and notebooks. Without an allowlist, chat offers the default. Notebooks allow any OpenAI-compatible model or only the default on Bedrock. |
 | `MARIMOHUB_AI_UPSTREAM_PROJECT`  | no       | Optional `OpenAI-Project` header forwarded upstream (e.g. W&B Inference `entity/project` attribution).                                                                               |
 | `MARIMOHUB_AI_MAX_TOKENS`        | no       | Output token budget for project chat, SQL generation, and the notebook assistant.                                                                                                    |
 | `MARIMOHUB_AI_RULES`             | no       | `[ai] rules` — custom assistant instructions.                                                                                                                                        |
@@ -43,10 +43,16 @@ The full set of variables:
 Managed AI also requires `MARIMOHUB_AUTH_SESSION_SECRET` — the per-session tokens
 are signed with it (the same secret that signs login cookies).
 
-With an allowlist, the notebook picker shows only the default and allowed models
-as `marimohub/<model-id>`, routed through the managed AI proxy. Without an allowlist,
-OpenAI-compatible upstreams keep marimo's model catalog. Bedrock shows only the
-default model. Allowlist changes apply to new sessions.
+### Model selection
+
+Set `MARIMOHUB_AI_ALLOWED_MODELS` to offer alternatives. Both pickers show
+`MARIMOHUB_AI_MODEL` first, then the listed IDs in order, without duplicates.
+On Bedrock, you can mix Claude (Converse) with models served by the
+OpenAI-compatible endpoint.
+
+Restart notebook edit sessions to pick up changes. Hub prefixes the IDs with
+`marimohub/` only in the sandbox, where it sets both `ai.models.custom_models`
+and `ai.models.displayed_models` in `marimo.toml`.
 
 ## Providers
 
@@ -91,6 +97,11 @@ if the notebook session remains active.
 
 With managed AI enabled, users can start conversations on the project's **Chat** page.
 Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
+
+New conversations use the deployment default. The composer shows a picker only
+when alternatives are configured. Sending or resuming saves the selection for
+that conversation alone. Hub checks the model on every turn and falls back to
+the default if the requested or saved ID is no longer allowed.
 
 Attach up to four files per message (1.5 MiB each) by clicking the paperclip, dragging or pasting.
 Click a thumbnail to enlarge it. Each turn sends the model up to four PNG, JPEG or WebP images,
@@ -137,12 +148,13 @@ Saved tasks retain limited results with credentials masked so the model can resu
 | `MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS`       | `300`   | Wall-clock budget for one reply, including tool calls (30–900).     |
 | `MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS` | `300`   | How long a consent card waits before the call is skipped (30–900).  |
 
-Project chat requires tool calling. Bedrock Claude uses Converse. The Workers example
-has no chat model and hides the Chat page.
+Choose models that support tool calling. The Workers example has no chat model
+and hides the Chat page.
 
-Each model call defaults to 8,192 output tokens. Set `MARIMOHUB_AI_MAX_TOKENS` to
-change the budget (maximum 65,536). For direct OpenAI requests, the AI SDK selects the token-limit
-field for the model. Other OpenAI-compatible endpoints receive `max_tokens`.
+Set `MARIMOHUB_AI_MAX_TOKENS` to an output budget all selected models support
+(default 8,192 per chat call, maximum 65,536). For direct OpenAI requests, the
+AI SDK selects the token-limit field for the model. Other OpenAI-compatible
+endpoints receive `max_tokens`.
 
 ### GitHub repositories in chat
 

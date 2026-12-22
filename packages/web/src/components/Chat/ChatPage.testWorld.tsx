@@ -1,10 +1,17 @@
 import { asRecord } from '@marimo-hub/core/validation';
-import { afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, onTestFinished, vi } from 'vitest';
+import { focusManager } from '@tanstack/react-query';
+import { act, screen } from '@testing-library/react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
 import { makeCapabilities } from '@/test/apiStub';
 import { ChatPage } from './ChatPage';
+
+export async function refocusChat() {
+	onTestFinished(() => focusManager.setFocused(undefined));
+	focusManager.setFocused(false);
+	await act(async () => focusManager.setFocused(true));
+}
 
 export function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -119,6 +126,8 @@ export function setup(
 	options: {
 		route?: string;
 		listFails?: boolean;
+		userResponse?: () => Response | Promise<Response>;
+		models?: string[];
 		integrationResponse?: (request: Request) => Response | Promise<Response>;
 		projectRole?: () => string;
 		githubResponse?: () => Response;
@@ -197,7 +206,8 @@ export function setup(
 					});
 				}
 			}
-			if (path === '/api/v1/me') return jsonOk({ id: 'user-1', name: 'Ada Lovelace' });
+			if (path === '/api/v1/me')
+				return options.userResponse?.() ?? jsonOk({ id: 'user-1', name: 'Ada Lovelace' });
 			if (path.endsWith('/capabilities'))
 				return jsonOk(
 					makeCapabilities({
@@ -223,6 +233,7 @@ export function setup(
 				if (options.listFails && listRequests === 1)
 					return jsonError('INTERNAL_ERROR', 'History unavailable');
 				return jsonOk({
+					models: options.models,
 					conversations: deleted
 						? []
 						: (options.conversations ?? [record]).map((item) => ({
@@ -256,7 +267,7 @@ export function setup(
 		</>,
 		{ route: options.route ?? '/projects/sales/chat' },
 	);
-	return { ...rendered, user: setupUser(), writes };
+	return { ...rendered, user: setupUser(), writes, listRequests: () => listRequests };
 }
 
 export const textbox = () => screen.getByRole('textbox', { name: 'Message the project assistant' });

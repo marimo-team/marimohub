@@ -1,9 +1,16 @@
+import type { ConversationKeys } from '@/api/conversations';
 import { useChatPermissions, useRevokeChatPermission } from '@/api/conversations';
 import { Button, DialogModal } from '@/components/ui';
 
-export function PermissionsDialog({ pid, onClose }: { pid: string; onClose: () => void }) {
-	const permissions = useChatPermissions(pid);
-	const revoke = useRevokeChatPermission(pid);
+export function PermissionsDialog({
+	keys,
+	onClose,
+}: {
+	keys: ConversationKeys;
+	onClose: () => void;
+}) {
+	const permissions = useChatPermissions(keys);
+	const revoke = useRevokeChatPermission(keys);
 	return (
 		<DialogModal isOpen onClose={onClose} title="Remembered permissions" width="lg">
 			<p className="mb-4 text-sm text-muted-foreground">

@@ -42,6 +42,7 @@ export type DropdownMenuProps = MenuOptions & {
 	placement?: PopoverProps['placement'];
 	isDisabled?: boolean;
 	itemIconClassName?: string;
+	selectedKey?: string;
 	emptyFallback?: ReactNode;
 	onAction: (key: string) => void;
 };
@@ -53,10 +54,12 @@ function isAvailable(option: DropdownMenuOption): boolean {
 function MenuContent({
 	groups,
 	itemIconClassName,
+	selectedKey,
 	onAction,
 }: {
 	groups: readonly OptionGroup[];
 	itemIconClassName: string;
+	selectedKey?: string;
 	onAction: DropdownMenuProps['onAction'];
 }) {
 	const items: ReactNode[] = [];
@@ -90,7 +93,13 @@ function MenuContent({
 		}
 	}
 	return (
-		<Menu className="outline-none" onAction={(key) => onAction(String(key))}>
+		<Menu
+			className="outline-none"
+			selectionMode={selectedKey === undefined ? 'none' : 'single'}
+			selectedKeys={selectedKey === undefined ? undefined : [selectedKey]}
+			disallowEmptySelection={selectedKey !== undefined}
+			onAction={(key) => onAction(String(key))}
+		>
 			{items}
 		</Menu>
 	);
@@ -114,6 +123,7 @@ export function DropdownMenu({
 	isDisabled,
 	options,
 	groups,
+	selectedKey,
 	itemIconClassName = 'size-4',
 	emptyFallback = null,
 	onAction,
@@ -161,6 +171,7 @@ export function DropdownMenu({
 				<MenuContent
 					groups={optionGroups}
 					itemIconClassName={itemIconClassName}
+					selectedKey={selectedKey}
 					onAction={onAction}
 				/>
 			</Popover>

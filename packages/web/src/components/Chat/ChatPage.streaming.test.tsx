@@ -594,7 +594,7 @@ describe('ChatPage', () => {
 			await user.type(textbox(), 'Second question{Enter}');
 			stale = true;
 			await act(async () => hold.resolve());
-			const key = conversationKeys.detail('sales', 'conversation-1');
+			const key = conversationKeys('user-1', 'sales').detail('conversation-1');
 			await waitFor(() =>
 				expect(client.getQueryData(key)).toMatchObject({
 					conversation: { pending: pending.pending },
