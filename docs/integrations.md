@@ -76,9 +76,9 @@ yields silently when integrations or the probe are off; an explicit `metadata`
 or `full` setting fails at startup instead.
 
 Choose **Data** in the project sidebar or **Browse data** on the project page.
-Select a connection to open `/projects/{pid}/data/{iid}`. **Integration settings**
-links back to the project’s integrations. When browsing is off, configure
-connections in **Integrations**.
+Select a connection to open `/projects/{pid}/data/{iid}`. Use **Integration settings**
+to return to **Integrations**, where you can also configure connections when
+browsing is off.
 
 Viewers can read connection summaries. Editors and higher roles can browse
 without a notebook session. Disabled connections and shared connections
@@ -93,10 +93,11 @@ overridden by the project show only a summary.
   containers.
 - **Preview** a selected table or object on request in full mode.
 - **SQL** lets managers and administrators [query eligible connections](#run-sql).
-  Remote DuckDB (`duckdb_http`) and DuckLake support SQL without a table tree.
+  For Remote DuckDB (`duckdb_http`) and DuckLake, choose **Open SQL editor**
+  without selecting a table.
 
-Shared links restore the selected connection, surface, item, and search scope
-using the recipient’s permissions. Project chat and the
+Shared links restore the connection, view, item, and search scope allowed by
+the recipient’s permissions. Opening a link never runs SQL. Project chat and the
 [MCP data discovery tools](./mcp.md#discover-data) also support browsing.
 
 Catalog browsing is read-only. Object stores can opt into [uploads](./data-browser.md).

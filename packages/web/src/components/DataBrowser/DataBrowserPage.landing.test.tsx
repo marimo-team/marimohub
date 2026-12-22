@@ -131,6 +131,29 @@ describe('data connection landing pages', () => {
 		expectNoBrowse(fetch);
 	});
 
+	it('leaves SQL for a disabled connection and restores the original selection on Back', async () => {
+		const user = setupUser();
+		const query = `${route}?surface=query&ns=sales&table=orders`;
+		const fetch = setup(query, {
+			role: 'manager',
+			querySurface: { available: true },
+			entries: [lakeEntry, { ...lakeEntry, id: 'intg_archive', name: 'archive', enabled: false }],
+		});
+		await waitForSqlEditor();
+		fetch.mockClear();
+		await user.click(screen.getByRole('button', { name: /archive/ }));
+		await screen.findByText('This connection is disabled.');
+		expect(screen.queryByRole('button', { name: 'Run' })).toBeNull();
+		expect(screen.queryByLabelText('Filter tables')).toBeNull();
+		expectNoBrowse(fetch);
+
+		await user.click(screen.getByTestId('history-back'));
+		await waitForSqlEditor();
+		expect(screen.getByTestId('location')).toHaveTextContent(query);
+		expect(await screen.findByTestId('browse-table')).toHaveAttribute('aria-current', 'true');
+		expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+	});
+
 	it('shows only the permitted summary to viewers even for a notebook deep link', async () => {
 		const fetch = setup(`${route}?surface=query`, {
 			role: 'viewer',

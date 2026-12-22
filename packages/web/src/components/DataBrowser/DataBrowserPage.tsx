@@ -279,6 +279,7 @@ function useDataBrowserPageState() {
 		available,
 		capabilities,
 		canOpenQuery,
+		hasTableMetadata: selectedTableCapability?.available === true,
 		waitingForCheck,
 		refreshError: live && selectedCapability.error,
 		listError,
@@ -291,7 +292,7 @@ function useDataBrowserPageState() {
 		isS3,
 		isExpanded,
 		kindsByName,
-		pid,
+		pid: pid!,
 		project,
 		query,
 		querySurface,
@@ -315,47 +316,39 @@ function useDataBrowserPageState() {
 	};
 }
 
+type DataBrowserState = ReturnType<typeof useDataBrowserPageState>;
+type OpenSql = (file: S3SqlFile) => void;
+
 export default function DataBrowserPage() {
+	const state = useDataBrowserPageState();
 	const {
 		available,
 		capabilities,
 		canOpenQuery,
-		waitingForCheck,
 		refreshError,
 		listError,
 		loading,
-		summary,
 		operationStatus,
-		notebookAvailable,
 		dataIntegrations,
 		iid,
 		isS3,
-		isExpanded,
-		kindsByName,
 		pid,
 		project,
-		query,
 		querySurface,
 		querySurfaceAvailable,
 		refresh,
 		refreshing,
 		selected,
 		selectedCapability,
-		selectedKind,
-		selectedNotebookInfo,
 		selectedObjectCapability,
 		selectedSurface,
-		selectedTableCapability,
+		hasTableMetadata,
 		selection,
-		selectIntegration,
 		selectSurface,
-		selectTable,
-		setQuery,
 		showQuerySurface,
-		toggleExpanded,
-	} = useDataBrowserPageState();
+	} = state;
 	const { data: user, error: userError } = useUserQuery();
-	const storageKey = sqlWorkspaceKey(user?.id ?? 'unknown', pid!, iid ?? '');
+	const storageKey = sqlWorkspaceKey(user?.id ?? 'unknown', pid, iid ?? '');
 	const scope = isS3
 		? JSON.stringify([
 				storageKey,
@@ -404,8 +397,6 @@ export default function DataBrowserPage() {
 				file: pending?.scope === scope ? pending.file : undefined,
 			}
 		: undefined;
-	const hasTableMetadata = selectedTableCapability?.available === true;
-	const showTableTree = hasTableMetadata && selectedSurface !== 'objects';
 
 	const queryNotice = showQuerySurface && !querySurfaceAvailable && (
 		<div
@@ -432,6 +423,16 @@ export default function DataBrowserPage() {
 			loadingPanel
 		);
 	}
+
+	const capabilityStatus = (
+		<LoadState
+			depth={0}
+			error={selectedCapability.error}
+			onRetry={() => void selectedCapability.refetch()}
+			pending={selectedCapability.isFetching}
+			retryLabel={refreshError ? 'Retry refreshing capability' : undefined}
+		/>
+	);
 	return (
 		<Page
 			title="Data"
@@ -466,15 +467,7 @@ export default function DataBrowserPage() {
 			}
 		>
 			{!isS3 && queryNotice}
-			{refreshError && (
-				<LoadState
-					depth={0}
-					error={selectedCapability.error}
-					onRetry={() => void selectedCapability.refetch()}
-					pending={selectedCapability.isFetching}
-					retryLabel="Retry refreshing capability"
-				/>
-			)}
+			{refreshError && capabilityStatus}
 			{listError ? (
 				<EmptyState
 					icon={<Database />}
@@ -504,46 +497,7 @@ export default function DataBrowserPage() {
 							: 'lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]',
 					)}
 				>
-					<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh] max-md:p-1.5">
-						{showTableTree && (
-							<SearchField
-								aria-label="Filter tables"
-								placeholder="Filter tables..."
-								value={query}
-								onChange={setQuery}
-							/>
-						)}
-						<div className="min-h-0 flex-1 overflow-y-auto">
-							{selectedSurface === 'query' &&
-								openSql &&
-								selected &&
-								selectedObjectCapability?.available && (
-									<S3FilePicker
-										key={scope}
-										projectId={pid!}
-										integrationId={selected.id}
-										searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
-										onSelect={openSql}
-									/>
-								)}
-							{dataIntegrations.map((entry) => (
-								<IntegrationSection
-									key={entry.id}
-									projectId={pid!}
-									entry={entry}
-									kind={kindsByName.get(entry.kind)}
-									active={entry.id === iid}
-									showTree={showTableTree}
-									query={query}
-									selection={entry.id === iid ? selection : null}
-									isExpanded={isExpanded}
-									toggleExpanded={toggleExpanded}
-									onActivate={() => selectIntegration(entry)}
-									onSelectTable={selectTable}
-								/>
-							))}
-						</div>
-					</div>
+					<ConnectionList state={state} scope={scope} openSql={openSql} />
 					<div
 						className={cn(
 							'min-h-0 min-w-0',
@@ -552,20 +506,15 @@ export default function DataBrowserPage() {
 								'overflow-y-auto rounded-xl border bg-card p-4',
 						)}
 					>
-						{waitingForCheck ? (
-							<LoadState
-								depth={0}
-								error={selectedCapability.error}
-								pending={selectedCapability.isFetching}
-								onRetry={() => void selectedCapability.refetch()}
-							/>
+						{state.waitingForCheck ? (
+							capabilityStatus
 						) : selected && selectedSurface === 'query' ? (
 							(queryFallback ?? (
 								<Suspense fallback={loadingPanel}>
 									<SqlWorkspace
 										key={scope}
 										storageKey={storageKey}
-										projectId={pid!}
+										projectId={pid}
 										integrationId={selected.id}
 										integrationName={selected.name}
 										selection={hasTableMetadata ? selection : null}
@@ -577,65 +526,150 @@ export default function DataBrowserPage() {
 									/>
 								</Suspense>
 							))
-						) : selected && selectedSurface === 'objects' && selectedObjectCapability ? (
-							<ObjectBrowser
-								onOpenSql={openSql}
-								projectId={pid!}
-								integration={selected}
-								notebookAvailable={notebookAvailable}
-								writeAvailable={selectedObjectCapability.write}
-								previewAvailable={selectedObjectCapability.preview}
-								downloadAvailable={selectedObjectCapability.download}
-								searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
-								versionsAvailable={selectedObjectCapability.versions}
-								rootKind={selectedObjectCapability.root_kind}
-								uriScheme={selectedObjectCapability.uri_scheme}
-							/>
-						) : selected && selection && hasTableMetadata ? (
-							<TableDetail
-								// Reset the column filter when switching tables.
-								key={[selected.id, ...selection.namespace, selection.table].join(NS_JOIN)}
-								projectId={pid!}
-								integration={selected}
-								selection={selection}
-								notebookAvailable={notebookAvailable}
-								previewAvailable={selectedTableCapability?.preview ?? false}
-							/>
-						) : selected && selectedKind && selectedNotebookInfo ? (
-							<NotebookIntegrationDetail
-								projectId={pid!}
-								integration={selected}
-								kind={selectedKind}
-								info={selectedNotebookInfo}
-								capability={selectedCapability}
-							/>
-						) : selected && selectedKind ? (
-							<ConnectionOverview
-								entry={selected}
-								kind={selectedKind}
-								summary={summary}
-								notebookHint={operationHint(operationStatus?.notebook)}
-								notebook={notebookAvailable}
-								tables={selectedTableCapability}
-								objects={selectedObjectCapability}
-								sql={querySurfaceAvailable}
-								onSelect={selectSurface}
-							/>
 						) : (
-							<EmptyState
-								icon={<Database />}
-								message="Select an Integration"
-								description={
-									iid
-										? 'This connection is missing or you no longer have access. Choose another integration.'
-										: 'Choose an integration to browse its data or connect from a notebook.'
-								}
-							/>
+							<ConnectionDetail state={state} openSql={openSql} />
 						)}
 					</div>
 				</div>
 			)}
 		</Page>
+	);
+}
+
+function ConnectionList({
+	state,
+	scope,
+	openSql,
+}: {
+	state: DataBrowserState;
+	scope: string;
+	openSql?: OpenSql;
+}) {
+	const { iid, pid, query, selected, selectedObjectCapability, selectedSurface, selection } = state;
+	const showTableTree = state.hasTableMetadata && selectedSurface !== 'objects';
+	return (
+		<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh] max-md:p-1.5">
+			{showTableTree && (
+				<SearchField
+					aria-label="Filter tables"
+					placeholder="Filter tables..."
+					value={query}
+					onChange={state.setQuery}
+				/>
+			)}
+			<div className="min-h-0 flex-1 overflow-y-auto">
+				{selectedSurface === 'query' &&
+					openSql &&
+					selected &&
+					selectedObjectCapability?.available && (
+						<S3FilePicker
+							key={scope}
+							projectId={pid}
+							integrationId={selected.id}
+							searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
+							onSelect={openSql}
+						/>
+					)}
+				{state.dataIntegrations.map((entry) => (
+					<IntegrationSection
+						key={entry.id}
+						projectId={pid}
+						entry={entry}
+						kind={state.kindsByName.get(entry.kind)}
+						active={entry.id === iid}
+						showTree={showTableTree}
+						query={query}
+						selection={entry.id === iid ? selection : null}
+						isExpanded={state.isExpanded}
+						toggleExpanded={state.toggleExpanded}
+						onActivate={() => state.selectIntegration(entry)}
+						onSelectTable={state.selectTable}
+					/>
+				))}
+			</div>
+		</div>
+	);
+}
+
+function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql?: OpenSql }) {
+	const {
+		iid,
+		pid,
+		selected,
+		selectedCapability,
+		selectedKind,
+		selectedNotebookInfo,
+		selectedObjectCapability,
+		selectedTableCapability,
+		selection,
+		notebookAvailable,
+	} = state;
+	if (!selected || !selectedKind) {
+		return (
+			<EmptyState
+				icon={<Database />}
+				message="Select an Integration"
+				description={
+					iid
+						? 'This connection is missing or you no longer have access. Choose another integration.'
+						: 'Choose an integration to browse its data or connect from a notebook.'
+				}
+			/>
+		);
+	}
+	if (state.selectedSurface === 'objects' && selectedObjectCapability) {
+		return (
+			<ObjectBrowser
+				onOpenSql={openSql}
+				projectId={pid}
+				integration={selected}
+				notebookAvailable={notebookAvailable}
+				writeAvailable={selectedObjectCapability.write}
+				previewAvailable={selectedObjectCapability.preview}
+				downloadAvailable={selectedObjectCapability.download}
+				searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
+				versionsAvailable={selectedObjectCapability.versions}
+				rootKind={selectedObjectCapability.root_kind}
+				uriScheme={selectedObjectCapability.uri_scheme}
+			/>
+		);
+	}
+	if (selection && selectedTableCapability?.available) {
+		return (
+			<TableDetail
+				// Reset the column filter when switching tables.
+				key={[selected.id, ...selection.namespace, selection.table].join(NS_JOIN)}
+				projectId={pid}
+				integration={selected}
+				selection={selection}
+				notebookAvailable={notebookAvailable}
+				previewAvailable={selectedTableCapability.preview}
+			/>
+		);
+	}
+	if (selectedNotebookInfo) {
+		return (
+			<NotebookIntegrationDetail
+				projectId={pid}
+				integration={selected}
+				kind={selectedKind}
+				info={selectedNotebookInfo}
+				capability={selectedCapability}
+			/>
+		);
+	}
+	return (
+		<ConnectionOverview
+			entry={selected}
+			kind={selectedKind}
+			summary={state.summary}
+			notebookHint={operationHint(state.operationStatus?.notebook)}
+			notebook={notebookAvailable}
+			tables={selectedTableCapability}
+			objects={selectedObjectCapability}
+			sql={state.querySurfaceAvailable}
+			onSelect={state.selectSurface}
+		/>
 	);
 }
 
