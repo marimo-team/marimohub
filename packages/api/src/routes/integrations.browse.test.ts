@@ -2637,6 +2637,67 @@ LIMIT
 		expect((await loadSchema()).tables[0].namespace).toEqual(['sales']);
 	});
 
+	it('counts each qualified table once when catalog listings repeat names', async () => {
+		const { loadSchema, integrations } = await setupCatalogSchema('multi-catalog');
+		const columns = vi.spyOn(integrations, 'browseTableSchema');
+		const schema = await loadSchema();
+
+		expect(schema.tables.map(({ namespace, name }) => [namespace[0], name])).toEqual([
+			['east', 'Orders'],
+			['west', 'Orders'],
+		]);
+		expect(schema.counts).toMatchObject({ tables: 2, discovered_tables: 2, columns: 2 });
+		expect(columns).toHaveBeenCalledTimes(2);
+	});
+
+	it('reloads SQL completions when the provider marks column metadata non-cacheable', async () => {
+		const { loadSchema, integrations } = await setupCatalogSchema('small-catalog');
+		const { release } = pauseSchemaRead(integrations, false);
+		release();
+
+		expect((await loadSchema()).tables[0].columns[0].name).toBe('private');
+		expect((await loadSchema()).tables[0].columns[0].name).toBe('sales_id');
+	});
+
+	it('retries empty SQL completions after the shared work budget resets', async () => {
+		const pid = await createProject();
+		const large = await createBrowsable(pid, 'warehouse', { token: 'schema-work-limit' });
+		const small = await createBrowsable(pid, 'lake', { token: 'small-catalog' });
+		const { query } = queryApi();
+		const load = async (id: string, search = '') =>
+			expectOk(
+				await query('GET', `/projects/${pid}/integrations/${id}/browse/query/schema${search}`),
+				'integrations.project.browse.query-schema',
+			);
+
+		await load(large.id);
+		const limited = await load(small.id);
+		expect(limited.tables).toEqual([]);
+		expect(limited.counts.discovery_complete).toBe(false);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+		const fresh = await load(small.id, '?focus_namespace=sales&focus_table=sales');
+		expect(fresh.tables).toMatchObject([{ name: 'sales' }]);
+		expect((await load(small.id)).tables).toEqual(fresh.tables);
+	});
+
+	it('discards generated SQL when the connection changes during inference', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'lake', { token: 'small-catalog' });
+		const base = `/projects/${pid}/integrations/${created.id}`;
+		const generateSql = vi.fn(async () => {
+			await expectOk(await request('PATCH', base, { config: { token: 'multi-catalog' } }));
+			return 'SELECT sales_id FROM sales.sales';
+		});
+		const { query } = queryApi({ generateSql });
+		const response = await query('POST', `${base}/browse/query/generate`, {
+			mode: 'generate',
+			instruction: 'Show IDs',
+		});
+
+		expect(generateSql).toHaveBeenCalledOnce();
+		await expectError(response, 409, 'CONFLICT');
+	});
+
 	it('reports table truncation when namespace traversal reaches its cap', async () => {
 		const { loadSchema } = await setupCatalogSchema('many-namespaces');
 

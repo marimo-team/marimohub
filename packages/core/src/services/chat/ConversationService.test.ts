@@ -252,6 +252,16 @@ describe('ConversationService', () => {
 		},
 	);
 
+	it('keeps automatic titles valid Unicode when an emoji crosses the length limit', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		const message = `${'a'.repeat(119)}📈 Forecast`;
+		await service.send(pid, alice, id, message, answer('Done'));
+		const [summary] = await service.list(pid, alice);
+		expect(summary.title.length).toBeLessThanOrEqual(120);
+		expect(summary.title.isWellFormed()).toBe(true);
+	});
+
 	it('does not copy attachment names into automatic titles or summaries', async () => {
 		const service = new ConversationService(new MemoryBucket());
 		const { id } = await service.create(pid, alice);
@@ -656,6 +666,34 @@ describe('ConversationService', () => {
 		expect(reviewed.continuation?.status).toBe('paused');
 		await expect(service.resume(pid, alice, id, answer('Done'))).resolves.toMatchObject({
 			messages: expect.arrayContaining([expect.objectContaining({ parts: [text('Done')] })]),
+		});
+	});
+
+	it('preserves a newer unresolved write when a stale task dismissal loses the race', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		await service.send(pid, alice, id, 'Run the report', async (_messages, turn) => {
+			await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+			return [text('Paused')];
+		});
+
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementationOnce(async (key, body, options) => {
+			await new ConversationService(bucket).resume(pid, alice, id, async (_messages, turn) => {
+				await turn.checkpoint({ type: 'tool_started', id: 'job', name: 'run_job' });
+				return [text('Check the job outcome.')];
+			});
+			return put(key, body, options);
+		});
+		await service.dismissContinuation(pid, alice, id).catch((error: unknown) => {
+			expect(error).toBeInstanceOf(ConflictError);
+		});
+		const saved = await service.get(pid, alice, id);
+		expect(messageText(saved.messages.at(-1)!)).toBe('Check the job outcome.');
+		expect(saved.continuation).toMatchObject({
+			status: 'needs_review',
+			unresolved_calls: [{ name: 'run_job' }],
 		});
 	});
 
