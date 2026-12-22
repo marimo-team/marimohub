@@ -285,6 +285,90 @@ it('releases a stopped turn while inherited instructions are still loading', asy
 	}
 });
 
+it('does not stop a resumed turn when a duplicate stop acknowledgement arrives late', async () => {
+	const { input } = await contextFixture(chatModel(hangingStream(), textStream('Resumed')));
+	const streaming = Promise.withResolvers<void>();
+	const first = executeTurn({
+		...input,
+		publish(chunk) {
+			if (chunk.type === 'text-delta') streaming.resolve();
+		},
+	});
+	const stopped = expect(first).rejects.toThrow(/stopped/i);
+	await streaming.promise;
+
+	const committed = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const original = ConversationService.prototype.requestStop;
+	const stop = vi
+		.spyOn(ConversationService.prototype, 'requestStop')
+		.mockImplementationOnce(async function (this: ConversationService, ...args) {
+			const result = await original.apply(this, args);
+			committed.resolve();
+			await release.promise;
+			return result;
+		});
+	try {
+		const slowStop = stopConversation(input);
+		await committed.promise;
+		await stopConversation(input);
+		await stopped;
+
+		const resumed = executeTurn({ ...input, resume: true, onStarted: () => release.resolve() });
+		await expect(slowStop).resolves.toEqual({ stopped: true });
+		const { conversation } = await resumed;
+		expect(conversation.messages.at(-1)?.parts).toMatchObject([{ type: 'text', text: 'Resumed' }]);
+	} finally {
+		release.resolve();
+		stop.mockRestore();
+	}
+});
+
+it('keeps the notebook chosen by the user while chat is opening a newly launched notebook', async () => {
+	const { input } = await contextFixture(
+		chatModel(
+			toolCallStream('create_notebook', { title: 'New', launch: true }),
+			textStream('Done'),
+		),
+	);
+	const { deps, pid, cid } = input;
+	const create = (title: string) =>
+		deps.services.notebooks.createNotebook(pid, { title, description: '', code: '' }, ACTOR);
+	const selected = await create('Selected');
+	const launched = await create('New');
+	await new ChatPermissionStore(deps.bucket).grant(pid, ACTOR, {
+		kind: 'tool',
+		scope_key: 'tool:create_notebook',
+		scope_label: 'creating notebooks',
+		action: 'Create a notebook',
+	});
+	const call = vi.spyOn(Client.prototype, 'callTool').mockResolvedValueOnce({
+		content: [],
+		structuredContent: { notebook_id: launched.id, launched: true },
+	});
+	const put = deps.bucket.put.bind(deps.bucket);
+	let switched = false;
+	const write = vi.spyOn(deps.bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (
+			!switched &&
+			typeof body === 'string' &&
+			body.includes(`"working_notebook":"${launched.id}"`)
+		) {
+			switched = true;
+			await new ConversationService(deps.bucket).setWorkingNotebook(pid, ACTOR, cid, selected.id);
+		}
+		return put(key, body, options);
+	});
+	try {
+		const { conversation } = await executeTurn(input);
+		expect(switched).toBe(true);
+		expect(conversation.working_notebook).toBe(selected.id);
+	} finally {
+		write.mockRestore();
+		call.mockRestore();
+	}
+});
+
 it('does not leave a live stream when authorization expires while staging attachments', async () => {
 	const { input, model } = await contextFixture();
 	const expires = Date.now() + 60_000;

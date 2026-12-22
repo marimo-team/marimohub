@@ -16,6 +16,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { onlineManager } from '@tanstack/react-query';
 import { act, screen, waitFor } from '@testing-library/react';
 import { deferred } from '@/test/deferred';
+import { projectKeys } from '@/api/queryKeys';
 import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
 
 const sqlServerKind = {
@@ -75,6 +76,38 @@ describe('DataBrowserPage catalog', () => {
 		await user.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(await screen.findByText('pymssql>=2.3')).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Open in Notebook' })).toBeEnabled();
+	});
+
+	it('uses the current SQL Server driver when the project list discovers a new revision', async () => {
+		const user = setupUser();
+		const client = createTestQueryClient();
+		const entry = { ...sqlServerEntry };
+		const fetch = setup(
+			`/projects/${PID}/data/${IID}`,
+			{
+				kind: sqlServerKind,
+				entry,
+				notebookRequirements: () => [
+					'sqlalchemy>=2',
+					entry.current_version === 1 ? 'pyodbc>=5.1' : 'pymssql>=2.3',
+				],
+			},
+			client,
+		);
+		await screen.findByText('pyodbc>=5.1');
+		entry.current_version++;
+		entry.updated_at = '2026-02-01T00:00:00Z';
+		entry.name = 'revised';
+		await act(async () => client.refetchQueries({ queryKey: projectKeys.integrations(PID) }));
+		await screen.findByRole('button', { name: /revised/ });
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'Open in Notebook' })).toBeEnabled(),
+		);
+		await user.click(screen.getByRole('button', { name: 'Open in Notebook' }));
+		const { code } = await createdNotebook(fetch);
+		expect(code).toContain('create_sqlserver_engine_revised');
+		expect(code).toContain('pymssql>=2.3');
+		expect(code).not.toContain('pyodbc');
 	});
 
 	it('blocks creation during a SQL Server refresh and seeds only the new driver', async () => {

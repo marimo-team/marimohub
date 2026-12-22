@@ -916,6 +916,17 @@ describe('ChatPage', () => {
 			expect(writes).toEqual([]);
 		});
 
+		it('can stop a pending turn on another instance when reconnect returns 204', async () => {
+			const { user, writes } = setup({
+				route: saved,
+				detailResponse: () => jsonOk({ conversation: pendingRecord }),
+				reconnectResponse: () => new Response(null, { status: 204 }),
+			});
+			await screen.findByText('Partial so far');
+			await user.click(screen.getByRole('button', { name: 'Stop response' }));
+			await waitFor(() => expect(writes).toEqual([{ method: 'POST', path: stopPath, body: null }]));
+		});
+
 		it('falls back to the saved record when no instance is streaming', async () => {
 			let polls = 0;
 			setup({
@@ -1063,6 +1074,48 @@ describe('ChatPage', () => {
 			expect(screen.getByTestId('location')).toHaveTextContent('notebook=0');
 			await user.click(screen.getByRole('button', { name: 'Show notebook Costs' }));
 			expect(await screen.findByTitle('Notebook Costs')).toBeInTheDocument();
+		});
+
+		it('keeps the saved notebook switch when an older conversation refresh arrives late', async () => {
+			const stale = deferred<Response>();
+			const withNotebook = (id: string) => ({
+				...record,
+				context: { ...record.context, working_notebook: id },
+			});
+			const original = withNotebook('notebook-1');
+			let current = original;
+			let delayNextRead = false;
+			const { user, client } = setup({
+				route: saved,
+				detailResponse: () => {
+					if (!delayNextRead) return jsonOk({ conversation: current });
+					delayNextRead = false;
+					return stale.promise;
+				},
+				patchResponse: () => {
+					current = withNotebook('notebook-2');
+					return jsonOk({ conversation: current });
+				},
+			});
+			await screen.findByTitle('Notebook Sales report');
+			delayNextRead = true;
+			const queryKey = conversationKeys('user-1', 'sales').detail(record.id);
+			const refresh = client.invalidateQueries({ queryKey });
+			await user.click(screen.getByRole('button', { name: 'Change' }));
+			await user.selectOptions(
+				screen.getByRole('combobox', { name: 'Notebook to open' }),
+				'notebook-2',
+			);
+			await user.click(screen.getByRole('button', { name: 'Open notebook' }));
+			await screen.findByTitle('Notebook Costs');
+			await act(async () => {
+				stale.resolve(jsonOk({ conversation: original }));
+				await refresh;
+			});
+			expect(client.getQueryData(queryKey)).toMatchObject({
+				conversation: { context: { working_notebook: 'notebook-2' } },
+			});
+			expect(screen.getByTitle('Notebook Costs')).toBeVisible();
 		});
 
 		it('resizes with the keyboard and remembers the width', async () => {

@@ -1,9 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
-import { setupUser } from '@/test/render';
+import { act, screen, waitFor } from '@testing-library/react';
+import { browseKeys } from '@/api/queryKeys';
+import { createTestQueryClient, jsonError, setupUser } from '@/test/render';
 import { IID, PID, lakeEntry, objectKind, setup } from './DataBrowserPage.testWorld';
 
 describe('DataBrowserPage object detail', () => {
+	it('withdraws a loaded preview and notebook starter when the object head refresh denies access', async () => {
+		const user = setupUser();
+		const client = createTestQueryClient();
+		const fetch = setup(
+			`/projects/${PID}/data/${IID}?surface=objects&bucket=lake&key=events.jsonl`,
+			{ kind: objectKind, entry: { ...lakeEntry, kind: 's3' } },
+			client,
+		);
+		await user.click(await screen.findByRole('tab', { name: 'Preview' }));
+		await user.click(screen.getByRole('button', { name: 'Load preview' }));
+		await screen.findByText('hello object');
+		expect(screen.getByRole('button', { name: 'Open in Notebook' })).toBeEnabled();
+
+		const queryKey = browseKeys.objectDetail(PID, IID, 'lake', 'events.jsonl', undefined);
+		fetch.mockResolvedValueOnce(jsonError('FORBIDDEN', 'Object access revoked', 403));
+		await act(async () => client.refetchQueries({ queryKey }));
+		expect(client.getQueryState(queryKey)?.error).toMatchObject({ status: 403 });
+		await waitFor(() => expect(screen.queryByText('hello object')).toBeNull());
+		expect(screen.queryByRole('button', { name: 'Open in Notebook' })).toBeNull();
+		expect(screen.getByText('Object access revoked')).toBeInTheDocument();
+	});
+
 	it('resets selection to the URL object after back and forward navigation', async () => {
 		const user = setupUser();
 		setup(`/projects/${PID}/data/${IID}?surface=objects&bucket=lake&key=first.csv`, {

@@ -4,6 +4,7 @@ import { agentContext } from '../../../../core/src/services/integrations/kinds/a
 import { mcpServer } from '../../../../core/src/services/integrations/kinds/mcpServer';
 import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { jsonOk, jsonError } from '@/test/render';
+import { conversationKeys } from '@/api/conversations';
 import {
 	deferred,
 	installChatPageHooks,
@@ -386,6 +387,37 @@ it('drops stale management actions after losing access and recovers from an empt
 	await user.click(refresh);
 	expect(await screen.findByText('No MCP servers are enabled for this project.')).toBeVisible();
 	expect(screen.queryByRole('button', { name: 'Add server' })).toBeNull();
+});
+
+it('shows a server re-enabled in another tab after the conversation refreshes on focus', async () => {
+	let excluded = true;
+	const { user, client } = setup({
+		route: saved,
+		detailResponse: () =>
+			jsonOk({
+				conversation: {
+					...record,
+					context_version: excluded ? 'before' : 'after',
+					context: { ...record.context, excluded_mcp_servers: excluded ? [catalog.id] : [] },
+				},
+			}),
+		mcpResponse: () =>
+			jsonOk({
+				can_create: false,
+				servers: [{ ...catalog, excluded, tools: excluded ? [] : catalog.tools }],
+			}),
+	});
+	await screen.findByText('Persisted project findings');
+	await openPicker(user);
+	await user.click(await screen.findByRole('option', { name: /catalog/ }));
+	expect(screen.getByRole('button', { name: 'Include in this chat' })).toBeVisible();
+	excluded = false;
+	await refocusChat();
+	const key = conversationKeys('user-1', 'sales').detail(record.id);
+	await waitFor(() =>
+		expect(client.getQueryData(key)).toMatchObject({ conversation: { context_version: 'after' } }),
+	);
+	expect(await screen.findByRole('button', { name: 'Exclude from this chat' })).toBeVisible();
 });
 
 it('pauses manual and post-save refreshes and edits until the account is verified', async () => {

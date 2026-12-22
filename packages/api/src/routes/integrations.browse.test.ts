@@ -13,6 +13,7 @@ import {
 	defineIntegration,
 	IntegrationRegistry,
 	Millis,
+	ObjectBrowseError,
 	OrgIntegrationsStore,
 	ProjectIntegrationsStore,
 	UnavailableError,
@@ -669,6 +670,31 @@ describe('Data browser routes', () => {
 			base: `/projects/${pid}/integrations/${created.id}/browse`,
 		};
 	}
+
+	it('reaches tables before spending the search budget on Databricks catalogs', async () => {
+		const { manager, base, probe } = await databricksApi();
+		const catalogs = Array.from({ length: 16 }, (_, i) => ({ name: `catalog_${i}` }));
+		probe.fetch.mockImplementation(async (url) => {
+			const path = new URL(url).pathname;
+			const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+			if (path.endsWith('/catalogs')) return json({ catalogs });
+			if (path.endsWith('/schemas')) return json({ schemas: [{ name: 'sales' }] });
+			if (path.endsWith('/tables')) return json({ tables: [{ name: 'orders' }] });
+			throw new Error(`Unexpected Databricks request: ${path}`);
+		});
+
+		const search = async (suffix = '') =>
+			expectOk(
+				await manager('GET', `${base}/tables/search?q=orders${suffix}`),
+				'integrations.project.browse.search-tables',
+			);
+		const result = await search();
+		expect(probe.fetch.mock.calls.length).toBeLessThanOrEqual(32);
+		expect(await search('&namespace=catalog_0&namespace=sales')).toMatchObject({
+			items: [{ table: 'orders' }],
+		});
+		expect(result.items).toContainEqual(expect.objectContaining({ table: 'orders' }));
+	});
 
 	it('keeps Databricks cluster paths metadata-only with a notebook snippet in full mode', async () => {
 		const { manager, base, probe, deps } = await databricksApi('/sql/protocolv1/o/123/cluster');
@@ -1419,6 +1445,19 @@ describe('Data browser routes', () => {
 			'integrations.project.browse.object-versions',
 		);
 		expect(versions.items).toEqual([expect.objectContaining({ version_id: 'v1' })]);
+	});
+
+	it('stops serving a cached object listing after the provider denies a refresh', async () => {
+		const pid = await createProject();
+		const created = await createObjectStore(pid);
+		const url = `/projects/${pid}/integrations/${created.id}/browse/objects?bucket=lake`;
+		await expectOk(await request('GET', url));
+		vi.spyOn(objectBrowser, 'listObjects').mockRejectedValue(
+			new ObjectBrowseError('access_denied', 'Listing access revoked'),
+		);
+
+		await expectError(await request('GET', `${url}&fresh=true`), 403, 'FORBIDDEN');
+		await expectError(await request('GET', url), 403, 'FORBIDDEN');
 	});
 
 	it('reports low-cardinality object metadata cache outcomes', async () => {
@@ -2990,6 +3029,38 @@ LIMIT
 			expect(exchanges).toBe(1);
 		},
 	);
+
+	it('does not reuse the server object listing after a project switches to federation', async () => {
+		const pid = await createProject();
+		const ambient = await expectOk(
+			await request('POST', `/projects/${pid}/integrations`, {
+				kind: 's3',
+				name: 'ambient-objects',
+				config: { bucket: 'lake', auth: { method: 'ambient' } },
+			}),
+			'integrations.project.create',
+			201,
+		);
+		deps.dataBrowser.objectBrowser.allowServerAmbientCredentials = true;
+		const api = createTestApi({
+			bucket,
+			userId: ACTOR,
+			deps: { ...deps, wif: makeTestWif({ storage: { region: 'us-east-1' } }) },
+		}).request;
+		vi.spyOn(objectBrowser, 'listObjects').mockImplementation(async (_source, context) => {
+			const name = context.federation ? 'project.csv' : 'server.csv';
+			return { items: [{ kind: 'object', key: name, name, size: 1 }], next_cursor: null };
+		});
+		const url = `/projects/${pid}/integrations/${ambient.id}/browse/objects?bucket=lake`;
+		const list = async (suffix = '') =>
+			expectOk(await api('GET', url + suffix), 'integrations.project.browse.objects');
+		expect(await list()).toMatchObject({ items: [{ key: 'server.csv' }] });
+		await expectOk(await api('PATCH', `/projects/${pid}`, { federation: { enabled: true } }));
+		const current = await list();
+		const fresh = await list('&fresh=true');
+		expect(fresh).toMatchObject({ items: [{ key: 'project.csv' }] });
+		expect(current).toEqual(fresh);
+	});
 
 	it('keeps ambient object browsing unavailable without WIF or explicit server opt-in', async () => {
 		const pid = await createProject();

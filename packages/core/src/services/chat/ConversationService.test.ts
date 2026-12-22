@@ -681,6 +681,33 @@ describe('ConversationService', () => {
 		});
 	});
 
+	it('settles the displayed tool activity when a runner disappears mid-call', async () => {
+		let now = Date.now();
+		const service = new ConversationService(new MemoryBucket(), () => now, {
+			leaseDurationMs: 60_000,
+		});
+		const { id } = await service.create(pid, alice);
+		const held = heldTurn();
+		const stale = service.send(pid, alice, id, 'deploy', held.complete);
+		const turn = await held.entered;
+		await turn.saveParts([
+			{ type: 'dynamic-tool', toolName: 'run_job', toolCallId: 'c1', state: 'input-available' },
+		]);
+		await turn.checkpoint({ type: 'tool_started', id: 'c1', name: 'run_job' });
+		now += 61_000;
+		const recovered = await service.get(pid, alice, id);
+		held.release.resolve([text('late answer')]);
+		await expect(stale).rejects.toBeInstanceOf(PreconditionFailedError);
+		expect(recovered.pending).toBeUndefined();
+		expect(recovered.continuation).toMatchObject({
+			status: 'needs_review',
+			unresolved_calls: [{ name: 'run_job' }],
+		});
+		expect(recovered.messages.at(-1)?.parts).toMatchObject([
+			{ type: 'dynamic-tool', toolCallId: 'c1', state: 'output-error' },
+		]);
+	});
+
 	it('requires review when a runner disappears between a pause checkpoint and final save', async () => {
 		let now = Date.now();
 		const service = new ConversationService(new MemoryBucket(), () => now, {
@@ -1000,6 +1027,22 @@ describe('ConversationService', () => {
 			const saved = await turn;
 			expect(saved).not.toHaveProperty('permission_decisions');
 			expect(await service.permissionDecision(pid, alice, created.id, card.id)).toBe('cancelled');
+		});
+
+		it('delivers a decision saved on another replica just before the final poll', async () => {
+			const bucket = new MemoryBucket();
+			let now = Date.now();
+			const owner = new ConversationService(bucket, () => now);
+			const replica = new ConversationService(bucket, () => now);
+			const { created, card, held, turn } = await openCard(owner);
+			const args = [pid, alice, created.id, card.id] as const;
+			now = Date.parse(card.expires_at) - 1;
+			expect(await replica.decidePermission(...args, 'allow')).toBe('accepted');
+			now += 1;
+			const decision = await owner.permissionDecision(...args);
+			held.release.resolve([text('done')]);
+			await turn;
+			expect(decision).toBe('allow');
 		});
 
 		it('rejects decisions for unknown, closed, other-owner, or expired requests', async () => {
