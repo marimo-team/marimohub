@@ -476,10 +476,10 @@ export function useProjectChatController(keys: ConversationKeys) {
 			setError(null);
 			composer.current?.focus();
 		},
-		retry: (item: (typeof chat.failed)[number]) => {
-			if (item.recovery !== 'retry' || !canSend || item.cid !== cid) return;
+		sendQueued: (item: (typeof chat.failed)[number]) => {
+			if ((!item.held && item.recovery !== 'retry') || !canSend || item.cid !== cid) return;
 			setError(null);
-			chat.retry(item);
+			chat.sendQueued(item);
 		},
 		removeQueued: chat.removeQueued,
 		select,

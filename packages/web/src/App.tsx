@@ -91,6 +91,7 @@ const SearchPage = lazyRoute(() => import('@/components/Search/SearchPage'));
 const ChatPage = lazyRoute(() => import('@/components/Chat/ChatPage'));
 const AuditLogPage = lazyRoute(() => import('@/components/AuditLog/AuditLogPage'));
 const ConnectionsPage = lazyRoute(() => import('@/components/Connections/ConnectionsPage'));
+const ConnectionSetupPage = lazyRoute(() => import('@/components/Connections/ConnectionSetupPage'));
 const DataBrowserPage = lazyRoute(() => import('@/components/DataBrowser/DataBrowserPage'));
 const AdminUsersPage = lazyRoute(() => import('@/components/Admin/AdminUsersPage'));
 const AdminSettingsPage = lazyRoute(() => import('@/components/Admin/AdminSettingsPage'));
@@ -263,6 +264,7 @@ function StandardLayout({ initialRoutes }: { initialRoutes: InitialRoutes }) {
 							<Route path="chat" element={<ChatPage />} />
 							<Route path="jobs" element={<ProjectJobsPage />} />
 							<Route path="notebooks/:nid/jobs" element={<JobsPage />} />
+							<Route path="connection-setup/:requestId?" element={<ConnectionSetupPage />} />
 							<Route path="data" element={<DataBrowserPage />} />
 							<Route path="data/:iid" element={<DataBrowserPage />} />
 						</Route>

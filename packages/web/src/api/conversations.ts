@@ -431,7 +431,7 @@ export function chatRejection(error: Error): string | undefined {
 }
 
 export interface ConversationChatCallbacks {
-	onFinish?: (cid: string) => void;
+	onFinish?: (cid: string, message: ChatUIMessage) => void;
 	/** `cid` names the session the error came from; a superseded session may still report. */
 	onError?: (error: Error, cid: string, assistantId?: string) => void;
 	onWorkingNotebook?: (notebookId: string, cid: string) => void;
@@ -470,7 +470,7 @@ function createSession(
 				prepareSendMessagesRequest: ({ body }) => ({ api, body: body ?? {} }),
 				prepareReconnectToStreamRequest: () => ({ api }),
 			}),
-			onFinish: () => callbacks.current.onFinish?.(cid),
+			onFinish: ({ message }) => callbacks.current.onFinish?.(cid, message),
 			onError: (error) => {
 				session.failed = true;
 				const last = session.chat.messages.at(-1);

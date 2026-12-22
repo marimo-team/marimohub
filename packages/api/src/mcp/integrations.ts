@@ -38,6 +38,7 @@ import {
 import { capabilityAction } from '../integrations/capabilities';
 import type { IntegrationBrowseContext } from '../integrations/browse';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../pagination';
+import { setupAccess, setupKinds } from '../routes/integrationSetup';
 import { listProjectIntegrations } from '../routes/integrations';
 import { result, toolError } from './results';
 import { PROJECT_REFERENCE_DESCRIPTION, resolveProject } from './selectors';
@@ -94,13 +95,14 @@ export function registerIntegrationTools(
 		inputSchema: z.ZodType<Input>,
 		action: 'integration.read' | BrowseAction,
 		handler: (input: Input, context: Omit<IntegrationBrowseContext, 'iid'>) => Promise<object>,
+		annotations: Record<string, boolean> = action === 'integration.read' ? READ_HUB : READ_UPSTREAM,
 	) {
 		server.registerTool(
 			name,
 			{
 				description,
 				inputSchema,
-				annotations: action === 'integration.read' ? READ_HUB : READ_UPSTREAM,
+				annotations,
 			},
 			async (input, extra) => {
 				const principal = getPrincipal();
@@ -135,12 +137,52 @@ export function registerIntegrationTools(
 
 	register(
 		'list_integrations',
-		'List project and inherited integrations without credentials or configuration. For check_connection, call get_integration_capabilities on the selected entry. Requires integration.read.',
+		'List project and inherited integrations without credentials or configuration. If a connection is missing, use start_connection_setup. For check_connection, call get_integration_capabilities on the selected entry. Requires integration.read.',
 		ProjectSelector.extend(page({ default: DEFAULT_PAGE_SIZE, max: MAX_PAGE_SIZE })),
 		'integration.read',
 		(input, { pid, signal, user }) =>
 			listProjectIntegrations(deps, user, pid, input, { signal, ...LIST_HEADS }),
 	);
+	const kinds = setupKinds(requireIntegrations(deps));
+	if (kinds.length > 0) {
+		register(
+			'start_connection_setup',
+			'For a missing connection, offer the authenticated setup link or copyable manager request. Never ask for credentials or configuration. Stop and wait for the user to explicitly resume.',
+			ProjectSelector.extend({ kind: z.enum(kinds) }).strict(),
+			'integration.read',
+			async ({ kind }, { pid, user }) => {
+				const access = await setupAccess(deps, user, pid);
+				const setup = await access.start({
+					kind,
+					destination: request.attachmentContext ? 'chat' : 'mcp',
+				});
+				if ('manager_request' in setup)
+					return { status: 'manager_required', manager_request: setup.manager_request };
+				return {
+					request_id: setup.request_id,
+					status: setup.status,
+					expires_at: setup.expires_at,
+					setup_url: `${request.appBaseUrl.replace(/\/$/, '')}/projects/${pid}/connection-setup/${setup.request_id}`,
+				};
+			},
+			{ ...READ_HUB, readOnlyHint: false, idempotentHint: false },
+		);
+		register(
+			'get_connection_setup_status',
+			'Only after the user explicitly resumes, check their setup by request ID. Do not poll.',
+			ProjectSelector.extend({ request_id: z.uuid() }).strict(),
+			'integration.read',
+			async ({ request_id }, { pid, user }) => {
+				const access = await setupAccess(deps, user, pid);
+				const setup = await access.get(request_id);
+				return {
+					request_id,
+					status: setup.status,
+					...(setup.integration_id && { integration_id: setup.integration_id }),
+				};
+			},
+		);
+	}
 	if (!deps.dataBrowser) return;
 
 	function registerBrowse<Input extends z.infer<typeof IntegrationSelector>>(

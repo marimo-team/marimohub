@@ -894,6 +894,48 @@ paths:
       responses:
         '204':
           description: Stored.
+  /projects/{pid}/integration-setup/{uid}.json:
+    summary: Short-lived connection setup requests and completion IDs for one
+      project member.
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: uid
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: cas
+    x-owner: IntegrationSetupService
+    get:
+      operationId: read_projects_integration_setup_json
+      summary: Read IntegrationSetupRecord
+      tags:
+        - project
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrationSetupRecord'
+    put:
+      operationId: write_projects_integration_setup_json
+      summary: Write IntegrationSetupRecord
+      tags:
+        - project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntegrationSetupRecord'
+      responses:
+        '204':
+          description: Stored.
   /projects/{pid}/chat-permissions/{uid}.json:
     summary: Remembered "always allow" chat tool consents, private to the user and
       project.
@@ -6527,6 +6569,54 @@ components:
       required:
         - schema_version
         - ids
+    IntegrationSetupRecord:
+      type: object
+      properties:
+        schema_version:
+          type: number
+          const: 1
+        requests:
+          maxItems: 32
+          type: array
+          items:
+            type: object
+            properties:
+              request_id:
+                type: string
+                format: uuid
+                pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+              kind:
+                type: string
+                minLength: 1
+              destination:
+                type: string
+                enum:
+                  - data
+                  - chat
+                  - mcp
+              expires_at:
+                type: string
+                format: date-time
+                pattern: ^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z))$
+              status:
+                type: string
+                enum:
+                  - pending
+                  - saving
+                  - completed
+                  - unconfirmed
+              integration_id:
+                type: string
+                pattern: ^intg-[0-9a-z]{16}$
+            required:
+              - request_id
+              - kind
+              - destination
+              - expires_at
+              - status
+      required:
+        - schema_version
+        - requests
     ChatPermissionRecord:
       type: object
       properties:

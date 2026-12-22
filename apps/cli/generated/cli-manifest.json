@@ -1081,6 +1081,126 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integration-setup.get",
+			"command": ["integration-setup", "get"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/integration-setup/{request_id}",
+			"summary": "Read private connection setup status",
+			"parameters": [
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "request_id",
+					"cli_name": "request-id",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "integration-setup.save",
+			"command": ["integration-setup", "save"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/integration-setup/{request_id}/save",
+			"summary": "Submit a connection once (manager only)",
+			"parameters": [
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "request_id",
+					"cli_name": "request-id",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "config",
+						"cli_name": "config",
+						"required": true,
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
+						"name": "name",
+						"cli_name": "name",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "integration-setup.start",
+			"command": ["integration-setup", "start"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/integration-setup",
+			"summary": "Start a private connection setup request",
+			"parameters": [
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "destination",
+						"cli_name": "destination",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "kind",
+						"cli_name": "kind",
+						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.inventory.list",
 			"command": ["integrations", "inventory", "list"],
 			"method": "GET",

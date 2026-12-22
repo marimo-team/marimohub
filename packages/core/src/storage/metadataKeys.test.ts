@@ -49,6 +49,7 @@ describe('metadata placement manifest', () => {
 		'_system/search/lock.json',
 		'_system/_maintenance.lock',
 		'_system/notebook-gc-cursor.json',
+		'projects/p/integration-setup/user%2Fid.json',
 		'projects/p/notebooks/n/jobs/j//prune-runs.json',
 		'projects/p/notebooks/n/jobs/j//prune-occurrences.json',
 		'projects/p/notebooks/n/uploads/index.json',

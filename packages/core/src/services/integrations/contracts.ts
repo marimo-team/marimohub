@@ -125,6 +125,7 @@ export interface ProjectIntegrationsService {
 		projectId: ProjectId,
 		input: CreateIntegrationInput,
 		actor: UserId,
+		beforePublish?: (id: IntegrationId) => Promise<void>,
 	): Promise<IntegrationDetail>;
 	update(
 		projectId: ProjectId,

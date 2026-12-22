@@ -276,6 +276,19 @@ It does not stop an existing session or undo work already sent to the runtime.
 A sandbox already provisioning can finish startup and remains subject to normal idle cleanup.
 Use `stop_session` to stop a session explicitly.
 
+## Connection setup
+
+If a connection is missing, call `start_connection_setup` with `project` and `kind`.
+Show the [private setup link](./integrations.md#set-up-a-missing-connection) or
+the copyable `manager_request`. Never ask for credentials or pass configuration
+to a tool. Both setup tools require `integration.read`. Managers with read, run
+or edit tokens can open the link and sign in as the same user. Saving requires
+`integration.manage` in the browser session.
+
+Wait for the user to resume. Then call `get_connection_setup_status` with
+`project` and `request_id`. A completed request returns the integration ID.
+Do not poll or automatically rerun the original operation.
+
 ## Discover data
 
 These read-only tools work in MCP clients and [project chat](./ai.md#project-chat).

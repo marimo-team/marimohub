@@ -722,7 +722,10 @@ describe('MCP data discovery', () => {
 	});
 
 	async function chatTools(deps: ResolvedApiDeps, project: Project, canPrompt = false) {
-		const session = await openToolSession(deps, mcpPrincipal, project, mcpRequest);
+		const session = await openToolSession(deps, mcpPrincipal, project, {
+			...mcpRequest,
+			attachmentContext: { pid: project.id },
+		});
 		onTestFinished(() => session.close());
 		const emit = vi.fn();
 		const tools = session.buildTools({
@@ -741,6 +744,29 @@ describe('MCP data discovery', () => {
 			tools[name].execute(input, `call-${name}`) as Promise<Record<string, unknown>>;
 		return { session, emit, call };
 	}
+
+	it('requires fresh consent for setup and waits for another turn to resume', async () => {
+		const { deps, project } = await setupDiscovery();
+		const chat = await chatTools(deps, project, true);
+		const pending = chat.call('start_connection_setup', { kind: 'test_catalog' });
+		await vi.waitFor(() =>
+			expect(chat.emit.mock.calls[0]?.[0].data).toMatchObject({
+				status: 'open',
+				can_remember: false,
+			}),
+		);
+		const id = chat.emit.mock.calls[0][0].id;
+		expect(permissionBroker.decide(permissionKey(project.id, 'conversation', id), 'allow')).toBe(
+			true,
+		);
+		const setup = await pending;
+		expect(setup.setup_url).toContain('/connection-setup/');
+		const nextTurn = await chatTools(deps, project);
+		expect(
+			await nextTurn.call('get_connection_setup_status', { request_id: setup.request_id }),
+		).toEqual({ request_id: setup.request_id, status: 'pending' });
+		expect(await chat.call('list_integrations', {})).toMatchObject({ code: 'WAIT_FOR_USER' });
+	});
 
 	it('keeps complete chat pages and cursors for 100 integrations', async () => {
 		const { deps, project, call: mcp, objectBrowser } = await setupLargeDiscovery();

@@ -44,6 +44,8 @@ import {
 	ProjectIdParam,
 	SuccessResponseSchema,
 } from '../shared';
+import type { Context } from 'hono';
+import type { HonoEnv } from '../context';
 import type { ApiDeps } from '../shared';
 import {
 	DEFAULT_PAGE_SIZE,
@@ -226,7 +228,7 @@ const TestResultSchema = z
 	})
 	.openapi('IntegrationTestResult');
 
-const CreateIntegrationBody = z
+export const CreateIntegrationBody = z
 	.object({
 		kind: z.string().min(1),
 		name: IntegrationNameSchema.openapi({ example: 'prod' }),
@@ -884,11 +886,24 @@ app.openapi(createIntegration, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
 	const { pid } = c.req.valid('param');
-	const integrations = requireIntegrations(deps);
+	requireIntegrations(deps);
 	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
 	const body = c.req.valid('json');
+	const detail = await createProjectIntegration(c, pid, body);
+	return c.json({ success: true, data: detailResponse(detail) }, 201);
+});
+
+export async function createProjectIntegration(
+	c: Context<HonoEnv>,
+	pid: ProjectId,
+	body: z.infer<typeof CreateIntegrationBody>,
+	beforePublish?: (id: IntegrationId) => Promise<void>,
+) {
+	const deps = c.get('deps');
+	const user = c.get('user');
+	const integrations = requireIntegrations(deps);
 	await checkDeploymentSkillNames(deps, body.config, () => body);
-	const detail = await integrations.create(pid, body, user.id);
+	const detail = await integrations.create(pid, body, user.id, beforePublish);
 	// Audit trail (kind/name only — never config). Best-effort; never fail the write.
 	await appendAudit(
 		deps,
@@ -905,8 +920,8 @@ app.openapi(createIntegration, async (c) => {
 				integration_name: detail.name,
 			}),
 	);
-	return c.json({ success: true, data: detailResponse(detail) }, 201);
-});
+	return detail;
+}
 
 app.openapi(getIntegration, async (c) => {
 	const deps = c.get('deps');

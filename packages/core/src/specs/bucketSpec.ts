@@ -72,6 +72,7 @@ import { SyncTokenRecordSchema } from '../integrations/syncedSource';
 import { paths } from '../paths';
 import { ProjectAlertConfigSchema } from '../services/notifications/ProjectAlertStore';
 import { StoredConversationSchema, ConversationIndexSchema } from '../services/chat/schema';
+import { IntegrationSetupRecordSchema } from '../services/integrations/IntegrationSetupService';
 import { ChatPermissionRecordSchema } from '../services/chat/ChatPermissionStore';
 import {
 	AppClaimSchema,
@@ -379,6 +380,15 @@ const objects: BucketObject[] = [
 		summary: 'Per-user list of conversation ids in a project.',
 		mutability: 'cas',
 		owner: 'ConversationService',
+		tag: 'project',
+	},
+	{
+		name: 'IntegrationSetupRecord',
+		key: template(paths.integrationSetup(PID, UID)),
+		schema: IntegrationSetupRecordSchema,
+		summary: 'Short-lived connection setup requests and completion IDs for one project member.',
+		mutability: 'cas',
+		owner: 'IntegrationSetupService',
 		tag: 'project',
 	},
 	{

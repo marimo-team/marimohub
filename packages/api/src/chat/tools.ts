@@ -57,11 +57,18 @@ export interface ToolDefinition extends GatedTool {
 }
 
 export interface ToolSessionState {
+	awaitingConnection?: boolean;
 	calls: number;
 	toolLimit: boolean;
 }
 
 export function reserveToolCall(state: ToolSessionState) {
+	if (state.awaitingConnection)
+		return {
+			code: 'WAIT_FOR_USER',
+			message: 'Wait for the user to resume after connection setup.',
+		};
+
 	if (state.calls >= CHAT_LIMITS.toolCallsPerTurn) {
 		state.toolLimit = true;
 		return {
@@ -440,6 +447,8 @@ export async function openToolSession(
 						await complete(observation, 'known');
 						throw failure;
 					}
+					if (!definition.external && definition.name === 'start_connection_setup')
+						state.awaitingConnection = true;
 					await complete(JSON.stringify(redactSecrets(output)), 'known');
 					if (
 						!signal.aborted &&

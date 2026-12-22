@@ -1,7 +1,7 @@
 import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
-import { Navigate, useParams } from 'react-router-dom';
+import { Database, PanelLeft, Plus, ShieldCheck } from 'lucide-react';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -30,7 +30,7 @@ function DraftMessages({
 }: {
 	chat: Pick<
 		ReturnType<typeof useProjectChatController>,
-		'queue' | 'failed' | 'draftOccupied' | 'restore' | 'retry' | 'canSend' | 'removeQueued'
+		'queue' | 'failed' | 'draftOccupied' | 'restore' | 'sendQueued' | 'canSend' | 'removeQueued'
 	>;
 	failed?: boolean;
 }) {
@@ -46,7 +46,9 @@ function DraftMessages({
 					? items.some((item) => item.recovery === 'restore')
 						? 'Messages to recover'
 						: 'Couldn’t send'
-					: 'Queued · sends after this response'}
+					: items[0].held
+						? 'Paused for connection setup · send when ready'
+						: 'Queued · sends after this response'}
 			</p>
 			<ul className="space-y-2">
 				{items.map((item, index) => (
@@ -81,9 +83,14 @@ function DraftMessages({
 								Restore draft
 							</Button>
 						)}
-						{item.recovery === 'retry' && (
-							<Button size="sm" isDisabled={!chat.canSend} onPress={() => chat.retry(item)}>
-								Retry message
+						{(item.recovery === 'retry' || item.held) && (
+							<Button
+								size="sm"
+								aria-label={item.held ? `Send queued message ${index + 1}` : undefined}
+								isDisabled={!chat.canSend}
+								onPress={() => chat.sendQueued(item)}
+							>
+								{item.held ? 'Send' : 'Retry message'}
 							</Button>
 						)}
 						<Button
@@ -235,6 +242,17 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 								</span>
 							</div>
 							<div className="flex shrink-0 items-center gap-1">
+								{c.capabilities?.integrations.available && (
+									<Link
+										to={`/projects/${pid}/connection-setup?from=chat`}
+										target="_blank"
+										rel="noopener noreferrer"
+										className="inline-flex items-center gap-2 rounded-md p-2 text-sm hover:bg-accent"
+									>
+										<Database className="size-4" aria-hidden />
+										<span className="@max-3xl:sr-only">Set up a connection</span>
+									</Link>
+								)}
 								<Button variant="ghost" size="sm" onPress={() => c.setPermissionsOpen(true)}>
 									<ShieldCheck className="size-4" aria-hidden />
 									<span className="@max-3xl:sr-only">Permissions</span>

@@ -512,6 +512,14 @@ export default function DataBrowserPage() {
 					icon={<Database />}
 					message="No data integrations"
 					description="This project has no data connections. A project manager can add one in Integrations."
+					action={
+						<Link
+							className="text-sm font-medium underline underline-offset-2"
+							to={`/projects/${pid}/connection-setup`}
+						>
+							{canManageProject(project.your_role) ? 'Set up a connection' : 'Request a connection'}
+						</Link>
+					}
 				/>
 			) : (
 				<div

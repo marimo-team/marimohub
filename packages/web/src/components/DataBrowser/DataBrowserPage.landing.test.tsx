@@ -374,6 +374,10 @@ describe('data connection landing pages', () => {
 	it('links empty projects to Integrations', async () => {
 		const fetch = setup(`/projects/${PID}/data`, { entries: [] });
 		await screen.findByText('No data integrations');
+		expect(screen.getByRole('link', { name: 'Request a connection' })).toHaveAttribute(
+			'href',
+			`/projects/${PID}/connection-setup`,
+		);
 		expect(screen.getByRole('link', { name: 'Integrations' })).toHaveAttribute(
 			'href',
 			`/projects/${PID}/integrations`,

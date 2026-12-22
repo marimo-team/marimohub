@@ -471,6 +471,8 @@ export const paths = {
 		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/${conversationId}.json`,
 	conversationAttachments: (projectId: ProjectId, owner: UserId, conversationId: string) =>
 		`projects/${projectId}/conversations/${encodeURIComponent(owner)}/${conversationId}/attachments/`,
+	integrationSetup: (projectId: ProjectId, owner: UserId) =>
+		`projects/${projectId}/integration-setup/${encodeURIComponent(owner)}.json`,
 	chatPermissions: (projectId: ProjectId, owner: UserId) =>
 		`projects/${projectId}/chat-permissions/${encodeURIComponent(owner)}.json`,
 	project: projectPaths,

@@ -1,4 +1,6 @@
-import type { ConversationKeys } from '@/api/conversations';
+import { asRecord } from '@marimo-hub/core/validation';
+import { readToolPreview } from './toolActivityModel';
+import type { ChatUIMessage, ConversationMessage, ConversationKeys } from '@/api/conversations';
 import type { ChatDraft } from '@/lib/chatFiles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
@@ -14,7 +16,33 @@ import {
 
 type Submission = { cid: string; draft: ChatDraft; previousUserMessageId?: string };
 type Recovery = 'retry' | 'restore';
-type QueuedMessage = { id: string; cid: string | null; draft: ChatDraft; recovery?: Recovery };
+type QueuedMessage = {
+	id: string;
+	cid: string | null;
+	draft: ChatDraft;
+	recovery?: Recovery;
+	held?: boolean;
+};
+
+function startedSetup(message?: ChatUIMessage | ConversationMessage) {
+	return (
+		message?.role === 'assistant' &&
+		message.parts.some((part) => {
+			if (
+				part.type !== 'dynamic-tool' ||
+				part.toolName !== 'start_connection_setup' ||
+				part.state !== 'output-available'
+			)
+				return false;
+			const status = asRecord(readToolPreview(part.output))?.status;
+			return status === 'pending' || status === 'manager_required';
+		})
+	);
+}
+
+function holdQueue(queue: QueuedMessage[], cid: string) {
+	return queue.map((item) => (item.cid === cid && !item.recovery ? { ...item, held: true } : item));
+}
 
 function snapshotTime(client: QueryClient, keys: ConversationKeys, cid: string) {
 	return client.getQueryState(keys.detail(cid))?.dataUpdatedAt ?? 0;
@@ -52,7 +80,10 @@ export function useProjectChatSession(
 		(draft: ChatDraft, forCid: string | null = cid, recovery?: Recovery) => {
 			if (!forCid && recovery !== 'restore') return;
 			const item = { cid: forCid, draft, id: crypto.randomUUID(), recovery };
-			setQueue((current) => [...current, item]);
+			setQueue((current) => [
+				...current,
+				{ ...item, held: !recovery && current.some((entry) => entry.cid === forCid && entry.held) },
+			]);
 		},
 		[cid],
 	);
@@ -81,7 +112,8 @@ export function useProjectChatSession(
 		pid,
 		conversation?.id === cid ? conversation : undefined,
 		{
-			onFinish: (finishedCid) => {
+			onFinish: (finishedCid, message) => {
+				if (startedSetup(message)) setQueue((current) => holdQueue(current, finishedCid));
 				// Also for a re-attached stream: the record still shows the turn as
 				// pending, so hold the live result until a newer snapshot arrives.
 				const baseline = snapshotTime(client, keys, finishedCid);
@@ -158,7 +190,10 @@ export function useProjectChatSession(
 		[send],
 	);
 	// onFinish can precede SDK readiness and server finalization; queue dispatch waits for both.
-	const next = queued[0];
+	const next = queued[0]?.held ? undefined : queued[0];
+	// A disconnected stream may only reveal the handoff in the finalized record.
+	if (cid && canSend && next && startedSetup(conversation?.messages.at(-1)))
+		setQueue(holdQueue(queue, cid));
 	useEffect(() => {
 		if (canSend && next) dispatch(next);
 	}, [canSend, next, dispatch]);
@@ -175,8 +210,8 @@ export function useProjectChatSession(
 			queued.at(-1)?.draft.model ??
 			(awaitingSnapshot && !recordPending ? localTurn.model : undefined),
 		failed: visible.filter((item) => item.recovery),
-		retry: dispatch,
-		clearQueue: () => setQueue([]),
+		sendQueued: dispatch,
+		clearQueue: () => setQueue((current) => current.filter((item) => item.held)),
 		// A failed first send has no conversation yet. Keep it with this composer on creation.
 		attachDrafts: (id: string) =>
 			setQueue((current) =>
@@ -192,7 +227,7 @@ export function useProjectChatSession(
 		},
 		async stop() {
 			if (!cid) return;
-			setQueue((current) => current.filter((item) => item.recovery));
+			setQueue((current) => current.filter((item) => item.recovery || item.held));
 			try {
 				await stop.mutateAsync(cid);
 			} finally {
