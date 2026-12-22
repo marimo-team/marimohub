@@ -242,6 +242,7 @@ export {
 	athena,
 	azureBlob,
 	bigquery,
+	googleSheets,
 	clickhouse,
 	customEnv,
 	databricks,

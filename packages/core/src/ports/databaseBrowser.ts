@@ -32,7 +32,23 @@ export interface BigQueryConnectionCapability {
 	credentials_json: string;
 }
 
-export type DatabaseSource = PostgresConnectionCapability | BigQueryConnectionCapability;
+export const SPREADSHEET_ID = /^[a-zA-Z0-9_-]{1,256}$/;
+export const SHEETS_PREVIEW_ROWS = 100;
+
+export function sheetPreviewRange(title: string, rows = SHEETS_PREVIEW_ROWS) {
+	return `'${title.replaceAll("'", "''")}'!A1:Z${rows + 1}`;
+}
+
+export interface GoogleSheetsConnectionCapability {
+	provider: 'google_sheets';
+	spreadsheet_id: string;
+	credentials_json: string;
+}
+
+export type DatabaseSource =
+	| PostgresConnectionCapability
+	| BigQueryConnectionCapability
+	| GoogleSheetsConnectionCapability;
 
 export interface DatabaseTestOptions {
 	/** Cancels the probe when the caller goes away (e.g. the HTTP request aborts). */

@@ -118,11 +118,16 @@ export interface TestResult {
 	details?: string;
 }
 
+interface CatalogCachePolicy {
+	/** Skip caching when upstream shares can change independently of the connection. */
+	cacheable?: false;
+}
+
 /**
  * One page of read-only catalog metadata. `next_cursor` is the upstream
  * pagination token passed through opaquely; null on the last page.
  */
-export interface BrowsePage<T> {
+export interface BrowsePage<T> extends CatalogCachePolicy {
 	items: T[];
 	next_cursor: string | null;
 }
@@ -147,7 +152,7 @@ export interface TableColumn {
 	comment?: string;
 }
 
-export interface TableSchema {
+export interface TableSchema extends CatalogCachePolicy {
 	preview_unavailable_reason?: string;
 	columns: TableColumn[];
 	/** Partition fields, e.g. `region` or `day(ts)`. */

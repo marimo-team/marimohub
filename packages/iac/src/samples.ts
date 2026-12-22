@@ -142,6 +142,11 @@ export const samples = {
 		database: 'analytics',
 		schema: 'public',
 	},
+	google_sheets: {
+		spreadsheet_id: 'example-sheet-ID',
+		credentials_json:
+			'{"type":"service_account","client_email":"viewer@example.com","private_key":"example-key"}',
+	},
 	bigquery: {
 		project_id: 'analytics-prod',
 		dataset: 'events',

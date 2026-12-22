@@ -1247,20 +1247,24 @@ export async function refreshBrowseQueries(queryClient: QueryClient): Promise<vo
 	);
 }
 
+export function isBrowseAccessError(error: unknown): error is ApiRequestError {
+	return (
+		error instanceof ApiRequestError && [401, 403, 404, 409, 410, 422].includes(error.status ?? 0)
+	);
+}
+
 async function guardBrowseAccess<T>(
 	{ client, queryKey, signal }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>,
 	request: Promise<T>,
+	onAccessError?: (error: ApiRequestError) => void,
 ): Promise<T> {
 	try {
 		return await request;
 	} catch (error) {
 		// A transient failure on retry must never restore data from before access was denied.
-		if (
-			!signal.aborted &&
-			error instanceof ApiRequestError &&
-			[401, 403, 404, 410, 422].includes(error.status ?? 0)
-		) {
-			client.setQueryData(queryKey, null, { updatedAt: 0 });
+		if (!signal.aborted && isBrowseAccessError(error)) {
+			if (onAccessError) onAccessError(error);
+			else client.setQueryData(queryKey, null, { updatedAt: 0 });
 		}
 		throw error;
 	}
@@ -1321,6 +1325,7 @@ export function useBrowseTablesQuery(
 	integration: CatalogIntegration,
 	namespace: readonly string[],
 	enabled = true,
+	onAccessError?: (error: ApiRequestError) => void,
 ) {
 	return useInfiniteQuery({
 		queryKey: browseKeys.tables(projectId, integration, namespace),
@@ -1343,6 +1348,7 @@ export function useBrowseTablesQuery(
 						signal: context.signal,
 					}),
 				),
+				onAccessError,
 			),
 		getNextPageParam: nextCursor,
 	});
@@ -1354,6 +1360,7 @@ export function useBrowseTableSchemaQuery(
 	namespace: readonly string[],
 	table: string,
 	enabled = true,
+	onAccessError?: (error: ApiRequestError) => void,
 ) {
 	return useQuery({
 		queryKey: browseKeys.schema(projectId, integration, namespace, table),
@@ -1371,6 +1378,7 @@ export function useBrowseTableSchemaQuery(
 						signal: context.signal,
 					}),
 				),
+				onAccessError,
 			),
 	});
 }

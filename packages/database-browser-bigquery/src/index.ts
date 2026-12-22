@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { ResourceExhaustedError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
-import { withDeadline } from '@marimo-hub/core/async';
 import type {
 	BigQueryConnectionCapability,
 	DatabaseBrowser,
@@ -10,11 +9,11 @@ import type {
 import type {
 	BrowseNamespacesRequest,
 	BrowsePageRequest,
-	IntegrationProbe,
 	TablePreviewRequest,
 	TestResult,
 } from '@marimo-hub/core/ports/integrations';
-import { BigQueryTokenCache } from './auth';
+import { GoogleReadClient } from './client';
+import type { Get, Operation, GoogleBrowserOptions } from './client';
 import { dataSchema, decodeRow, parseResponse, tableColumns, tableSchema } from './schema';
 
 const datasetPage = z.object({
@@ -25,23 +24,24 @@ const tablePage = z.object({
 	tables: z.array(z.object({ tableReference: z.object({ tableId: z.string() }) })).optional(),
 	nextPageToken: z.string().optional(),
 });
-type Get = (path: string, params?: Record<string, string>) => Promise<unknown>;
+export type BigQueryBrowserOptions = GoogleBrowserOptions;
 
-export interface BigQueryBrowserOptions {
-	probe: IntegrationProbe;
-	testProbe?: IntegrationProbe;
-	mode: 'metadata' | 'full';
-	metadataTimeoutMs?: number;
-	previewTimeoutMs?: number;
-	previewMaxBytes?: number;
+function bigQueryError(status: number) {
+	if (status === 401 || status === 403)
+		return new UnavailableError(
+			'BigQuery access was denied. Check the service-account permissions for this resource.',
+		);
+	if (status === 404) return new UnavailableError('The BigQuery resource was not found.');
+	return new UnavailableError('BigQuery is unavailable.');
 }
 
 export class BigQueryDatabaseBrowser implements DatabaseBrowser {
 	readonly provider = 'bigquery' as const;
 	readonly preview: boolean;
-	private readonly tokens = new BigQueryTokenCache();
+	private readonly client: GoogleReadClient;
 
-	constructor(private readonly options: BigQueryBrowserOptions) {
+	constructor(options: BigQueryBrowserOptions) {
+		this.client = new GoogleReadClient('BigQuery', options, bigQueryError);
 		this.preview = options.mode === 'full';
 	}
 
@@ -149,65 +149,23 @@ export class BigQueryDatabaseBrowser implements DatabaseBrowser {
 					.slice(0, request.limit)
 					.map((row) => decodeRow(metadata.schema.fields, row)),
 			};
-			if (
-				new TextEncoder().encode(JSON.stringify(result)).byteLength >
-				(this.options.previewMaxBytes ?? 1024 * 1024)
-			) {
-				throw new UnavailableError(
-					'The BigQuery sample exceeds the preview byte limit. Select fewer rows or open it in a notebook.',
-				);
-			}
-			return result;
+			return this.client.checkSize(
+				result,
+				'The BigQuery sample exceeds the preview byte limit. Select fewer rows or open it in a notebook.',
+			);
 		});
 	}
 
 	private async run<T>(
 		source: DatabaseSource,
-		operation: 'metadata' | 'preview' | 'test',
+		operation: Operation,
 		signal: AbortSignal | undefined,
 		run: (get: Get, source: BigQueryConnectionCapability) => Promise<T>,
 	): Promise<T> {
 		assertSource(source);
-		const probe =
-			operation === 'test' ? (this.options.testProbe ?? this.options.probe) : this.options.probe;
 		try {
-			return await withDeadline(
-				async (bounded) => {
-					const token = await this.tokens.get(source.credentials_json, probe, bounded);
-					return run(async (path, params) => {
-						bounded.throwIfAborted();
-						const url = new URL(
-							`https://bigquery.googleapis.com/bigquery/v2/projects/${segment(source.project_id)}/${path}`,
-						);
-						url.search = new URLSearchParams(params).toString();
-						const response = await probe.fetch(url.toString(), {
-							headers: { Authorization: `Bearer ${token}` },
-							signal: bounded,
-						});
-						if (response.status === 401)
-							await this.tokens.invalidate(source.credentials_json, token);
-						if (!response.ok)
-							throw new UnavailableError(
-								response.status === 401 || response.status === 403
-									? 'BigQuery access was denied. Check the service-account permissions for this resource.'
-									: response.status === 404
-										? 'The BigQuery resource was not found.'
-										: 'BigQuery is unavailable.',
-							);
-						return response.json();
-					}, source);
-				},
-				{
-					signal,
-					timeoutMs:
-						operation === 'test'
-							? 10_000
-							: operation === 'preview'
-								? (this.options.previewTimeoutMs ?? 30_000)
-								: (this.options.metadataTimeoutMs ?? 30_000),
-					timeoutError: () => new UnavailableError('The BigQuery request timed out.'),
-					abortError: () => new UnavailableError('The BigQuery request was canceled.'),
-				},
+			return await this.client.run(source.credentials_json, operation, signal, (get) =>
+				run((path, params) => get(`${segment(source.project_id)}/${path}`, params), source),
 			);
 		} catch (error) {
 			if (
@@ -254,3 +212,5 @@ function nextCursor(token: string | undefined, count: number, request: BrowsePag
 		throw new UnavailableError('BigQuery exceeded the catalog page limit.');
 	return token || null;
 }
+
+export { GoogleSheetsBrowser } from './sheets';

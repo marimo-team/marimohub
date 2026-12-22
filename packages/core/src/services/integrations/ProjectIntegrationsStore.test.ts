@@ -2576,6 +2576,7 @@ describe('ProjectIntegrationsStore', () => {
 			'ducklake',
 			'gcs',
 			'gitlab_packages',
+			'google_sheets',
 			'html_head',
 			'huggingface',
 			'iceberg_bigquery',

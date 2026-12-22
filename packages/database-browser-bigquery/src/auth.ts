@@ -31,9 +31,17 @@ interface CachedToken {
 	issuedAt: number;
 }
 
-export class BigQueryTokenCache {
+export type GoogleService = 'BigQuery' | 'Google Sheets';
+
+export function quotaError() {
+	return new ResourceExhaustedError('Too many integration requests. Try again later.');
+}
+
+export class GoogleTokenCache {
+	constructor(private readonly service: GoogleService) {}
+
 	private readonly entries = new StaleWhileRevalidateCache<string, CachedToken>({
-		load: () => Promise.reject(new Error('BigQuery tokens load through a per-request loader')),
+		load: () => Promise.reject(new Error('Google tokens load through a per-request loader')),
 		maxSize: 100,
 		// The cache measures freshness from load time, so `issuedAt` (taken at load completion)
 		// turns the absolute expiry into a relative window. A token too close to expiry gets a
@@ -52,7 +60,7 @@ export class BigQueryTokenCache {
 			const requestedAt = Date.now();
 			let result: Awaited<ReturnType<typeof accessToken>>;
 			try {
-				result = await accessToken(raw, probe, signal);
+				result = await accessToken(this.service, raw, probe, signal);
 			} catch (error) {
 				if (signal.aborted) throw new SharedFetchAbortedError();
 				throw error;
@@ -89,6 +97,7 @@ async function credentialKey(raw: string): Promise<string> {
 }
 
 async function accessToken(
+	service: GoogleService,
 	raw: string,
 	probe: IntegrationProbe,
 	signal: AbortSignal,
@@ -99,13 +108,16 @@ async function accessToken(
 		account = accountSchema.parse(JSON.parse(raw));
 	} catch {
 		throw new ValidationError(
-			'The BigQuery service-account credential is invalid. Use a service-account key with the standard Google token endpoint.',
+			`The ${service} service-account credential is invalid. Use a service-account key with the standard Google token endpoint.`,
 		);
 	}
 	try {
 		const key = await importPKCS8(account.private_key.replaceAll('\\n', '\n'), 'RS256');
 		const assertion = await new SignJWT({
-			scope: 'https://www.googleapis.com/auth/bigquery.readonly',
+			scope:
+				service === 'Google Sheets'
+					? 'https://www.googleapis.com/auth/spreadsheets.readonly'
+					: 'https://www.googleapis.com/auth/bigquery.readonly',
 		})
 			.setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
 			.setIssuer(account.client_email)
@@ -123,13 +135,14 @@ async function accessToken(
 				assertion,
 			}).toString(),
 		});
+		if (response.status === 429) throw quotaError();
 		if (!response.ok) throw new Error('authentication');
 		return tokenSchema.parse(await response.json());
 	} catch (error) {
 		signal.throwIfAborted();
-		if (error instanceof ResourceExhaustedError) throw error;
+		if (error instanceof ResourceExhaustedError) throw quotaError();
 		throw new UnavailableError(
-			'BigQuery authentication failed. Check the service-account credentials.',
+			`${service} authentication failed. Check the service-account credentials.`,
 		);
 	}
 }

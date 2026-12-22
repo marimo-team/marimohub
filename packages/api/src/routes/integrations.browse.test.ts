@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from '@hono/zod-openapi';
 import {
 	AesGcmSecretCodec,
+	ForbiddenError,
 	DataQueryService,
 	DataQueryUserError,
 	DataPreviewService,
@@ -294,7 +295,7 @@ function browserDeps(
 	bucket: MemoryBucket,
 	dataPreview?: DataPreviewService,
 	dataQuery?: DataQueryService,
-	options: { probe?: IntegrationProbe; testClickhouse?: boolean; bigquery?: DatabaseBrowser } = {},
+	options: { probe?: IntegrationProbe; testClickhouse?: boolean; database?: DatabaseBrowser } = {},
 ) {
 	const registry = new IntegrationRegistry();
 	registry.register(browsyKind);
@@ -314,8 +315,8 @@ function browserDeps(
 		probe,
 		browseProbe: probe,
 		objectBrowsers: { s3: objectBrowser },
-		databaseBrowsers: options.bigquery ? { bigquery: options.bigquery } : {},
-		databaseTesters: options.bigquery ? { bigquery: options.bigquery } : {},
+		databaseBrowsers: options.database ? { [options.database.provider]: options.database } : {},
+		databaseTesters: options.database ? { [options.database.provider]: options.database } : {},
 		dataPreview,
 		dataQuery,
 	};
@@ -406,6 +407,128 @@ describe('Data browser routes', () => {
 		return data.id;
 	}
 
+	async function createSheets(checkShare: () => Promise<void>) {
+		const pid = await createProject();
+		const database: DatabaseBrowser = {
+			provider: 'google_sheets',
+			preview: true,
+			testConnection: async () => ({ ok: true }),
+			listNamespaces: async () => {
+				await checkShare();
+				return { cacheable: false, items: [['tabs']], next_cursor: null };
+			},
+			listTables: async () => {
+				await checkShare();
+				return { cacheable: false, items: ['Budget'], next_cursor: null };
+			},
+			getTableSchema: async () => {
+				await checkShare();
+				return { cacheable: false, columns: [] };
+			},
+			previewRows: async () => {
+				await checkShare();
+				return { columns: ['', 'Total', 'Total'], rows: [['', '$2.00', '']] };
+			},
+		};
+		const sheets = browserDeps(bucket, undefined, undefined, { database });
+		sheets.dataBrowser.preview = true;
+		const manager = createTestApi({ bucket, userId: ACTOR, deps: sheets }).request;
+		const created = await expectOk(
+			await manager('POST', `/projects/${pid}/integrations`, {
+				kind: 'google_sheets',
+				name: 'budget',
+				config: { spreadsheet_id: 'sheet-id', credentials_json: 'secret-fixture' },
+			}),
+			'integrations.project.create',
+			201,
+		);
+		expect(JSON.stringify(created)).not.toContain('secret-fixture');
+		const connection = `/projects/${pid}/integrations/${created.id}`;
+		return { pid, manager, sheets, connection, base: `${connection}/browse` };
+	}
+
+	it.each([
+		['tables?namespace=tabs', 'role', 403, 'FORBIDDEN'],
+		['schema?namespace=tabs&table=Budget', 'role', 403, 'FORBIDDEN'],
+		['tables?namespace=tabs', 'spreadsheet', 409, 'CONFLICT'],
+		['schema?namespace=tabs&table=Budget', 'spreadsheet', 409, 'CONFLICT'],
+		['namespaces', 'disabled', 422, 'VALIDATION_ERROR'],
+	] as const)('discards in-flight Sheets %s on a %s change', async (path, change, status, code) => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const { pid, manager, sheets, connection, base } = await createSheets(() => {
+			started.resolve();
+			return release.promise;
+		});
+		const editor = uid('sheets-editor');
+		await expectOk(
+			await manager('POST', `/projects/${pid}/members`, { user_id: editor, role: 'editor' }),
+			201,
+		);
+		const asEditor = createTestApi({ bucket, userId: editor, deps: sheets }).request;
+		const pending = asEditor('GET', `${base}/${path}`);
+		await started.promise;
+		try {
+			if (change === 'role') {
+				await expectOk(
+					await manager('PUT', `/projects/${pid}/members/${editor}`, { role: 'viewer' }),
+				);
+			} else {
+				const patch =
+					change === 'disabled'
+						? { enabled: false }
+						: { config: { spreadsheet_id: 'replacement', credentials_json: 'another-secret' } };
+				await expectOk(await manager('PATCH', connection, patch));
+			}
+		} finally {
+			release.resolve();
+		}
+		await expectError(await pending, status, code);
+	});
+
+	it('exposes Sheets tabs, redacted starter and bounded formatted values through table browse', async () => {
+		let revoked = false;
+		const { manager, base } = await createSheets(async () => {
+			if (revoked) throw new ForbiddenError('Share revoked');
+		});
+		const capability = await expectOk(
+			await manager('GET', base),
+			'integrations.project.browse.get',
+		);
+		expect(capability.surfaces.tables).toEqual({ available: true, preview: true });
+		expect(capability.capabilities?.sql).toMatchObject({ status: 'unavailable' });
+		expect(await expectOk(await manager('GET', `${base}/tables?namespace=tabs`))).toEqual({
+			items: ['Budget'],
+			next_cursor: null,
+		});
+		const schema = await expectOk(
+			await manager('GET', `${base}/schema?namespace=tabs&table=Budget`),
+			'integrations.project.browse.schema',
+		);
+		expect(schema).not.toHaveProperty('cacheable');
+		expect(schema.snippet).toContain('MARIMOHUB_GOOGLE_SHEETS_BUDGET_CREDENTIALS_PATH');
+		expect(schema.snippet).not.toContain('secret-fixture');
+		expect(
+			await expectOk(
+				await manager('POST', `${base}/preview`, {
+					namespace: ['tabs'],
+					table: 'Budget',
+					limit: 1,
+				}),
+			),
+		).toEqual({ columns: ['', 'Total', 'Total'], rows: [['', '$2.00', '']] });
+
+		revoked = true;
+		await expectError(
+			await manager('POST', `${base}/preview`, { namespace: ['tabs'], table: 'Budget', limit: 1 }),
+			403,
+			'FORBIDDEN',
+		);
+		for (const path of ['tables?namespace=tabs', 'schema?namespace=tabs&table=Budget']) {
+			await expectError(await manager('GET', `${base}/${path}`), 403, 'FORBIDDEN');
+		}
+	});
+
 	it('routes BigQuery metadata and bounded previews through the database port', async () => {
 		const pid = await createProject();
 		const previewRows = vi.fn<DatabaseBrowser['previewRows']>(async () => ({
@@ -421,7 +544,7 @@ describe('Data browser routes', () => {
 			getTableSchema: async () => ({ columns: [{ name: 'id', type: 'INTEGER', nullable: false }] }),
 			previewRows,
 		};
-		const warehouseDeps = browserDeps(bucket, undefined, undefined, { bigquery: browser });
+		const warehouseDeps = browserDeps(bucket, undefined, undefined, { database: browser });
 		const manager = createTestApi({ bucket, userId: ACTOR, deps: warehouseDeps }).request;
 		const created = await expectOk(
 			await manager('POST', `/projects/${pid}/integrations`, {

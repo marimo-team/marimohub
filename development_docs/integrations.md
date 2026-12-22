@@ -328,6 +328,13 @@ guarded probe. It uses fixed Google API and token endpoints. Metadata and connec
 tests use separate probe budgets. The core kind rejects ambient authentication before
 browse operations resolve secrets. The adapter permits base-table previews only in full mode.
 
+Google Sheets and BigQuery share the guarded HTTP client and service-account
+authentication in `packages/database-browser-bigquery`, with separate token caches
+and scopes. Sheets maps grid tab titles to tables under `tabs`. Only previews read
+cells, including headers. Sheets metadata bypasses the server cache. Before returning
+it, Hub rechecks project access and the connection revision with a fresh request memo.
+A denied read clears the tab list and all cached starters for that connection.
+
 Databricks uses the guarded probe for OAuth M2M or a configured PAT.
 Connection tests and browsing use only Unity Catalog. After cost approval,
 previews and profiles recheck the table type and full name outside the schema

@@ -49,6 +49,11 @@ export interface LazyMapOptions {
 	maxSize: number;
 }
 
+interface LazyLoadOptions<V> {
+	force?: boolean;
+	cacheIf?: (value: V) => boolean;
+}
+
 interface Pending<V> {
 	promise: Promise<V>;
 	state: { superseded: boolean };
@@ -270,7 +275,7 @@ export class LazyMap<K, V> {
 		return entry ? entry.value : this.reload(key);
 	}
 
-	reload(key: K, options: { force?: boolean; load?: (key: K) => Promise<V> } = {}): Promise<V> {
+	reload(key: K, options: LazyLoadOptions<V> & { load?: (key: K) => Promise<V> } = {}): Promise<V> {
 		const existing = this.pending.get(key);
 		if (existing && !existing.state.superseded && !options.force) return existing.promise;
 		if (existing) existing.state.superseded = true;
@@ -284,7 +289,8 @@ export class LazyMap<K, V> {
 			})
 			.then((loaded) => {
 				if (!state.superseded) {
-					this.values.set(key, loaded);
+					if (options.cacheIf?.(loaded) === false) this.values.delete(key);
+					else this.values.set(key, loaded);
 					return loaded;
 				}
 				const entry = this.values.getEntry(key);
@@ -297,7 +303,7 @@ export class LazyMap<K, V> {
 		return promise;
 	}
 
-	getOrLoad(key: K, load: (key: K) => Promise<V>, options: { force?: boolean } = {}): Promise<V> {
+	getOrLoad(key: K, load: (key: K) => Promise<V>, options: LazyLoadOptions<V> = {}): Promise<V> {
 		const entry = options.force ? undefined : this.values.getEntry(key);
 		if (entry) return Promise.resolve(entry.value);
 		return this.reload(key, { ...options, load });

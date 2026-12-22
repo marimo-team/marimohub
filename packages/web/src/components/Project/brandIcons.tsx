@@ -1,5 +1,12 @@
 import type { SVGProps } from 'react';
-import { siApachehive, siApachespark, siGooglebigquery, siPostgresql, siTrino } from 'simple-icons';
+import {
+	siApachehive,
+	siApachespark,
+	siGooglebigquery,
+	siGooglesheets,
+	siPostgresql,
+	siTrino,
+} from 'simple-icons';
 
 // Explicit named imports so the bundler tree-shakes the ~3k other icons away.
 const ICONS = {
@@ -7,6 +14,7 @@ const ICONS = {
 	trino: siTrino,
 	apachehive: siApachehive,
 	googlebigquery: siGooglebigquery,
+	googlesheets: siGooglesheets,
 	apachespark: siApachespark,
 };
 

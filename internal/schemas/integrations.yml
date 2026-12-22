@@ -511,6 +511,41 @@ paths:
       responses:
         '204':
           description: Accepted.
+  /kinds/google_sheets/config:
+    summary: Google Sheets
+    description: Read one spreadsheet. Share it with the service account as a Viewer.
+    x-kind-schema-version: 1
+    x-category: database
+    x-brand-color: '#34A853'
+    x-brand-icon: googlesheets
+    x-secret-paths:
+      - credentials_json
+    x-supports-test: true
+    x-requirements:
+      - google-api-python-client>=2
+      - google-auth>=2
+    get:
+      operationId: read_google_sheets_config
+      summary: Stored google_sheets config
+      responses:
+        '200':
+          description: A stored config every reader and migration must accept.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/google_sheets_stored'
+    put:
+      operationId: write_google_sheets_config
+      summary: Input google_sheets config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/google_sheets'
+      responses:
+        '204':
+          description: Accepted.
   /kinds/html_head/config:
     summary: HTML head
     description: Add HTML to app and export heads. Replaces the notebook head file;
@@ -3467,6 +3502,42 @@ components:
         - scope_id
         - auth
         - default_index
+      additionalProperties: false
+    google_sheets:
+      type: object
+      properties:
+        spreadsheet_id:
+          type: string
+          pattern: ^[a-zA-Z0-9_-]{1,256}$
+          description: The ID between /d/ and /edit in the spreadsheet URL
+        credentials_json:
+          type: string
+          minLength: 1
+          x-marimohub-secret: true
+          description: Service account JSON key. Share the spreadsheet with its
+            client_email.
+          writeOnly: true
+      required:
+        - spreadsheet_id
+        - credentials_json
+      additionalProperties: false
+    google_sheets_stored:
+      type: object
+      properties:
+        spreadsheet_id:
+          type: string
+          pattern: ^[a-zA-Z0-9_-]{1,256}$
+          description: The ID between /d/ and /edit in the spreadsheet URL
+        credentials_json:
+          oneOf:
+            - $ref: '#/components/schemas/ManagedStoredSecret'
+            - $ref: '#/components/schemas/ReferenceStoredSecret'
+          x-marimohub-secret: true
+          description: Service account JSON key. Share the spreadsheet with its
+            client_email.
+      required:
+        - spreadsheet_id
+        - credentials_json
       additionalProperties: false
     html_head:
       type: object

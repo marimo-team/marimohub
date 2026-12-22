@@ -827,6 +827,7 @@ function probeScope(kind: IntegrationKind) {
 		case 'iceberg_rest':
 			return 'Requests the Iceberg catalog configuration.';
 		case 'databricks':
+		case 'google_sheets':
 		case 'bigquery':
 			return 'Checks metadata access only.';
 		case 'pyspark':

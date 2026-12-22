@@ -255,6 +255,24 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/kinds/google_sheets/config': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/** Stored google_sheets config */
+		get: operations['read_google_sheets_config'];
+		/** Input google_sheets config */
+		put: operations['write_google_sheets_config'];
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/kinds/html_head/config': {
 		parameters: {
 			query?: never;
@@ -1589,6 +1607,18 @@ export interface components {
 			 * @default false
 			 */
 			default_index: boolean;
+		};
+		google_sheets: {
+			/** @description The ID between /d/ and /edit in the spreadsheet URL */
+			spreadsheet_id: string;
+			/** @description Service account JSON key. Share the spreadsheet with its client_email. */
+			credentials_json: SecretInput;
+		};
+		google_sheets_stored: {
+			/** @description The ID between /d/ and /edit in the spreadsheet URL */
+			spreadsheet_id: string;
+			/** @description Service account JSON key. Share the spreadsheet with its client_email. */
+			credentials_json: SecretInput;
 		};
 		html_head: {
 			/** @description HTML head fragment, including any browser scripts; visible to app viewers. Maximum 65536 UTF-8 bytes. */
@@ -5127,6 +5157,48 @@ export interface operations {
 			};
 		};
 	};
+	read_google_sheets_config: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description A stored config every reader and migration must accept. */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['google_sheets_stored'];
+				};
+			};
+		};
+	};
+	write_google_sheets_config: {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': components['schemas']['google_sheets'];
+			};
+		};
+		responses: {
+			/** @description Accepted. */
+			204: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content?: never;
+			};
+		};
+	};
 	read_html_head_config: {
 		parameters: {
 			query?: never;
@@ -6236,6 +6308,7 @@ export type IntegrationConfigMap = {
 	ducklake: components['schemas']['ducklake'];
 	gcs: components['schemas']['gcs'];
 	gitlab_packages: components['schemas']['gitlab_packages'];
+	google_sheets: components['schemas']['google_sheets'];
 	html_head: components['schemas']['html_head'];
 	huggingface: components['schemas']['huggingface'];
 	iceberg_bigquery: components['schemas']['iceberg_bigquery'];

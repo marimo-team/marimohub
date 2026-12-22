@@ -1,5 +1,12 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { createProjectId, createSessionId, defaultRegistry, UserId } from '@marimo-hub/core';
+import {
+	createProjectId,
+	createSessionId,
+	defaultRegistry,
+	INTEGRATIONS_DIR,
+	UserId,
+} from '@marimo-hub/core';
 import { describe, expect, it } from 'vitest';
 import { databaseRecipe } from '@/lib/databaseRecipes';
 import { seededNotebookCode, tableSnippetExport } from '@/components/DataBrowser/notebookSeed';
@@ -395,3 +402,95 @@ with tempfile.TemporaryDirectory() as tmp:
 		{ input: JSON.stringify({ code, env: rendered.env, files: rendered.files, password }) },
 	);
 });
+
+it.runIf(process.env.MARIMOHUB_UV_INTEGRATION === '1')(
+	'runs the Google Sheets starter with marimo and the real Google client against a fake HTTP transport',
+	() => {
+		const definition = registry.get('google_sheets');
+		const tab = `Q1's "sales" & 50% #1`;
+		const requirements = registry.describe('google_sheets').requirements;
+		const key = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+			format: 'pem',
+			type: 'pkcs8',
+		});
+		const config = definition.configSchema.parse({
+			spreadsheet_id: 'local-sheet',
+			credentials_json: JSON.stringify({
+				type: 'service_account',
+				private_key: key,
+				client_email: 'reader@example.com',
+				token_uri: 'https://invalid.example',
+			}),
+		});
+		const rendered = definition.render({
+			config,
+			instanceName: 'sales',
+			projectId: createProjectId(),
+			principal: { userId: UserId.parse('user-1') },
+			workload: { kind: 'session', id: createSessionId() },
+		});
+		const code = seededNotebookCode({
+			title: 'Sales',
+			heading: 'Sales',
+			description: '',
+			snippet: definition.databaseBrowse!.snippet('sales', ['tabs'], tab),
+			requirements,
+		});
+		expect(code).not.toContain('PRIVATE KEY');
+		expect(code).not.toContain('reader@example.com');
+		execFileSync(
+			'uv',
+			[
+				'run',
+				'--isolated',
+				'--no-project',
+				'--with',
+				'marimo',
+				...requirements.flatMap((pkg) => ['--with', pkg]),
+				'python',
+				'-I',
+				'-c',
+				`
+import httplib2, json, os, socket, sys, tempfile
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+from unittest.mock import patch
+
+data = json.load(sys.stdin)
+def request(self, uri, method="GET", body=None, headers=None, **kwargs):
+    url = urlsplit(uri)
+    if uri == "https://oauth2.googleapis.com/token":
+        assert method == "POST"
+        response = dict(access_token="fake-token", expires_in=3600, token_type="Bearer")
+    else:
+        assert url.hostname == "sheets.googleapis.com" and method == "GET"
+        assert unquote(url.path) == """/v4/spreadsheets/local-sheet/values/'Q1''s "sales" & 50% #1'!A1:Z101"""
+        assert parse_qs(url.query)["valueRenderOption"] == ["FORMATTED_VALUE"]
+        assert headers["authorization"] == "Bearer fake-token"
+        response = dict(values=[["", "Total", "Total"], ["$2.00"], [], ["=1+2", "", "003"]])
+    return httplib2.Response({"status":"200","content-type":"application/json"}), json.dumps(response).encode()
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    os.environ.clear()
+    os.environ.update(data["env"])
+    for file in data["files"]:
+        path = root / file["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(file["content"])
+    key = "MARIMOHUB_GOOGLE_SHEETS_SALES_CREDENTIALS_PATH"
+    os.environ[key] = str(root / Path(os.environ[key]).relative_to("${INTEGRATIONS_DIR}"))
+    (root / "sales.py").write_text(data["code"])
+    sys.path.insert(0, tmp)
+    with patch.object(httplib2.Http, "request", request), patch.object(socket.socket,"connect",side_effect=AssertionError("unexpected network access")):
+        from sales import app
+        _, result = app.run()
+    assert result["headers"] == ["", "Total", "Total"]
+    assert result["rows"] == [["$2.00", "", ""], ["", "", ""], ["=1+2", "", "003"]]
+`,
+			],
+			{ input: JSON.stringify({ code, files: rendered.files, env: rendered.env }) },
+		);
+	},
+	60000,
+);
