@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { exceedsSupportLimit, MAX_SKILLS, MAX_SKILL_FILES, skillFiles } from './skillBundle';
 import { canonicalJson } from '../../internal/canonicalJson';
 import { sha256Hex } from '../../internal/sha256';
 import { ValidationError } from '../../errors';
@@ -8,7 +10,7 @@ import type {
 	RestoreCredentials,
 } from '../../ports/integrations';
 import type { IntegrationRecord } from '../../schema';
-import { agentContextConfig } from './kinds/agentContext';
+import { agentContext, agentContextConfig } from './kinds/agentContext';
 import type { IntegrationDefinition } from './sdk';
 import {
 	expandPath,
@@ -138,6 +140,40 @@ function usesRuntimeCredentials(kind: string, config: Record<string, unknown>): 
 		default:
 			return usesIndirectMethod(storage.auth);
 	}
+}
+
+// A list only needs stable identities. Comparison still validates the complete
+// config, including YAML and decoded file contents, before exposing a bundle.
+const indexSkills = z
+	.array(
+		z.strictObject({
+			...agentContextConfig.shape.skills.unwrap().element.shape,
+			files: z.array(skillFiles.element).min(1).max(MAX_SKILL_FILES).optional(),
+		}),
+	)
+	.max(MAX_SKILLS);
+
+export async function skillIndex(skills: unknown) {
+	if (skills === undefined) return [];
+	const parsed = indexSkills.safeParse(skills);
+	if (!parsed.success || exceedsSupportLimit(parsed.data)) return null;
+	try {
+		agentContext.validate?.({ skills: parsed.data });
+	} catch (error) {
+		if (error instanceof ValidationError) return null;
+		throw error;
+	}
+	return Promise.all(
+		parsed.data.map(async ({ name, content, files = [] }) => ({
+			name,
+			digest: await sha256Hex(
+				canonicalJson([
+					content,
+					files.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+				]),
+			),
+		})),
+	);
 }
 
 function activeSkillNames(head: IntegrationRecord, config: Record<string, unknown>) {

@@ -900,27 +900,22 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 	});
 }
 
-export function useSkillHistory(scope: IntegrationsScope, iid: string) {
-	return useIntegrationVersions(scope, iid, 'skills');
+export function integrationVersionsKey(scope: IntegrationsScope, iid: string) {
+	return [...integrationsListKey(scope), 'history', iid] as const;
 }
 
-export function useIntegrationVersions(
-	scope: IntegrationsScope,
-	iid: string,
-	mode: 'skills' | 'settings',
-) {
-	const skills = mode === 'skills';
+export function useIntegrationVersions(scope: IntegrationsScope, iid: string) {
 	return useInfiniteQuery({
-		queryKey: [...integrationsListKey(scope), skills ? 'skill-history' : 'history', iid],
+		queryKey: integrationVersionsKey(scope, iid),
 		initialPageParam: undefined as string | undefined,
 		gcTime: 0,
+		refetchOnWindowFocus: 'always',
 		refetchOnMount: 'always',
 		retry: false,
-		refetchOnWindowFocus: !skills,
 		queryFn: ({ pageParam, signal }) => {
 			const query = {
 				cursor: pageParam,
-				...(skills ? { include_skills: 'true' as const } : { limit: 20 }),
+				limit: 20,
 			};
 			return apiData(
 				scope === 'org'

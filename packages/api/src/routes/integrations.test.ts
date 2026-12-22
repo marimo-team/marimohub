@@ -95,7 +95,7 @@ describe('Integrations routes', () => {
 		);
 	}
 
-	it('only returns skill snapshots on request and pages through deleted skills', async () => {
+	it('pages through deleted skill names without returning bundles', async () => {
 		const pid = await createProject();
 		const skills = [{ name: 'report', content: 'Original' }];
 		const created = await createTeam(pid, skills);
@@ -106,14 +106,21 @@ describe('Integrations routes', () => {
 			'integrations.project.versions',
 		);
 		expect(versions.items[1]).not.toHaveProperty('skills');
-		const url = `${path}/versions?include_skills=true&limit=1`;
+		const url = `${path}/versions?limit=1`;
 		const first = await expectOk(await request('GET', url), 'integrations.project.versions');
-		expect(first.items).toEqual([{ ...versions.items[0], skills: [] }]);
+		expect(first.items).toEqual([{ ...versions.items[0], skill_index: [] }]);
 		const second = await expectOk(
 			await request('GET', `${url}&cursor=${encodeURIComponent(first.next_cursor ?? '')}`),
 			'integrations.project.versions',
 		);
-		expect(second.items).toEqual([{ ...versions.items[1], skills }]);
+		expect(second.items).toEqual([versions.items[1]]);
+		expect(second.items[0].skill_index).toEqual([{ name: 'report', digest: expect.any(String) }]);
+		expect(JSON.stringify(second)).not.toContain('Original');
+		const comparison = await expectOk(
+			await request('GET', `${path}/versions/1`),
+			'integrations.project.compare',
+		);
+		expect(comparison.selected.skills).toEqual(skills);
 		await expectError(
 			await request(
 				'PATCH',
@@ -124,13 +131,14 @@ describe('Integrations routes', () => {
 			412,
 		);
 		const pg = await createPg(pid);
-		await expectError(
-			await request('GET', `/projects/${pid}/integrations/${pg.id}/versions?include_skills=true`),
-			400,
+		const postgres = await expectOk(
+			await request('GET', `/projects/${pid}/integrations/${pg.id}/versions`),
+			'integrations.project.versions',
 		);
+		expect(postgres.items[0]).not.toHaveProperty('skill_index');
 	});
 
-	it('bounds skill history, skips missing versions and omits invalid snapshots without exposing settings', async () => {
+	it('skips missing versions and flags invalid skill metadata without exposing settings', async () => {
 		const pid = await createProject();
 		const created = await createTeam(pid, [{ name: 'report', content: 'Initial' }]);
 		const path = `/projects/${pid}/integrations/${created.id}`;
@@ -150,15 +158,63 @@ describe('Integrations routes', () => {
 		const record = JSON.parse(await stored!.text()) as { config: Record<string, unknown> };
 		record.config.skills = [{ name: 'invalid' }];
 		await bucket.put(keys.version(4), JSON.stringify(record));
-		const url = `${path}/versions?include_skills=true&limit=500`;
+		const url = `${path}/versions?limit=4`;
 		const result = await expectOk(await request('GET', url), 'integrations.project.versions');
 		expect(result.items.map((item) => item.version)).toEqual([6, 4, 3, 2]);
 		expect(result.items[1]).not.toHaveProperty('skills');
-		expect(result.items[2].skills).toEqual([{ name: 'report', content: '3' }]);
+		expect(result.items[1].skill_index).toBeNull();
+		expect(result.items[2].skill_index).toEqual([{ name: 'report', digest: expect.any(String) }]);
 		expect(JSON.stringify(result)).not.toContain('Keep private');
 		expect(result.next_cursor).toBeTruthy();
 		await expectOk(await request('DELETE', path));
 		await expectError(await request('GET', url), 404);
+	});
+
+	it('indexes file metadata without returning or accepting corrupt historical file data', async () => {
+		const pid = await createProject();
+		const created = await createTeam(pid, [{ name: 'report', content: 'Initial' }]);
+		const path = `/projects/${pid}/integrations/${created.id}`;
+		const valid = [{ name: 'report', content: 'Valid edit' }];
+		await expectOk(await request('PATCH', path, { config: { skills: valid } }));
+		await expectOk(
+			await request('PATCH', path, { config: { skills: [{ name: 'report', content: 'Latest' }] } }),
+		);
+		const key = paths
+			.project(ProjectId.parse(pid))
+			.integration(IntegrationId.parse(created.id))
+			.version(1);
+		const record = JSON.parse(await (await bucket.get(key))!.text()) as {
+			config: Record<string, unknown>;
+		};
+		record.config.skills = [
+			{
+				name: 'report',
+				content: 'Private',
+				files: [{ path: 'references/item.md', base64: 'invalid-data' }],
+			},
+		];
+		await bucket.put(key, JSON.stringify(record));
+		const page = await expectOk(
+			await request('GET', `${path}/versions`),
+			'integrations.project.versions',
+		);
+		expect(page.items[2].skill_index).toEqual([{ name: 'report', digest: expect.any(String) }]);
+		expect(JSON.stringify(page)).not.toMatch(/invalid-data|item.md|Private/);
+		const comparison = await expectOk(
+			await request('GET', `${path}/versions/2`),
+			'integrations.project.compare',
+		);
+		expect(comparison.selected.skills).toEqual(valid);
+		await expectError(await request('GET', `${path}/versions/1`), 422, 'VALIDATION_ERROR');
+		await expectError(
+			await request(
+				'POST',
+				`${path}/versions/1/restore`,
+				{ credentials: {} },
+				{ 'if-match': '"old"' },
+			),
+			422,
+		);
 	});
 
 	it('lists kinds with serializable JSON Schemas and ui hints', async () => {
@@ -793,13 +849,27 @@ describe('Integrations routes', () => {
 			403,
 		);
 		await expectOk(await editorReq('GET', `/projects/${pid}/integrations/${created.id}/versions`));
-		await expectError(
-			await editorReq(
-				'GET',
-				`/projects/${pid}/integrations/${created.id}/versions?include_skills=true`,
-			),
-			403,
+		const agent = await createTeam(pid, [{ name: 'private-name', content: 'Private text' }]);
+		const history = `/projects/${pid}/integrations/${agent.id}/versions`;
+		const note = 'Restored skill example from v1';
+		await expectOk(
+			await managerReq('PATCH', `/projects/${pid}/integrations/${agent.id}`, {
+				config: { instructions: 'Current' },
+				change_note: note,
+			}),
 		);
+		const managerPage = await managerReq('GET', history);
+		expect(managerPage.headers.get('cache-control')).toContain('no-store');
+		expect(
+			(await expectOk(managerPage, 'integrations.project.versions')).items[0].skill_index,
+		).toBeDefined();
+		const reader = await editorReq('GET', history);
+		expect(reader.headers.get('cache-control')).toContain('no-store');
+		const metadata = await expectOk(reader, 'integrations.project.versions');
+		expect(metadata.items[0].change_note).toBe(note);
+		expect(metadata.items[1]).not.toHaveProperty('skill_index');
+		expect(JSON.stringify(metadata)).not.toContain('private-name');
+		await expectError(await editorReq('GET', `${history}/1`), 403);
 		await expectError(
 			await editorReq('POST', `/projects/${pid}/integrations`, {
 				kind: 'postgres',
@@ -1684,10 +1754,12 @@ describe('Org integrations routes', () => {
 	it('restricts org skill history to org managers', async () => {
 		const skills = [{ name: 'report', content: 'Report' }];
 		const agent = await createOrgIntegration('agent_context', 'team', { skills });
-		const path = `/org/integrations/${agent.id}/versions?include_skills=true`;
+		const path = `/org/integrations/${agent.id}/versions`;
 		await expectError(await asUser('GET', path), 403);
 		const page = await expectOk(await asRoot('GET', path), 'integrations.org.versions');
-		expect(page.items[0].skills).toEqual(skills);
+		expect(page.items[0].skill_index).toEqual([{ name: 'report', digest: expect.any(String) }]);
+		expect(page.items[0]).not.toHaveProperty('skills');
+		await expectError(await asUser('GET', `${path}/1`), 403);
 	});
 
 	it('exposes only active inherited agent settings to project managers', async () => {

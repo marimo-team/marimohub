@@ -6,7 +6,7 @@ const renamed = { ...guide, name: 'renamed' };
 function version(n: number, skills = [guide]) {
 	return {
 		version: n,
-		skills,
+		skill_index: skills.map(({ name, content }) => ({ name, digest: content })),
 		created_by: 'user',
 		created_at: '2026-10-01T00:00:00Z',
 		kind_schema_version: 1,
@@ -42,28 +42,23 @@ describe('skill history', () => {
 	});
 });
 
-it('shows file-only edits and restores the selected bundle while preserving unrelated metadata', () => {
+it('restores the selected bundle while preserving unrelated metadata', () => {
 	const files = [{ path: 'references/help.md', base64: btoa('first') }];
 	const bundled = { ...guide, files };
 	const current = { ...guide, tag: 'keep' };
-	const { changes } = skillChanges(
-		[version(2, [current]), version(1, [bundled])],
-		guide.name,
-		false,
-	);
-	expect(changes[0].kind).toBe('Edited');
 	expect(restoreSkill([current, renamed], bundled)).toEqual([{ ...current, files }, renamed]);
 	expect(restoreSkill([bundled], guide)).toEqual([guide]);
 });
 
-it('does not count file order as an edit', () => {
-	const files = [
-		{ path: 'assets/data', base64: 'YQ==' },
-		{ path: 'references/info', base64: 'Yg==' },
-	];
-	const a = { ...guide, files };
-	const b = { ...guide, files: [...files].reverse() };
-	expect(
-		skillChanges([version(2, [b]), version(1, [a])], guide.name, false).changes.map((c) => c.kind),
-	).toEqual(['Added']);
+it('does not treat an unreadable revision as a removal', () => {
+	const { changes, incomplete } = skillChanges(
+		[version(3), { ...version(2), skill_index: null }, version(1)],
+		guide.name,
+		false,
+	);
+	expect(incomplete).toBe(true);
+	expect(changes.map((c) => [c.kind, c.newerGap])).toEqual([
+		['Snapshot', false],
+		['Added', true],
+	]);
 });

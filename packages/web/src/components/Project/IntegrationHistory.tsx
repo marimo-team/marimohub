@@ -3,7 +3,11 @@ import { toast } from 'sonner';
 import type { IntegrationsScope } from '@/api/hooks';
 import { useIntegrationVersions } from '@/api/hooks';
 import { ApiRequestError } from '@/api/client';
-import { useIntegrationComparison, useRestoreIntegration } from '@/api/integrationHistory';
+import {
+	lostHistoryAccess,
+	useIntegrationComparison,
+	useRestoreIntegration,
+} from '@/api/integrationHistory';
 import type { CredentialChoices } from '@/api/integrationHistory';
 import type { IntegrationEntry, IntegrationKind } from '@/types';
 import { Callout } from '@/components/ui/Callout';
@@ -23,10 +27,6 @@ interface HistoryProps {
 	onDone: () => void;
 }
 
-function lostAccess(error: unknown) {
-	return error instanceof ApiRequestError && [401, 403, 404].includes(error.status ?? 0);
-}
-
 function AccessLost() {
 	return (
 		<Callout variant="error">
@@ -38,9 +38,9 @@ function AccessLost() {
 
 export function IntegrationHistory(props: HistoryProps) {
 	const { entry, scope, onBack } = props;
-	const history = useIntegrationVersions(scope, entry.id, 'settings');
+	const history = useIntegrationVersions(scope, entry.id);
 	const [selected, setSelected] = useState<number>();
-	if (lostAccess(history.error)) return <AccessLost />;
+	if (lostHistoryAccess(history.error)) return <AccessLost />;
 	if (selected !== undefined && !history.isError)
 		return (
 			<Comparison
@@ -69,7 +69,7 @@ export function IntegrationHistory(props: HistoryProps) {
 			</p>
 			{history.isError ? (
 				<p role="alert">Could not load history. Reopen settings to retry.</p>
-			) : !versions ? (
+			) : !versions || !history.isFetchedAfterMount ? (
 				<output>Loading revisions…</output>
 			) : (
 				<ul className="divide-y">
@@ -127,7 +127,8 @@ function Comparison({
 	if (!opened && comparison.isSuccess && comparison.isFetchedAfterMount)
 		setOpened(comparison.data.comparisonTag);
 	const confirmed = !!reviewed && reviewed === impact?.data;
-	if (lostAccess(restore.error) || lostAccess(comparison.error)) return <AccessLost />;
+	if (lostHistoryAccess(restore.error) || lostHistoryAccess(comparison.error))
+		return <AccessLost />;
 	const stale =
 		(restore.error instanceof ApiRequestError && restore.error.status === 412) ||
 		data?.updated_at !== entry.updated_at ||

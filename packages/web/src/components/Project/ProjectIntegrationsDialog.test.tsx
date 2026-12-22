@@ -13,7 +13,7 @@ import { icebergRest } from '../../../../core/src/services/integrations/kinds/ic
 import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { toast, Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
@@ -230,6 +230,8 @@ interface FetchOpts {
 	superAdmin?: boolean;
 	dataAvailable?: boolean;
 	versions?: (url: string) => Response;
+	detailEtag?: string;
+	skillRevision?: (version: number) => Response | Promise<Response>;
 	inheritedSettings?: () => Promise<Response> | Response;
 	kinds: IntegrationKind[] | null | 'error';
 	entries: IntegrationEntry[] | null | 'error';
@@ -254,6 +256,8 @@ function makeFetch({
 	superAdmin = false,
 	dataAvailable = false,
 	versions,
+	detailEtag,
+	skillRevision,
 	inheritedSettings,
 	kinds,
 	entries,
@@ -286,6 +290,8 @@ function makeFetch({
 		if (url.endsWith('/api/v1/me')) return ok({ is_super_admin: superAdmin });
 		if (url.endsWith('/api/v1/capabilities'))
 			return ok({ data_browser: { available: dataAvailable, query: dataAvailable } });
+		const revision = url.match(/\/versions\/(\d+)$/);
+		if (revision && skillRevision) return skillRevision(Number(revision[1]));
 		if (url.includes('/versions')) return versions?.(url) ?? notFound();
 		if (url.includes('/api/v1/integrations/kinds')) {
 			if (kinds === 'error') return serverError();
@@ -411,7 +417,7 @@ function makeFetch({
 			const detail = details[iid];
 			if (method === 'GET') {
 				return detail
-					? ok(detail, 200, { ETag: JSON.stringify(String(detail.current_version)) })
+					? ok(detail, 200, { ETag: detailEtag ?? JSON.stringify(String(detail.current_version)) })
 					: notFound();
 			}
 			if (method === 'PATCH') {
@@ -1420,13 +1426,38 @@ const agentKind = {
 
 const original = { name: 'legacy', content: 'Original guide' };
 function snapshot(version: number, skills: (typeof original)[]) {
-	return { version, skills, created_by: 'alex', created_at: '2026-10-01T00:00:00Z' };
+	return {
+		version,
+		skill_index: skills.map((skill) => ({ name: skill.name, digest: JSON.stringify(skill) })),
+		created_by: 'alex',
+		created_at: '2026-10-01T00:00:00Z',
+	};
+}
+
+function skillComparison(current_version: number, skills = [original], updated_at = '') {
+	return ok(
+		{ current_version, updated_at, selected: { skills, instructions: 'Old settings' } },
+		200,
+		{ etag: '"comparison"' },
+	);
+}
+
+async function returnToTab() {
+	await act(async () => {
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+		focusManager.setFocused(undefined);
+	});
+}
+
+async function openSkillChange(user: ReturnType<typeof setupUser>, change: RegExp) {
+	await user.click(await screen.findByRole('button', { name: 'History' }, { timeout: 4000 }));
+	await user.click(await screen.findByRole('button', { name: change }));
 }
 
 async function previewOriginal(user: ReturnType<typeof setupUser>) {
-	await user.click(await screen.findByRole('button', { name: 'History' }, { timeout: 4000 }));
-	await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
-	await user.click(screen.getByRole('button', { name: 'Preview restore' }));
+	await openSkillChange(user, /v1 · Added/);
+	await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
 	expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
 }
 
@@ -1526,7 +1557,9 @@ describe('Agent context skills', () => {
 			if (requiresEdit) {
 				expect(restore).toBeDisabled();
 				await user.click(button('Edit skills in settings'));
-				expect(await screen.findByRole('button', { name: 'New skill' })).toBeVisible();
+				expect(
+					await screen.findByRole('button', { name: 'New skill' }, { timeout: 4000 }),
+				).toBeVisible();
 				expect(calls).toHaveLength(0);
 				return;
 			}
@@ -1581,14 +1614,15 @@ describe('Agent context skills', () => {
 			details: {
 				i_1: { ...integration, current_version: 2, config: { ...latest, skills: [after] } },
 			},
+			skillRevision: () => skillComparison(2, [before]),
 			versions: () =>
 				ok({ items: [snapshot(2, [after]), snapshot(1, [before])], next_cursor: null }),
 		});
-		await user.click(button('History'));
+		await openSkillChange(user, /v2 · Edited/);
 		expect(await screen.findByText('SKILL.md is unchanged.')).toBeVisible();
 		expect(screen.getByText('Changed')).toBeVisible();
 		await user.click(button(/v1 · Added/));
-		await user.click(button('Preview restore'));
+		await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
 		expect(screen.getByText('Removed')).toHaveTextContent('assets/logo');
 		await user.click(button('Restore skill'));
 		await waitFor(() => expect(calls).toHaveLength(1));
@@ -1603,6 +1637,7 @@ describe('Agent context skills', () => {
 		const versions = [snapshot(3, skills), snapshot(2, skills), snapshot(1, [original])];
 		return {
 			details: { i_1: { ...integration, current_version: 3, config: { ...latest, skills } } },
+			skillRevision: () => skillComparison(3),
 			versions: () => ok({ items: versions, next_cursor: null }),
 		};
 	}
@@ -1649,6 +1684,270 @@ describe('Agent context skills', () => {
 		},
 	);
 
+	it('hides history when a later page is reader-only', async () => {
+		const versions = vi
+			.fn()
+			.mockImplementationOnce(firstHistoryPage)
+			.mockImplementation(() => ok({ items: [{ version: 1 }], next_cursor: null }));
+		const { user } = await edit({ ...historyOptions(), versions });
+		await user.click(button('History'));
+		await user.click(await screen.findByRole('button', { name: 'Load older versions' }));
+		expect(await screen.findByText(/no longer have access/)).toBeVisible();
+		expect(screen.queryByLabelText('Skill history name')).toBeNull();
+	});
+
+	it('hides history when comparison access is denied', async () => {
+		const { user } = await edit({ ...historyOptions(), skillRevision: denied });
+		await openSkillChange(user, /v1 · Added/);
+		expect(await screen.findByText(/no longer have access/)).toBeVisible();
+		expect(screen.queryByLabelText('Skill history name')).toBeNull();
+	});
+
+	const validEdit = { ...original, content: 'Valid edit' };
+	const incompatible = () =>
+		Response.json(
+			{ success: false, error: { code: 'VALIDATION_ERROR', message: 'Incompatible revision' } },
+			{ status: 422 },
+		);
+	const editedHistory = {
+		...historyOptions(),
+		versions: () =>
+			ok({
+				items: [snapshot(3, config.skills), snapshot(2, [validEdit]), snapshot(1, [original])],
+				next_cursor: null,
+			}),
+	};
+
+	it('restores a verified snapshot without attributing an edit across an incompatible predecessor', async () => {
+		const { user, calls } = await edit({
+			...editedHistory,
+			skillRevision: (v) => (v === 1 ? incompatible() : skillComparison(3, [validEdit])),
+		});
+		await openSkillChange(user, /v2 · Edited/);
+		expect(await screen.findByText(/Snapshot only/)).toBeVisible();
+		expect(button(/v2 · Snapshot/)).toHaveTextContent('Unknown author');
+		expect(screen.getByText(validEdit.content)).toBeVisible();
+		expect(screen.queryByText(/v1 → v2/)).toBeNull();
+		await user.click(button('Preview restore'));
+		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(validEdit.content);
+		await user.click(button('Restore skill'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toEqual({
+			config: { ...latest, skills: [validEdit, config.skills[1]] },
+			change_note: 'Restored skill from v2',
+		});
+	});
+
+	it.each([401, 403, 404, 500])(
+		'does not fall back when a predecessor returns %s',
+		async (status) => {
+			const { user, calls } = await edit({
+				...editedHistory,
+				skillRevision: (v) =>
+					v === 1
+						? Response.json(
+								{ success: false, error: { code: 'INTERNAL', message: 'Unavailable' } },
+								{ status },
+							)
+						: skillComparison(3, [validEdit]),
+			});
+			await openSkillChange(user, /v2 · Edited/);
+			expect(
+				await screen.findByText(
+					status === 500 ? /Could not load this change/ : /no longer have access/,
+				),
+			).toBeVisible();
+			expect(screen.queryByText(/Snapshot only/)).toBeNull();
+			expect(screen.queryByText(validEdit.content)).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Preview restore' })).toBeNull();
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it('does not fall back when the selected revision is incompatible', async () => {
+		const { user } = await edit({
+			...editedHistory,
+			skillRevision: (v) => (v === 2 ? incompatible() : skillComparison(3)),
+		});
+		await openSkillChange(user, /v2 · Edited/);
+		expect(await screen.findByText(/Could not load this change/)).toBeVisible();
+		expect(screen.queryByRole('button', { name: 'Preview restore' })).toBeNull();
+	});
+
+	it.each([true, false])(
+		'keeps reuse protections on a fallback snapshot (gap: %s)',
+		async (gap) => {
+			const { user, calls } = await edit({
+				details: { i_1: { ...integration, current_version: 4, config: latest } },
+				versions: () =>
+					ok({
+						items: [
+							snapshot(4, config.skills),
+							...(gap ? [] : [snapshot(3, [])]),
+							snapshot(2, [validEdit]),
+							snapshot(1, [original]),
+						],
+						next_cursor: null,
+					}),
+				skillRevision: (v) => (v === 1 ? incompatible() : skillComparison(4, [validEdit])),
+			});
+			await openSkillChange(user, /v2 · Edited/);
+			expect(await screen.findByText(/Snapshot only/)).toBeVisible();
+			expect(
+				screen.getByText(gap ? /Missing versions prevent/ : /This name was reused/),
+			).toBeVisible();
+			expect(button('Preview restore')).toBeDisabled();
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it('fails closed if one side of an edit fails and can still show a different change', async () => {
+		const { user, calls } = await edit({
+			...historyOptions(),
+			skillRevision: (v) => (v === 2 ? serverError() : skillComparison(3)),
+		});
+		await openSkillChange(user, /v2 · Edited/);
+		expect(await screen.findByText(/Could not load this change/)).toBeVisible();
+		expect(screen.queryByText(/Original guide/)).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Preview restore' })).toBeNull();
+		await user.click(button(/v1 · Added/));
+		expect(await screen.findByRole('button', { name: 'Preview restore' })).toBeEnabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	const refreshedComparison = {
+		changed: () => skillComparison(3, [{ ...original, content: 'Different content' }]),
+		missing: () => skillComparison(3, []),
+		failed: serverError,
+		denied,
+		'new head': () => skillComparison(4),
+		unchanged: () => skillComparison(3),
+	};
+
+	it.each(['missing', 'changed', 'unchanged'] as const)(
+		'revalidates a pending restore after the ownership check (%s historical skill)',
+		async (result) => {
+			const owners = deferred<Response>();
+			const inheritedSettings = vi.fn(() => owners.promise);
+			const entries = [integration];
+			const skillRevision = vi
+				.fn()
+				.mockImplementationOnce(refreshedComparison.unchanged)
+				.mockImplementation(refreshedComparison[result]);
+			const { user, calls } = await edit({
+				...historyOptions(),
+				entries,
+				inheritedSettings,
+				skillRevision,
+			});
+			await previewOriginal(user);
+			entries.push({ ...integration, scope: 'org', id: 'other', name: 'other' });
+			await user.click(button('Restore skill'));
+			await waitFor(() => expect(inheritedSettings).toHaveBeenCalledOnce());
+			await returnToTab();
+			await waitFor(() => expect(skillRevision).toHaveBeenCalledTimes(2));
+			if (result !== 'unchanged')
+				expect(await screen.findByText(/Could not verify this version/)).toBeVisible();
+			owners.resolve(ok({ kind: 'agent_context', skills: [] }));
+			if (result === 'unchanged') {
+				await waitFor(() => expect(calls).toHaveLength(1));
+			} else {
+				expect(await screen.findByRole('button', { name: 'Restore skill' })).toBeDisabled();
+				expect(calls).toHaveLength(0);
+			}
+		},
+	);
+
+	it.each(['changed', 'missing', 'failed', 'denied', 'new head', 'unchanged'] as const)(
+		'rechecks a preview on returning to the tab (%s)',
+		async (result) => {
+			const pending = deferred<Response>();
+			const skillRevision = vi
+				.fn()
+				.mockImplementationOnce(() => skillComparison(3))
+				.mockImplementation(() => pending.promise);
+			const { user, calls } = await edit({ ...historyOptions(), skillRevision });
+			await previewOriginal(user);
+			await returnToTab();
+			await waitFor(() => expect(skillRevision).toHaveBeenCalledTimes(2));
+			expect(button('Restore skill')).toBeDisabled();
+			pending.resolve(refreshedComparison[result]());
+			if (result === 'denied') {
+				expect(await screen.findByText(/no longer have access/)).toBeVisible();
+				expect(screen.queryByLabelText('Full SKILL.md')).toBeNull();
+				expect(screen.queryByRole('button', { name: 'Restore skill' })).toBeNull();
+			} else if (result === 'unchanged') {
+				await waitFor(() => expect(button('Restore skill')).toBeEnabled());
+			} else {
+				expect(
+					await screen.findByText(
+						result === 'new head' ? /This integration changed/ : /Could not verify this version/,
+					),
+				).toBeVisible();
+				expect(button('Restore skill')).toBeDisabled();
+			}
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it('shows removed files and recreates only the old name after a rename across pages', async () => {
+		const renamed = { ...original, name: 'renamed' };
+		const old = { ...original, files: [{ path: 'assets/chart', base64: 'YQ==' }] };
+		const versions = vi.fn((url: string) =>
+			url.includes('cursor=older')
+				? ok({ items: [snapshot(1, [old])], next_cursor: null })
+				: ok({ items: [snapshot(3, [renamed]), snapshot(2, [renamed])], next_cursor: 'older' }),
+		);
+		const skillRevision = vi.fn(() => skillComparison(3, [old]));
+		const { user, calls } = await edit({
+			details: {
+				i_1: { ...integration, current_version: 3, config: { ...latest, skills: [renamed] } },
+			},
+			versions,
+			skillRevision,
+		});
+		await user.click(button('History'));
+		await user.click(await screen.findByRole('button', { name: 'Load older versions' }));
+		await user.selectOptions(await screen.findByLabelText('Skill history name'), 'legacy');
+		expect(versions).toHaveBeenCalledTimes(2);
+		expect(skillRevision).not.toHaveBeenCalled();
+		await user.click(button(/v2 · Removed/));
+		expect(await screen.findByText(/Removed or renamed/)).toBeVisible();
+		expect(screen.getByText('Removed')).toHaveTextContent('assets/chart');
+		expect(screen.queryByRole('button', { name: 'Preview restore' })).toBeNull();
+		await user.click(button(/v1 · Added/));
+		await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
+		expect(skillRevision.mock.calls).toEqual([[1]]);
+		await user.click(button('Restore skill'));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0].body).toMatchObject({ config: { ...latest, skills: [renamed, old] } });
+	});
+
+	it('blocks an older same-name preview if a version disappears during refresh', async () => {
+		const versions = vi
+			.fn()
+			.mockImplementationOnce(historyOptions().versions)
+			.mockImplementation(() =>
+				ok({ items: [snapshot(3, config.skills), snapshot(1, [original])], next_cursor: null }),
+			);
+		const { user, calls } = await edit({ ...historyOptions(), versions });
+		await previewOriginal(user);
+		await returnToTab();
+		expect(await screen.findByText(/Missing versions prevent/)).toBeVisible();
+		expect(button('Restore skill')).toBeDisabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('blocks restore if a comparison sees a newer head with the same version', async () => {
+		const { user } = await edit({
+			...historyOptions(),
+			skillRevision: () => skillComparison(3, [original], 'changed'),
+		});
+		await openSkillChange(user, /v1 · Added/);
+		expect(await screen.findByText(/This integration changed/)).toBeVisible();
+		expect(button('Preview restore')).toBeDisabled();
+	});
+
 	it('explains a deployment conflict reported at restore time', async () => {
 		const { user, calls } = await edit({
 			...historyOptions(),
@@ -1675,13 +1974,14 @@ describe('Agent context skills', () => {
 		const skills = Array.from({ length: 16 }, (_, i) => ({ name: `guide-${i}`, content: 'Guide' }));
 		const { user, calls } = await edit({
 			details: { i_1: { ...integration, current_version: 2, config: { skills } } },
+			skillRevision: () => skillComparison(2),
 			versions: () =>
 				ok({ items: [snapshot(2, skills), snapshot(1, [original])], next_cursor: null }),
 		});
 		await user.click(button('History'));
 		await user.selectOptions(await screen.findByLabelText('Skill history name'), 'legacy');
 		await user.click(button(/v1 · Added/));
-		expect(button('Preview restore')).toBeDisabled();
+		expect(await screen.findByRole('button', { name: 'Preview restore' })).toBeDisabled();
 		expect(screen.getByText(/limit of 16/)).toBeVisible();
 		expect(calls).toHaveLength(0);
 	});
@@ -1718,13 +2018,12 @@ describe('Agent context skills', () => {
 						next_cursor: null,
 					}),
 			});
-			await user.click(button('History'));
-			await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+			await openSkillChange(user, /v1 · Added/);
 			expect(
 				screen.getByText(missing ? /Missing versions prevent/ : /This name was reused/),
 			).toBeVisible();
 			if (missing) expect(screen.getByText('Unknown author')).toBeVisible();
-			expect(button('Preview restore')).toBeDisabled();
+			expect(await screen.findByRole('button', { name: 'Preview restore' })).toBeDisabled();
 			expect(calls).toHaveLength(0);
 		},
 	);
@@ -1738,6 +2037,8 @@ describe('Agent context skills', () => {
 				i_1: { ...integration, current_version: 3, config: { skills: [config.skills[1]] } },
 				other: { ...peer, config: { skills: [original] } },
 			},
+			skillRevision: () =>
+				skillComparison(3, [original, { name: 'report', content: 'Earlier report' }]),
 			versions: () =>
 				ok({
 					items: [
@@ -1751,7 +2052,7 @@ describe('Agent context skills', () => {
 		await user.click(button('History'));
 		await user.selectOptions(await screen.findByLabelText('Skill history name'), 'legacy');
 		await user.click(button(/v1 · Added/));
-		await user.click(button('Preview restore'));
+		await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
 		entries.push(peer);
 		await user.click(button('Restore skill'));
 		expect(await screen.findByText(/“peer” integration already uses/)).toBeVisible();
@@ -1760,30 +2061,48 @@ describe('Agent context skills', () => {
 		await user.click(button('Back'));
 		await user.selectOptions(screen.getByLabelText('Skill history name'), 'report');
 		await user.click(button(/v1 · Added/));
-		await user.click(button('Preview restore'));
+		await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
 		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent('Earlier report');
 		expect(button('Restore skill')).toBeEnabled();
 		expect(calls).toHaveLength(0);
 	});
 
-	it('previews and restores only the selected skill over unrelated changes using the opened ETag', async () => {
-		const { user, calls, search } = await edit(historyOptions());
-		await user.type(search, 'legacy{Enter}');
-		await user.click(button('History'));
-		expect(await screen.findByText('Original guide → No metadata')).toBeVisible();
-		await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
-		expect(screen.queryByRole('button', { name: /v3 ·/ })).toBeNull();
-		await user.click(button('Preview restore'));
-		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
-		expect(calls).toHaveLength(0);
-		await user.click(button('Restore skill'));
-		await waitFor(() => expect(calls).toHaveLength(1));
-		expect(calls[0].headers['if-match']).toBe('"3"');
-		expect(calls[0].body).toEqual({
-			config: { ...latest, skills: [original, config.skills[1]] },
-			change_note: 'Restored skill legacy from v1',
-		});
-	});
+	it.each(['"2026-10-01T00:00:00Z"', 'W/"2026-10-01T00:00:00Z"'])(
+		'previews and restores only the selected skill over unrelated changes using the opened ETag %s',
+		async (detailEtag) => {
+			const updatedAt = '2026-10-01T00:00:00Z';
+			const skillRevision = vi.fn((v: number) =>
+				skillComparison(3, v === 1 ? [original] : config.skills, updatedAt),
+			);
+			const { user, calls, search } = await edit({
+				...historyOptions(),
+				skillRevision,
+				detailEtag,
+				details: {
+					i_1: { ...integration, current_version: 3, updated_at: updatedAt, config: latest },
+				},
+			});
+			await user.type(search, 'legacy{Enter}');
+			await user.click(button('History'));
+			const edited = await screen.findByRole('button', { name: /v2 · Edited/ });
+			expect(skillRevision).not.toHaveBeenCalled();
+			await user.click(edited);
+			expect(await screen.findByText('Original guide → No metadata')).toBeVisible();
+			await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+			expect(skillRevision.mock.calls).toEqual([[1], [2]]);
+			expect(screen.queryByRole('button', { name: /v3 ·/ })).toBeNull();
+			await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
+			expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+			expect(calls).toHaveLength(0);
+			await user.click(button('Restore skill'));
+			await waitFor(() => expect(calls).toHaveLength(1));
+			expect(calls[0].headers['if-match']).toBe(detailEtag);
+			expect(calls[0].body).toEqual({
+				config: { ...latest, skills: [original, config.skills[1]] },
+				change_note: 'Restored skill from v1',
+			});
+		},
+	);
 
 	it('can recreate a removed skill and stops on a concurrent update', async () => {
 		const user = setupUser();
@@ -1811,7 +2130,7 @@ describe('Agent context skills', () => {
 		await user.click(await screen.findByRole('button', { name: 'History' }));
 		expect(await screen.findByRole('button', { name: /v2 · Removed/ })).toBeVisible();
 		await user.click(button(/v1 · Added/));
-		await user.click(button('Preview restore'));
+		await user.click(await screen.findByRole('button', { name: 'Preview restore' }));
 		expect(screen.getByText(/Recreate/)).toBeVisible();
 		await user.click(button('Restore skill'));
 		expect(await screen.findByText(/This integration changed/)).toBeVisible();
@@ -1825,9 +2144,8 @@ describe('Agent context skills', () => {
 	it('does not restore over an unsaved draft', async () => {
 		const { user, calls } = await edit(historyOptions());
 		await user.type(screen.getByLabelText('Instructions'), '!');
-		await user.click(button('History'));
-		await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
-		expect(button('Preview restore')).toBeDisabled();
+		await openSkillChange(user, /v1 · Added/);
+		expect(await screen.findByRole('button', { name: 'Preview restore' })).toBeDisabled();
 		expect(screen.getByText(/Save or discard your draft/)).toBeVisible();
 		expect(calls).toHaveLength(0);
 	});
@@ -2440,9 +2758,26 @@ describe('OrgIntegrationsDialog', () => {
 		kinds: [agentKind],
 		orgEntries: [agent],
 		details: { i_1: { ...agent, config: { skills } } },
+		skillRevision: () => skillComparison(2, [original], agent.updated_at),
 		versions: () =>
 			ok({ items: [snapshot(2, skills), snapshot(1, [original])], next_cursor: null }),
 	};
+
+	it('hides an org preview when access to the comparison is revoked', async () => {
+		const user = setupUser();
+		const skillRevision = vi
+			.fn()
+			.mockImplementationOnce(agentOptions.skillRevision)
+			.mockImplementation(denied);
+		const { calls } = setupOrg({ ...agentOptions, inventory: () => scan(agent), skillRevision });
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		await screen.findByText(/Alpha/);
+		await previewOriginal(user);
+		await returnToTab();
+		expect(await screen.findByText(/no longer have access/)).toBeVisible();
+		expect(screen.queryByLabelText('Full SKILL.md')).toBeNull();
+		expect(calls).toHaveLength(0);
+	});
 
 	it('explains both chat and sandbox timing for Agent context, including emergency disable', async () => {
 		const user = setupUser();

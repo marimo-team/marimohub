@@ -32,6 +32,7 @@ import type {
 	TestIntegrationRequest,
 } from '@marimo-hub/core';
 import {
+	authorizationService,
 	assertProjectActionOn,
 	assertProjectRole,
 	assertDeploymentAction,
@@ -59,6 +60,7 @@ import {
 	paginate,
 	PaginationQuery,
 } from '../pagination';
+import { withRequestMemo } from '../requestMemo';
 import { appendAudit } from '../log';
 import { requireIntegrations } from '../integrations/browse';
 import { makeObjectBrowseContext } from '../integrations/objectBrowseContext';
@@ -182,19 +184,11 @@ const IntegrationDetailSchema = IntegrationEntrySchema.extend({
 	change_note: z.string().optional(),
 }).openapi('IntegrationDetail');
 
-const VersionQuery = PaginationQuery.extend({
-	include_skills: z.literal('true').optional().openapi({
-		description:
-			'Include Agent context skill snapshots (managers only, up to four versions per page).',
-	}),
-});
-
-function versionPage(query: z.infer<typeof VersionQuery>) {
-	const includeSkills = query.include_skills === 'true';
+function versionPage(query: z.infer<typeof PaginationQuery>, canManage: boolean) {
 	return {
-		limit: Math.min(query.limit ?? DEFAULT_PAGE_SIZE, includeSkills ? 4 : MAX_PAGE_SIZE),
+		limit: Math.min(query.limit ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE),
 		cursor: query.cursor,
-		includeSkills,
+		canManage,
 	};
 }
 
@@ -202,10 +196,13 @@ const IntegrationVersionSchema = z
 	.object({
 		version: z.number().int().positive(),
 		kind_schema_version: z.number().int().positive(),
-		skills: AgentSkillsSchema.openapi({
-			description:
-				'An empty array means no skills. Omitted if the snapshot is unavailable or was not requested.',
-		}),
+		skill_index: z
+			.array(z.object({ name: z.string(), digest: z.string() }))
+			.nullable()
+			.optional()
+			.describe(
+				'Agent context managers only. Names and content digests including supporting files. Empty when no skills were saved, null for unavailable metadata.',
+			),
 		created_by: z.string().min(1),
 		created_at: utcTimestamp(),
 		change_note: z.string().optional(),
@@ -440,8 +437,8 @@ const listIntegrationVersions = createRoute({
 	path: '/projects/{pid}/integrations/{iid}/versions',
 	operationId: 'integrations.project.versions',
 	tags: ['Integrations'],
-	summary: "List an integration's config versions (metadata by default)",
-	request: { params: IntegrationIdParam, query: VersionQuery },
+	summary: "List an integration's config versions (metadata only)",
+	request: { params: IntegrationIdParam, query: PaginationQuery },
 	responses: {
 		200: jsonContent(
 			z.object({
@@ -606,7 +603,7 @@ const listOrgIntegrationVersions = createRoute({
 	operationId: 'integrations.org.versions',
 	tags: ['Integrations'],
 	summary: "List an org-wide integration's config versions (requires org-integration.manage)",
-	request: { params: OrgIntegrationIdParam, query: VersionQuery },
+	request: { params: OrgIntegrationIdParam, query: PaginationQuery },
 	responses: {
 		200: jsonContent(
 			z.object({
@@ -992,14 +989,27 @@ app.openapi(listIntegrationVersions, async (c) => {
 	const { pid, iid } = c.req.valid('param');
 	const query = c.req.valid('query');
 	const integrations = requireIntegrations(deps);
-	await assertProjectRole(
+	const project = await assertProjectRole(
 		deps.services.projects,
 		pid,
 		user,
-		query.include_skills ? 'integration.manage' : 'integration.read',
+		'integration.read',
 		deps,
 	);
-	const page = await integrations.listVersions(pid, iid, versionPage(query));
+	const access = await authorizationService(deps).authorize(user, 'integration.manage', {
+		kind: 'project',
+		project,
+	});
+	const page = await integrations.listVersions(pid, iid, versionPage(query, access.allowed));
+	if (page.items.some((item) => item.skill_index !== undefined))
+		await assertProjectRole(
+			deps.services.projects,
+			pid,
+			user,
+			'integration.manage',
+			withRequestMemo(deps),
+		);
+	c.header('Cache-Control', 'private, no-store');
 	return c.json({ success: true, data: page }, 200);
 });
 
@@ -1260,13 +1270,18 @@ app.openapi(listOrgIntegrationVersions, async (c) => {
 	const { iid } = c.req.valid('param');
 	const query = c.req.valid('query');
 	const integrations = requireOrgIntegrations(deps);
-	await assertDeploymentAction(
-		c.get('user'),
-		'org-integration.manage',
-		deps,
-		'Requires org-integration.manage',
-	);
-	const page = await integrations.listVersions(iid, versionPage(query));
+	const authorize = (access: ApiDeps) =>
+		assertDeploymentAction(
+			c.get('user'),
+			'org-integration.manage',
+			access,
+			'Requires org-integration.manage',
+		);
+	await authorize(deps);
+	const page = await integrations.listVersions(iid, versionPage(query, true));
+	if (page.items.some((item) => item.skill_index !== undefined))
+		await authorize(withRequestMemo(deps));
+	c.header('Cache-Control', 'private, no-store');
 	return c.json({ success: true, data: page }, 200);
 });
 

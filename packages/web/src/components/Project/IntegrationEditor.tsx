@@ -461,6 +461,7 @@ function EditorForm(props: EditorFormProps) {
 								scope,
 								id: entryId,
 								version,
+								updatedAt: entry.updated_at,
 								etag,
 								config: initialConfig,
 								skills: savedSkills,

@@ -1,12 +1,10 @@
 import type { IntegrationVersion } from '@marimo-hub/client';
-import { sameSkill, replaceSkill } from '@/lib/agentSkills';
+import { replaceSkill } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
 
 export interface SkillChange {
 	record: IntegrationVersion;
 	kind: 'Added' | 'Edited' | 'Removed' | 'Snapshot';
-	before?: Skill;
-	after?: Skill;
 	nameReused: boolean;
 	newerGap: boolean;
 }
@@ -17,25 +15,22 @@ export function skillChanges(records: IntegrationVersion[], name: string, hasMor
 	let nameReused = false;
 	for (const [index, record] of records.entries()) {
 		const previous = records[index + 1];
-		if (!record.skills) {
+		if (!record.skill_index) {
 			incomplete = true;
 			continue;
 		}
-		const after = record.skills.find((s) => s.name === name);
-		if (record.version > 1 && (!previous?.skills || previous.version !== record.version - 1)) {
+		const after = record.skill_index.find((s) => s.name === name);
+		if (record.version > 1 && (!previous?.skill_index || previous.version !== record.version - 1)) {
 			// Wait for the next page before attributing a change to its boundary version.
 			if (!previous && hasMore) continue;
-			if (after)
-				changes.push({ record, kind: 'Snapshot', after, nameReused, newerGap: incomplete });
+			if (after) changes.push({ record, kind: 'Snapshot', nameReused, newerGap: incomplete });
 			incomplete = true;
 			continue;
 		}
-		const before = previous?.skills?.find((s) => s.name === name);
-		if (sameSkill(before, after)) continue;
+		const before = previous?.skill_index?.find((s) => s.name === name);
+		if (before?.digest === after?.digest) continue;
 		changes.push({
 			record,
-			before,
-			after,
 			nameReused,
 			newerGap: incomplete,
 			kind: !after ? 'Removed' : before ? 'Edited' : 'Added',
