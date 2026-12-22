@@ -1,10 +1,10 @@
 import { visit, parseDocument, isMap } from 'yaml';
 import type { Document } from 'yaml';
 import { z } from 'zod';
+import { MAX_SKILL_BYTES } from '../../constants';
+export { MAX_SKILLS, MAX_SKILL_BYTES } from '../../constants';
 export { toBase64 } from '../../internal/base64url';
 
-export const MAX_SKILLS = 16;
-export const MAX_SKILL_BYTES = 64 * 1024;
 export const MAX_SKILL_FILES = 32;
 export const MAX_SUPPORT_BYTES = 512 * 1024;
 export const MAX_SUPPORT_FILE_BYTES = 256 * 1024;

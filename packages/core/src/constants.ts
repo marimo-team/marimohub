@@ -125,6 +125,9 @@ export const MAX_REQUEST_BYTES = 10 * 1024 * 1024; // 10MB
 
 export const MAX_RESOLVED_USERS = 100;
 
+export const MAX_SKILLS = 16;
+export const MAX_SKILL_BYTES = 64 * 1024;
+
 /**
  * Max concurrent object reads when a service scans a prefix (list-then-get-each).
  * Object storage handles high request concurrency well, so this turns an N-round-

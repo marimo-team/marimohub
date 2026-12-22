@@ -1,6 +1,7 @@
 import { exceedsSupportLimit } from '@marimo-hub/core/skill-bundle';
-import { MAX_SKILLS, skillErrors, sameSkill, replaceSkill } from '@/lib/agentSkills';
+import { MAX_SKILLS, sameSkill, replaceSkill } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
+import { skillErrors } from './skillValidation';
 import type { SkillSource } from './discoverSkills';
 import { renameSkill } from './frontmatter';
 

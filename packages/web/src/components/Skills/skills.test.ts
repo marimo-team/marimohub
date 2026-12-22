@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { inspectSkill, renameSkill } from './frontmatter';
-import { nextSkillName, skillErrors } from '@/lib/agentSkills';
+import { nextSkillName } from '@/lib/agentSkills';
+import { skillErrors } from './skillValidation';
 
 describe('skill validation', () => {
 	it('checks reserved, invalid and duplicate names even when the list is filtered', () => {
@@ -21,6 +22,20 @@ describe('skill validation', () => {
 		expect(skillErrors(skills)).toMatchObject({
 			skills: expect.stringContaining('16'),
 			'skills[0].content': expect.stringContaining('64 KiB'),
+		});
+	});
+
+	it.each([
+		'name: [',
+		'hooks: {}',
+		'allowed-tools: Read',
+		'name: &name report\ndescription: *name',
+	])('rejects unsafe bundle frontmatter while preserving manual skills: %s', (yaml) => {
+		const skill = { name: 'report', content: `---\n${yaml}\n---\n# Report` };
+		const files = [{ path: 'references/data.md', base64: 'YQ==' }];
+		expect(skillErrors([skill])).toEqual({});
+		expect(skillErrors([{ ...skill, files }])).toEqual({
+			'skills[0].content': expect.stringContaining('YAML'),
 		});
 	});
 

@@ -22,15 +22,9 @@ import {
 	useUpdateIntegration,
 } from '@/api/hooks';
 import type { IntegrationsScope } from '@/api/hooks';
-import {
-	isSkillList,
-	compareSkills,
-	skillErrors,
-	MAX_SKILLS,
-	newSkill,
-	nextSkillName,
-} from '@/lib/agentSkills';
+import { isSkillList, compareSkills, MAX_SKILLS, newSkill, nextSkillName } from '@/lib/agentSkills';
 import type { SavedSkills, Skill } from '@/lib/agentSkills';
+import { skillErrors } from '@/components/Skills/skillValidation';
 import type { HistoryContext } from '@/components/Skills/SkillHistoryDialog';
 import { ApiRequestError } from '@/api/client';
 import { SqlReadinessChecklist } from './SqlReadinessChecklist';

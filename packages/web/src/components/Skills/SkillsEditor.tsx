@@ -15,10 +15,10 @@ import {
 	MAX_SKILL_BYTES,
 	newSkill,
 	nextSkillName,
-	skillErrors,
 	skillBytes,
 } from '@/lib/agentSkills';
 import type { Skill } from '@/lib/agentSkills';
+import { skillErrors } from './skillValidation';
 
 interface SkillsEditorProps {
 	history?: HistoryContext;
