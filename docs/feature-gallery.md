@@ -17,7 +17,7 @@ App-only users open the app gallery.
 
 Within a project, the sidebar links to **Notebooks**, **Members**, and **Integrations**.
 Managers also see **Alerts** when [project alerts](./project-alerts.md) are enabled.
-**Data**, **Jobs**, and **Search** appear when available for your deployment and role.
+**Chat**, **Data**, **Jobs**, and **Search** appear when available for your deployment and role.
 The **Integrations** page also contains the [Cloud access](./environment-and-access.md) button.
 On small screens, the navigation button opens the sidebar.
 
@@ -46,6 +46,23 @@ When search is enabled, find notebooks, saved code, outputs, and data in accessi
   </a>
   <figcaption>Results include the project, resource type, and a highlighted snippet.</figcaption>
 </figure>
+
+## Project chat
+
+Open [Chat](./ai.md#project-chat) in a project and choose **+ (Add context)**.
+For a monthly revenue review, pin the [SQL file from GitHub](./ai.md#github-repositories-in-chat)
+that defines net revenue and select a [skill](./ai.md#chat-skills) with your team's reporting rules.
+Use [MCP servers](./ai.md#mcp-servers-in-chat) to check which tools Chat can call in this conversation.
+
+<figure class="doc-screenshot">
+  <a href="/screenshots/chat-context.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: Chat message with a GitHub file and a skill (new tab)">
+    <img src="/screenshots/chat-context.png" alt="Chat composer with monthly_revenue_by_region.sql and the monthly-review skill selected for a forecast comparison" width="804" height="174" loading="lazy" decoding="async" />
+  </a>
+  <figcaption>The skill applies to this message. The file stays pinned to the same commit across messages.</figcaption>
+</figure>
+
+Your conversation is private. Project managers can [save a workflow as a skill](./ai.md#save-a-workflow-as-a-skill)
+to share the instructions with the project.
 
 ## Creating notebooks
 

@@ -1,5 +1,5 @@
 ---
-description: Configure a server-managed OpenAI-compatible provider for notebook AI features.
+description: Configure managed AI for notebook assistants and project chat with skills, GitHub files, and MCP tools.
 ---
 
 # Managed AI
@@ -95,8 +95,16 @@ if the notebook session remains active.
 
 ## Project chat
 
-With managed AI enabled, users can start conversations on the project's **Chat** page.
-Only the person who starts a conversation can read or change it. Service accounts cannot use chat.
+Configure a [provider](#configuration) and choose [models](#model-selection) that
+support tool calling. Leave `MARIMOHUB_AI_CHAT` set to `on` (the default).
+Open **Chat** in the project sidebar. Only the person who starts a conversation
+can read or change it. Service accounts cannot use chat.
+
+Use **+ (Add context)** beside the message box to combine instructions, source files, and tools.
+
+- Choose [Skills](#chat-skills) to apply reusable instructions to your next message.
+- Choose [GitHub repository](#github-repositories-in-chat) to pin read-only files at a specific commit.
+- Open [MCP servers](#mcp-servers-in-chat) to choose which servers Chat can use in this conversation.
 
 New conversations use the deployment default. The composer shows a picker only
 when alternatives are configured. Sending or resuming saves the selection for
@@ -152,8 +160,7 @@ Saved tasks retain limited results with credentials masked so the model can resu
 | `MARIMOHUB_AI_CHAT_TASK_TIMEOUT_SECONDS`       | `300`   | Wall-clock budget for one reply, including tool calls (30–900).     |
 | `MARIMOHUB_AI_CHAT_PERMISSION_TIMEOUT_SECONDS` | `300`   | How long a consent card waits before the call is skipped (30–900).  |
 
-Choose models that support tool calling. The Workers example has no chat model
-and hides the Chat page.
+The Workers example has no chat model and hides the Chat page.
 
 Set `MARIMOHUB_AI_MAX_TOKENS` to an output budget all selected models support
 (default 8,192 per chat call, maximum 65,536). For direct OpenAI requests, the
@@ -166,6 +173,13 @@ Choose **+ (Add context) → GitHub repository**. [Connect GitHub](./syncing.md#
 enter `owner/repository` or a GitHub URL, then select a branch or enter a full
 commit SHA. Choose up to eight files or folders, or **Pin entire repository**.
 Chat can read files up to 32 folders deep.
+
+<figure class="doc-screenshot doc-screenshot--narrow">
+  <a href="/screenshots/chat-github-path.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: Pin a GitHub file in Chat (new tab)">
+    <img src="/screenshots/chat-github-path.png" alt="GitHub repository picker with monthly_revenue_by_region.sql selected at commit c40d82a" width="510" height="445" loading="lazy" decoding="async" />
+  </a>
+  <figcaption>Choose individual paths to limit which files Chat can read. Leaving all paths unchecked selects the entire repository.</figcaption>
+</figure>
 
 Each private chat keeps up to four pins across reloads. The commit shown on
 a chip stays fixed when the branch moves. Remove the chip to stop using it,
@@ -187,6 +201,16 @@ edit files, push or publish.
 ### MCP servers in chat
 
 Choose **+ (Add context) → MCP servers** to search by server or tool name.
+Open a server to see its tools. If the list is empty, check the
+[endpoint and allowed tool names](./integrations.md#mcp-server).
+
+<figure class="doc-screenshot doc-screenshot--narrow">
+  <a href="/screenshots/chat-mcp-tools.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: MCP server tools in Chat (new tab)">
+    <img src="/screenshots/chat-mcp-tools.png" alt="The experiments server lists three tools and offers Exclude from this chat" width="510" height="622" loading="lazy" decoding="async" />
+  </a>
+  <figcaption>Exclude a server for one conversation without changing the shared integration.</figcaption>
+</figure>
+
 **Exclude from this chat** skips the server during discovery and blocks calls,
 including on resumed tasks. Exclusions stay with this conversation even if a
 manager disables and re-enables the server. Select **Include in this chat** to
@@ -215,7 +239,11 @@ as `exclude_mcp_server` when creating a conversation, or send
 
 ### Chat skills
 
-Choose **+ (Add context) → Skills**, open a result and select **Use skill**.
+A skill is a set of instructions in a `SKILL.md` file. For example, a monthly
+review skill can tell Chat how to group revenue and which variances to flag.
+
+Choose **+ (Add context) → Skills**. Search across integrations or browse by
+source. Open a result and select **Use skill**.
 Or type `/`, use the arrow keys and press Enter. Escape keeps the text.
 Select up to 16 skills per message. Click a chip to remove it.
 
@@ -235,6 +263,13 @@ bundled files and shared settings. It does not require opting in to assistant ed
 3. Confirm your review and choose **Save skills** to share with everyone in the
    project. Chat checks manager access again. **Cancel** leaves the project unchanged.
 4. Choose **Use** to add the saved skill to your next message without sending it.
+
+<figure class="doc-screenshot doc-screenshot--narrow">
+  <a href="/screenshots/chat-save-skill.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: Review a skill draft before sharing it (new tab)">
+    <img src="/screenshots/chat-save-skill.png" alt="Save as skill dialog showing similar skills and editable instructions for comparing regional revenue with forecasts" width="670" height="734" loading="lazy" decoding="async" />
+  </a>
+  <figcaption>Keep reusable steps such as the 5% threshold. Remove private details before saving the skill to the project.</figcaption>
+</figure>
 
 #### Manage skills
 
@@ -302,15 +337,25 @@ no permission.
 
 #### Review an assistant edit
 
-When `access.chat_writable` is true, ask Chat to update an existing project skill.
-The `propose_skill_update` tool requires an [opted-in integration](./integrations.md#chat-updates)
-and permission to read and manage it. Org and deployment skills are read-only in Chat.
+As a project manager, [enable updates](./integrations.md#chat-updates) for the
+integration that owns the skill. Then ask Chat for a specific change, such as
+“Update the revenue-reports skill to use fiscal quarters and label the currency.”
+Org and deployment skills are read-only in Chat.
 
 Check the source, reason, and full `SKILL.md` diff (up to 64 KiB per file).
 The change affects everyone in the project. Choose **Reject**, **Edit**, or
 **Approve update**. After editing, select **Review changes** to see the new diff.
 Approval applies once to the exact text shown. Editing keeps the original deadline.
 
+<figure class="doc-screenshot">
+  <a href="/screenshots/chat-skill-review.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: Review a proposed skill update (new tab)">
+    <img src="/screenshots/chat-skill-review.png" alt="Proposed change to revenue-reports replacing monthly grouping with fiscal quarters and adding currency labels" width="759" height="392" loading="lazy" decoding="async" />
+  </a>
+  <figcaption>Check which integration and version the proposal changes before you reject, edit, or approve it.</figcaption>
+</figure>
+
+The `propose_skill_update` tool requires permission to read and manage the
+integration. The skill catalog reports eligibility in `access.chat_writable`.
 To answer a skill review, use
 `POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review`.
 Only the conversation owner can view or answer the review. The credential used

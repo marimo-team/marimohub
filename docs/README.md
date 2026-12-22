@@ -33,7 +33,7 @@ Every deployment picks storage, compute, and auth.
 - [App pools](./app-pools.md) - configure capacity, sticky routing, version rollover, and cleanup.
 - [Notebook jobs](./jobs.md) - run notebooks headlessly on a schedule or on
   demand, with run history.
-- [Managed AI](./ai.md) - server-managed AI keys for notebook assistants.
+- [Managed AI](./ai.md) - configure notebook assistants and [project chat](./ai.md#project-chat) with shared skills, GitHub files, and MCP tools.
 - [Environment & cloud access](./environment-and-access.md) - choose integration configuration or federated cloud access.
 - [Integrations](./integrations.md) - databases, warehouses, query engines,
   PyIceberg catalogs, object storage, ML platforms,
