@@ -27,9 +27,16 @@ const SECRET_RESOLUTION_CONCURRENCY = 8;
 export type ManagedStoredSecretValue = {
 	$secret: { kind: 'managed'; envelope: SecretEnvelope };
 };
-export type ReferenceSecretValue = {
-	$secret: { kind: 'reference'; backend: string; locator: string };
-};
+const reference = z.object({
+	kind: z.literal('reference'),
+	backend: z.string().min(1),
+	locator: z.string().min(1),
+});
+export const SecretReplacement = z.union([
+	z.string().min(1),
+	z.strictObject({ $secret: reference.strict() }),
+]);
+export type ReferenceSecretValue = { $secret: z.infer<typeof reference> };
 export type StoredSecretValue = ManagedStoredSecretValue | ReferenceSecretValue;
 export type RedactedSecretValue = { $secret: { kind: 'managed'; set: true } };
 
@@ -52,15 +59,11 @@ export function isKeepMarker(value: unknown): boolean {
 }
 
 export function isReferenceSecret(value: unknown): value is ReferenceSecretValue {
-	if (!isSecretBox(value)) return false;
-	const inner = asRecord(value.$secret);
-	return (
-		inner?.kind === 'reference' &&
-		typeof inner.backend === 'string' &&
-		inner.backend.length > 0 &&
-		typeof inner.locator === 'string' &&
-		inner.locator.length > 0
-	);
+	return isSecretBox(value) && reference.safeParse(value.$secret).success;
+}
+
+export function isSecretReplacement(value: unknown): value is z.infer<typeof SecretReplacement> {
+	return typeof value === 'string' || isReferenceSecret(value);
 }
 
 function isManagedStoredSecret(value: unknown): value is ManagedStoredSecretValue {
@@ -226,7 +229,7 @@ export function parseAuthoringWithPlaceholders(options: {
 			const value = getAt(sanitized, concrete);
 			if (value === '')
 				throw new ValidationError(`Secret field "${dotted(concrete)}" must not be empty.`);
-			if (typeof value === 'string' || isKeepMarker(value) || isReferenceSecret(value)) {
+			if (isKeepMarker(value) || isSecretReplacement(value)) {
 				setAt(sanitized, concrete, PLACEHOLDER);
 			} else if (value !== undefined) {
 				// Anything else (e.g. a forged stored envelope) is rejected outright.

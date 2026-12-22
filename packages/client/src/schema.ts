@@ -3046,7 +3046,7 @@ export interface paths {
 		};
 		get?: never;
 		put?: never;
-		/** Start a private connection setup request */
+		/** Start a private handoff or get connection setup instructions */
 		post: operations['integration-setup.start'];
 		delete?: never;
 		options?: never;
@@ -3071,23 +3071,6 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
-	'/api/v1/projects/{pid}/integration-setup/{request_id}/save': {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get?: never;
-		put?: never;
-		/** Submit a connection once (manager only) */
-		post: operations['integration-setup.save'];
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
 	'/api/v1/integrations/inventory': {
 		parameters: {
 			query?: never;
@@ -3097,7 +3080,7 @@ export interface paths {
 		};
 		/**
 		 * List connections across accessible projects
-		 * @description Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals and kind counts span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.
+		 * @description Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.
 		 */
 		get: operations['integrations.inventory.list'];
 		put?: never;
@@ -6513,12 +6496,6 @@ export interface components {
 			coverage: {
 				partial: boolean;
 				projects_scanned: number;
-			};
-			facets: {
-				kinds: {
-					kind: string;
-					count: number;
-				}[];
 			};
 		};
 		IntegrationInventoryRow: {
@@ -23443,6 +23420,11 @@ export interface operations {
 						[key: string]: unknown;
 					};
 					change_note?: string;
+					/**
+					 * Format: uuid
+					 * @description Submit a private setup once for the same user, project and kind. Check setup status after an uncertain response.
+					 */
+					setup_request_id?: string;
 				};
 			};
 		};
@@ -23496,6 +23478,15 @@ export interface operations {
 					'application/json': components['schemas']['ErrorResponse'];
 				};
 			};
+			/** @description Conflict */
+			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
 			/** @description Request body too large */
 			413: {
 				headers: {
@@ -23508,6 +23499,17 @@ export interface operations {
 			/** @description Validation error */
 			422: {
 				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Resource limit reached */
+			429: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
 					[name: string]: unknown;
 				};
 				content: {
@@ -28319,7 +28321,29 @@ export interface operations {
 			};
 		};
 		responses: {
-			/** @description Setup request */
+			/** @description Copy a manager request or open the editor directly in Data */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data:
+							| {
+									/** @enum {string} */
+									status: 'manager_required';
+									manager_request: string;
+							  }
+							| {
+									/** @enum {string} */
+									status: 'direct';
+							  };
+					};
+				};
+			};
+			/** @description Private chat or MCP setup request */
 			201: {
 				headers: {
 					[name: string]: unknown;
@@ -28442,137 +28466,6 @@ export interface operations {
 		responses: {
 			/** @description Setup status */
 			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: components['schemas']['IntegrationSetup'];
-					};
-				};
-			};
-			/** @description Bad request */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Authentication required */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Access forbidden */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Not found */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Conflict */
-			409: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Request body too large */
-			413: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Validation error */
-			422: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Resource limit reached */
-			429: {
-				headers: {
-					/** @description Seconds to wait before retrying. */
-					'Retry-After': string;
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Internal server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Service unavailable */
-			503: {
-				headers: {
-					/** @description Seconds to wait before retrying. */
-					'Retry-After': string;
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-		};
-	};
-	'integration-setup.save': {
-		parameters: {
-			query?: never;
-			header?: never;
-			path: {
-				pid: string;
-				request_id: string;
-			};
-			cookie?: never;
-		};
-		requestBody: {
-			content: {
-				'application/json': {
-					/** @example prod */
-					name: string;
-					config: {
-						[key: string]: unknown;
-					};
-				};
-			};
-		};
-		responses: {
-			/** @description Connection saved */
-			201: {
 				headers: {
 					[name: string]: unknown;
 				};

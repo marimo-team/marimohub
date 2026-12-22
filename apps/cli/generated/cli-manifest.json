@@ -1104,60 +1104,11 @@
 			"accepts_idempotency_key": false
 		},
 		{
-			"id": "integration-setup.save",
-			"command": ["integration-setup", "save"],
-			"method": "POST",
-			"path": "/api/v1/projects/{pid}/integration-setup/{request_id}/save",
-			"summary": "Submit a connection once (manager only)",
-			"parameters": [
-				{
-					"name": "pid",
-					"cli_name": "pid",
-					"in": "path",
-					"required": true,
-					"value_type": "string",
-					"repeatable": false
-				},
-				{
-					"name": "request_id",
-					"cli_name": "request-id",
-					"in": "path",
-					"required": true,
-					"value_type": "string",
-					"repeatable": false
-				}
-			],
-			"body": {
-				"required": true,
-				"properties": [
-					{
-						"name": "config",
-						"cli_name": "config",
-						"required": true,
-						"value_type": "object",
-						"repeatable": false
-					},
-					{
-						"name": "name",
-						"cli_name": "name",
-						"required": true,
-						"value_type": "string",
-						"repeatable": false
-					}
-				]
-			},
-			"destructive": false,
-			"paginated": false,
-			"response_kind": "json",
-			"accepts_if_match": false,
-			"accepts_idempotency_key": false
-		},
-		{
 			"id": "integration-setup.start",
 			"command": ["integration-setup", "start"],
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/integration-setup",
-			"summary": "Start a private connection setup request",
+			"summary": "Start a private handoff or get connection setup instructions",
 			"parameters": [
 				{
 					"name": "pid",
@@ -1199,7 +1150,7 @@
 			"method": "GET",
 			"path": "/api/v1/integrations/inventory",
 			"summary": "List connections across accessible projects",
-			"description": "Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals and kind counts span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.",
+			"description": "Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.",
 			"parameters": [
 				{
 					"name": "cursor",
@@ -2929,6 +2880,14 @@
 						"name": "name",
 						"cli_name": "name",
 						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "setup_request_id",
+						"cli_name": "setup-request-id",
+						"required": false,
+						"description": "Submit a private setup once for the same user, project and kind. Check setup status after an uncertain response.",
 						"value_type": "string",
 						"repeatable": false
 					}

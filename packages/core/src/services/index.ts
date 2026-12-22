@@ -232,7 +232,7 @@ export type {
 	RenderInput,
 	RenderOutput,
 } from './integrations/sdk';
-export { SECRET_MARK, zSecret } from './integrations/secretFields';
+export { SECRET_MARK, SecretReplacement, zSecret } from './integrations/secretFields';
 export {
 	assertValidIntegrationName,
 	INTEGRATIONS_DIR,

@@ -859,10 +859,12 @@ it('requires reselection after restoring only a supporting file from Chat histor
 		version: 2,
 		versions: (url) =>
 			url.endsWith('/versions/1')
-				? jsonOk(
-						{ current_version: 2, updated_at: entry.updated_at, selected: { skills: [before] } },
-						{ headers: { etag: '"comparison"' } },
-					)
+				? jsonOk({
+						etag: '"comparison"',
+						current_version: 2,
+						updated_at: entry.updated_at,
+						selected: { skills: [before] },
+					})
 				: jsonOk({
 						items: [bundledSkill, before].map((skill, index) => ({
 							version: 2 - index,

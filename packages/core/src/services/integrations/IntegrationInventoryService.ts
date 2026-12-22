@@ -130,7 +130,6 @@ export class IntegrationInventoryService {
 		});
 
 		const rows = new Map<string, InventoryRow>();
-		const kinds = new Map<string, number>();
 		for (const { project, entries } of covered) {
 			const projectName = displayName(project.name);
 			for (const { id, scope, name, kind, enabled, updated_at, shadowed } of entries) {
@@ -139,7 +138,6 @@ export class IntegrationInventoryService {
 				if (!row) {
 					row = { id, scope, name, kind, enabled, updated_at, projects: [] };
 					rows.set(key, row);
-					kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
 				}
 				row.projects.push({
 					project_id: project.id,
@@ -154,7 +152,6 @@ export class IntegrationInventoryService {
 				partial,
 				projects_scanned: covered.length,
 			},
-			facets: { kinds: Array.from(kinds, ([kind, count]) => ({ kind, count })) },
 		};
 	}
 }

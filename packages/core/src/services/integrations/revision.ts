@@ -18,6 +18,7 @@ import {
 	findStraySecretBoxes,
 	getAt,
 	isReferenceSecret,
+	isSecretReplacement,
 	parseStoredWithPlaceholders,
 	REDACTED_SECRET,
 	setAt,
@@ -266,11 +267,7 @@ export async function prepareRevision(
 						slot.concrete,
 						isReferenceSecret(slot.previous) ? slot.previous : REDACTED_SECRET,
 					);
-				} else if (
-					slot &&
-					typeof action === 'object' &&
-					(typeof action.value === 'string' || isReferenceSecret(action.value))
-				) {
+				} else if (slot && typeof action === 'object' && isSecretReplacement(action.value)) {
 					setAt(config, slot.concrete, action.value);
 				} else
 					throw new ValidationError('Invalid credential choice. Review the selected revision.');

@@ -5,7 +5,7 @@ import {
 } from '../integrations/management';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { createRoute, z } from '@hono/zod-openapi';
-import { BadRequestError } from '@marimo-hub/core';
+import { BadRequestError, SecretReplacement } from '@marimo-hub/core';
 import type { ProjectId } from '@marimo-hub/core';
 import type { Context } from 'hono';
 import {
@@ -55,20 +55,11 @@ const comparison = z
 		),
 	})
 	.openapi('IntegrationComparison');
-const replacement = z.strictObject({
-	value: z.union([
-		z.string().min(1),
-		z.strictObject({
-			$secret: z.strictObject({
-				kind: z.literal('reference'),
-				backend: z.string().min(1),
-				locator: z.string().min(1),
-			}),
-		}),
-	]),
-});
 const restore = z.strictObject({
-	credentials: z.record(z.string(), z.union([z.enum(['keep', 'clear']), replacement])),
+	credentials: z.record(
+		z.string(),
+		z.union([z.enum(['keep', 'clear']), z.strictObject({ value: SecretReplacement })]),
+	),
 });
 const compareOptions = {
 	method: 'get' as const,

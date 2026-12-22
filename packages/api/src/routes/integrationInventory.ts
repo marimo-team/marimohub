@@ -48,9 +48,6 @@ const InventoryPage = z
 			partial: z.boolean(),
 			projects_scanned: z.number().int().nonnegative(),
 		}),
-		facets: z.object({
-			kinds: z.array(z.object({ kind: z.string(), count: z.number().int().positive() })),
-		}),
 	})
 	.openapi('IntegrationInventoryPage');
 
@@ -63,7 +60,7 @@ app.openapi(
 		tags: ['Integrations'],
 		summary: 'List connections across accessible projects',
 		description:
-			'Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals and kind counts span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.',
+			'Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.',
 		request: {
 			query: PaginationQuery.extend({
 				project_id: ProjectIdSchema.transform(ProjectId.parse).optional(),
@@ -90,7 +87,7 @@ app.openapi(
 			requireIntegrations(deps),
 			authorizationService(deps),
 		);
-		const { rows, coverage, facets } = await inventory.list(
+		const { rows, coverage } = await inventory.list(
 			c.get('user'),
 			query.project_id,
 			c.req.raw.signal,
@@ -101,10 +98,7 @@ app.openapi(
 			tiebreak: (row) => (row.scope === 'org' ? 'org' : row.projects[0].project_id),
 		});
 		c.header('Cache-Control', 'private, no-store');
-		return c.json(
-			{ success: true as const, data: { ...page, total: rows.length, coverage, facets } },
-			200,
-		);
+		return c.json({ success: true as const, data: { ...page, total: rows.length, coverage } }, 200);
 	},
 );
 

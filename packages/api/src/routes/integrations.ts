@@ -13,6 +13,8 @@ import { asRecord } from '@marimo-hub/core/validation';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { createRoute, z } from '@hono/zod-openapi';
 import {
+	ForbiddenError,
+	IntegrationSetupService,
 	INTEGRATION_CATEGORIES,
 	IntegrationId,
 	ProjectId,
@@ -37,6 +39,7 @@ import {
 	assertProjectRole,
 	assertDeploymentAction,
 	commonErrors,
+	delegatedPrincipalFailure,
 	createApp,
 	errorResponses,
 	etagFor,
@@ -50,8 +53,6 @@ import {
 	ProjectIdParam,
 	SuccessResponseSchema,
 } from '../shared';
-import type { Context } from 'hono';
-import type { HonoEnv } from '../context';
 import type { ApiDeps } from '../shared';
 import {
 	DEFAULT_PAGE_SIZE,
@@ -218,23 +219,25 @@ const TestResultSchema = z
 	})
 	.openapi('IntegrationTestResult');
 
-export const CreateIntegrationBody = z
-	.object({
-		kind: z.string().min(1),
-		name: IntegrationNameSchema.openapi({ example: 'prod' }),
-		config: ConfigSchema,
-		change_note: z.string().max(500).optional(),
-	})
-	.strict();
+const IntegrationDetailResponse = z.object({
+	success: z.literal(true),
+	data: IntegrationDetailSchema,
+});
+const CreateIntegrationBody = z.strictObject({
+	kind: z.string().min(1),
+	name: IntegrationNameSchema.openapi({ example: 'prod' }),
+	config: ConfigSchema,
+	change_note: z.string().max(500).optional(),
+});
 
+const Draft = CreateIntegrationBody.pick({ kind: true, config: true });
 const UpdateIntegrationBody = z
-	.object({
-		name: IntegrationNameSchema.optional(),
-		enabled: z.boolean().optional(),
-		/** When present, appends a config version and preserves untouched secrets. */
-		config: ConfigSchema.optional(),
-		change_note: z.string().max(500).optional(),
+	.strictObject({
+		name: IntegrationNameSchema,
+		enabled: z.boolean(),
+		...CreateIntegrationBody.pick({ config: true, change_note: true }).shape,
 	})
+	.partial()
 	.refine(
 		(body) => body.name !== undefined || body.enabled !== undefined || body.config !== undefined,
 		'At least one of name, enabled, or config is required.',
@@ -243,19 +246,15 @@ const UpdateIntegrationBody = z
 	.refine(
 		(body) => body.change_note === undefined || body.config !== undefined,
 		'change_note requires config.',
-	)
-	.strict();
+	);
 
 const TestIntegrationBody = z
 	.discriminatedUnion('source', [
-		z
-			.object({
-				source: z.literal('draft'),
-				kind: z.string().min(1),
-				config: ConfigSchema,
-				id: IntegrationIdSchema.optional(),
-			})
-			.strict(),
+		z.strictObject({
+			source: z.literal('draft'),
+			...Draft.shape,
+			id: IntegrationIdSchema.optional(),
+		}),
 		z.object({ source: z.literal('stored'), id: IntegrationIdSchema }).strict(),
 	])
 	.openapi('IntegrationTestRequest', {
@@ -263,10 +262,7 @@ const TestIntegrationBody = z
 			'Drafts that retain stored secrets must send the opened integration ETag in If-Match.',
 	});
 
-const QueryReadinessBody = z
-	.object({ kind: z.string().min(1), config: ConfigSchema })
-	.strict()
-	.openapi('IntegrationQueryReadinessRequest');
+const QueryReadinessBody = Draft.openapi('IntegrationQueryReadinessRequest');
 
 const QueryReadinessCheckSchema = z
 	.object({
@@ -337,16 +333,35 @@ const createIntegration = createRoute({
 	operationId: 'integrations.project.create',
 	tags: ['Integrations'],
 	summary: 'Create an integration (manager only)',
-	request: { params: ProjectIdParam, body: jsonBody(CreateIntegrationBody) },
-	responses: {
-		201: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
-			'Integration created (config redacted)',
+	request: {
+		params: ProjectIdParam,
+		body: jsonBody(
+			CreateIntegrationBody.extend({
+				setup_request_id: z
+					.uuid()
+					.optional()
+					.describe(
+						'Submit a private setup once for the same user, project and kind. Check setup status after an uncertain response.',
+					),
+			}),
 		),
+	},
+	responses: {
+		201: jsonContent(IntegrationDetailResponse, 'Integration created (config redacted)'),
 		...commonErrors(),
-		...errorResponses(400, 403, 404),
+		...errorResponses(400, 403, 404, 409, 422, 429),
 	},
 });
+
+const detailResponses = {
+	200: jsonContent(
+		IntegrationDetailResponse,
+		'Integration detail (config redacted)',
+		EtagResponseHeader,
+	),
+	...commonErrors(),
+	...errorResponses(403, 404),
+};
 
 const getIntegration = createRoute({
 	method: 'get',
@@ -355,15 +370,7 @@ const getIntegration = createRoute({
 	tags: ['Integrations'],
 	summary: 'Get an integration with its redacted config',
 	request: { params: IntegrationIdParam },
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
-			'Integration detail (config redacted)',
-			EtagResponseHeader,
-		),
-		...commonErrors(),
-		...errorResponses(403, 404),
-	},
+	responses: detailResponses,
 });
 
 const InheritedSettingsSchema = z.discriminatedUnion('kind', [
@@ -396,6 +403,16 @@ const getInheritedSettings = createRoute({
 	},
 });
 
+const updateResponses = {
+	200: jsonContent(
+		IntegrationDetailResponse,
+		'Integration updated (config redacted)',
+		EtagResponseHeader,
+	),
+	...commonErrors(),
+	...errorResponses(403, 404, 412),
+};
+
 const updateIntegration = createRoute({
 	method: 'patch',
 	path: '/projects/{pid}/integrations/{iid}',
@@ -407,15 +424,7 @@ const updateIntegration = createRoute({
 		headers: IfMatchHeader,
 		body: jsonBody(UpdateIntegrationBody),
 	},
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
-			'Integration updated (config redacted)',
-			EtagResponseHeader,
-		),
-		...commonErrors(),
-		...errorResponses(403, 404, 412),
-	},
+	responses: updateResponses,
 });
 
 const deleteIntegration = createRoute({
@@ -432,6 +441,18 @@ const deleteIntegration = createRoute({
 	},
 });
 
+const versionResponses = {
+	200: jsonContent(
+		z.object({
+			success: z.literal(true),
+			data: pageSchema(IntegrationVersionSchema, 'IntegrationVersionPage'),
+		}),
+		'Version history, newest first',
+	),
+	...commonErrors(),
+	...errorResponses(400, 403, 404),
+};
+
 const listIntegrationVersions = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/integrations/{iid}/versions',
@@ -439,17 +460,7 @@ const listIntegrationVersions = createRoute({
 	tags: ['Integrations'],
 	summary: "List an integration's config versions (metadata only)",
 	request: { params: IntegrationIdParam, query: PaginationQuery },
-	responses: {
-		200: jsonContent(
-			z.object({
-				success: z.literal(true),
-				data: pageSchema(IntegrationVersionSchema, 'IntegrationVersionPage'),
-			}),
-			'Version history, newest first',
-		),
-		...commonErrors(),
-		...errorResponses(400, 403, 404),
-	},
+	responses: versionResponses,
 });
 
 const copyIntegration = createRoute({
@@ -461,13 +472,22 @@ const copyIntegration = createRoute({
 	request: { params: ProjectIdParam, body: jsonBody(CopyIntegrationBody) },
 	responses: {
 		201: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
+			IntegrationDetailResponse,
 			'Integration copied (inline secrets re-encrypted; external references preserved)',
 		),
 		...commonErrors(),
 		...errorResponses(403, 404),
 	},
 });
+
+const testResponses = {
+	200: jsonContent(
+		z.object({ success: z.literal(true), data: TestResultSchema }),
+		'Probe outcome (never secret material)',
+	),
+	...commonErrors(),
+	...errorResponses(403, 404, 412, 429),
+};
 
 const testIntegration = createRoute({
 	method: 'post',
@@ -476,14 +496,7 @@ const testIntegration = createRoute({
 	tags: ['Integrations'],
 	summary: 'Probe connectivity for an unsaved config or a stored instance (manager only)',
 	request: { params: ProjectIdParam, headers: IfMatchHeader, body: jsonBody(TestIntegrationBody) },
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: TestResultSchema }),
-			'Probe outcome (never secret material)',
-		),
-		...commonErrors(),
-		...errorResponses(403, 404, 412, 429),
-	},
+	responses: testResponses,
 });
 
 const queryReadiness = createRoute({
@@ -533,10 +546,7 @@ const createOrgIntegration = createRoute({
 	summary: 'Create an org-wide integration (requires org-integration.manage)',
 	request: { body: jsonBody(CreateIntegrationBody) },
 	responses: {
-		201: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
-			'Integration created (config redacted)',
-		),
+		201: jsonContent(IntegrationDetailResponse, 'Integration created (config redacted)'),
 		...commonErrors(),
 		...errorResponses(403, 404),
 	},
@@ -549,15 +559,7 @@ const getOrgIntegration = createRoute({
 	tags: ['Integrations'],
 	summary: 'Get an org-wide integration with its redacted config (requires org-integration.manage)',
 	request: { params: OrgIntegrationIdParam },
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
-			'Integration detail (config redacted)',
-			EtagResponseHeader,
-		),
-		...commonErrors(),
-		...errorResponses(403, 404),
-	},
+	responses: detailResponses,
 });
 
 const updateOrgIntegration = createRoute({
@@ -571,15 +573,7 @@ const updateOrgIntegration = createRoute({
 		headers: IfMatchHeader,
 		body: jsonBody(UpdateIntegrationBody),
 	},
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: IntegrationDetailSchema }),
-			'Integration updated (config redacted)',
-			EtagResponseHeader,
-		),
-		...commonErrors(),
-		...errorResponses(403, 404, 412),
-	},
+	responses: updateResponses,
 });
 
 const deleteOrgIntegration = createRoute({
@@ -604,17 +598,7 @@ const listOrgIntegrationVersions = createRoute({
 	tags: ['Integrations'],
 	summary: "List an org-wide integration's config versions (requires org-integration.manage)",
 	request: { params: OrgIntegrationIdParam, query: PaginationQuery },
-	responses: {
-		200: jsonContent(
-			z.object({
-				success: z.literal(true),
-				data: pageSchema(IntegrationVersionSchema, 'IntegrationVersionPage'),
-			}),
-			'Version history, newest first',
-		),
-		...commonErrors(),
-		...errorResponses(400, 403, 404),
-	},
+	responses: versionResponses,
 });
 
 const testOrgIntegration = createRoute({
@@ -625,14 +609,7 @@ const testOrgIntegration = createRoute({
 	summary:
 		'Probe connectivity for an unsaved or stored org config (requires org-integration.manage)',
 	request: { headers: IfMatchHeader, body: jsonBody(TestIntegrationBody) },
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: TestResultSchema }),
-			'Probe outcome (never secret material)',
-		),
-		...commonErrors(),
-		...errorResponses(403, 404, 412, 429),
-	},
+	responses: testResponses,
 });
 
 const queryOrgReadiness = createRoute({
@@ -869,25 +846,26 @@ app.openapi(createIntegration, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
 	const { pid } = c.req.valid('param');
-	requireIntegrations(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
-	const body = c.req.valid('json');
-	const detail = await createProjectIntegration(c, pid, body);
-	return c.json({ success: true, data: detailResponse(detail) }, 201);
-});
-
-export async function createProjectIntegration(
-	c: Context<HonoEnv>,
-	pid: ProjectId,
-	body: z.infer<typeof CreateIntegrationBody>,
-	beforePublish?: (id: IntegrationId) => Promise<void>,
-) {
-	const deps = c.get('deps');
-	const user = c.get('user');
 	const integrations = requireIntegrations(deps);
-	await checkDeploymentSkillNames(deps, body.config, () => body);
-	const detail = await integrations.create(pid, body, user.id, beforePublish);
-	// Audit trail (kind/name only — never config). Best-effort; never fail the write.
+	const authorize = (scope: ApiDeps) =>
+		assertProjectRole(scope.services.projects, pid, user, 'integration.manage', scope);
+	await authorize(deps);
+	const { setup_request_id, ...body } = c.req.valid('json');
+	const create = async (markPublishing?: (id: IntegrationId) => Promise<void>) => {
+		await checkDeploymentSkillNames(deps, body.config, () => body);
+		return integrations.create(pid, body, user.id, async (candidate) => {
+			await markPublishing?.(candidate);
+			await authorize(withRequestMemo(deps));
+			if (await delegatedPrincipalFailure(deps, user)) throw new ForbiddenError();
+		});
+	};
+	const detail = setup_request_id
+		? await new IntegrationSetupService(deps.bucket, pid, user.id).save(
+				setup_request_id,
+				body.kind,
+				create,
+			)
+		: await create();
 	await appendAudit(
 		deps,
 		{ requestId: c.get('requestId'), method: c.req.method, path: c.req.path, userId: user.id },
@@ -903,8 +881,8 @@ export async function createProjectIntegration(
 				integration_name: detail.name,
 			}),
 	);
-	return detail;
-}
+	return c.json({ success: true, data: detailResponse(detail) }, 201);
+});
 
 app.openapi(getIntegration, async (c) => {
 	const deps = c.get('deps');

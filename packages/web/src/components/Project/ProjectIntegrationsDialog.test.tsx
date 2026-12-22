@@ -20,9 +20,14 @@ import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetai
 import { inventoryKey } from '@/api/connectionInventory';
 import { mcpServer } from '../../../../core/src/services/integrations/kinds/mcpServer';
 import { chatTraces } from '../../../../core/src/services/integrations/kinds/chatTraces';
-import { projectKeys } from '@/api/queryKeys';
+import { projectKeys, userKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
-import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
+import {
+	createTestQueryClient,
+	installRangeClientRects,
+	jsonError,
+	setupUser,
+} from '@/test/render';
 
 vi.mock('@/components/Notebook/VersionDiffView', () => ({
 	default: ({ oldCode, newCode }: { oldCode: string; newCode: string }) => (
@@ -920,10 +925,10 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		return { ...result, user, details };
 	}
 
-	it.each(['stale save', 'lost access', 'changed comparison'] as const)(
+	it.each(['stale save', 'lost access', 'changed comparison', 'missing etag'] as const)(
 		'discards credential choices on %s',
 		async (failure) => {
-			let comparisonTag = '"comparison"';
+			let etag = failure === 'missing etag' ? undefined : '"comparison"';
 			const user = setupUser();
 			const current = { ...detail, current_version: 2, updated_at: '2026-10-01T00:00:00.000Z' };
 			const { calls, client } = setup(
@@ -936,19 +941,16 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 						if (url.endsWith('/restore'))
 							return failure === 'lost access' ? denied() : staleVersion();
 						if (url.endsWith('/versions/1'))
-							return ok(
-								{
-									updated_at: current.updated_at,
-									current_version: 2,
-									current: { host: 'db.internal', password: null },
-									selected: { host: 'old.internal', password: null },
-									credentials: [
-										{ path: 'password', can_clear: false, can_keep: false, remove_only: false },
-									],
-								},
-								200,
-								{ etag: comparisonTag },
-							);
+							return ok({
+								etag,
+								updated_at: current.updated_at,
+								current_version: 2,
+								current: { host: 'db.internal', password: null },
+								selected: { host: 'old.internal', password: null },
+								credentials: [
+									{ path: 'password', can_clear: false, can_keep: false, remove_only: false },
+								],
+							});
 						return ok({
 							items: [
 								{
@@ -966,6 +968,11 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
 			await user.click(await screen.findByRole('button', { name: 'Revision history' }));
 			await user.click(await screen.findByRole('button', { name: 'Compare v1' }));
+			if (failure === 'missing etag') {
+				expect(await screen.findByText(/Cannot compare this revision/)).toBeVisible();
+				expect(screen.queryByRole('button', { name: 'Restore v1 as new revision' })).toBeNull();
+				return;
+			}
 			const restore = await screen.findByRole('button', { name: 'Restore v1 as new revision' });
 			expect(screen.queryByRole('option', { name: 'Keep current value' })).not.toBeInTheDocument();
 			expect(screen.queryByRole('option', { name: /Leave unset/ })).not.toBeInTheDocument();
@@ -973,7 +980,7 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 			expect(restore).toBeDisabled();
 			await user.type(screen.getByLabelText('Replacement'), 'issued');
 			if (failure === 'changed comparison') {
-				comparisonTag = '"different"';
+				etag = '"different"';
 				await act(async () => {
 					await client.invalidateQueries({
 						queryKey: [...projectKeys.integrations(PID), 'comparison'],
@@ -1002,6 +1009,42 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 					headers: expect.objectContaining({ 'if-match': '"comparison"' }),
 				}),
 			]);
+		},
+	);
+
+	it.each([200, 401])(
+		'keeps test passwords out of the mutation cache before and after HTTP %i',
+		async (status) => {
+			const pending = deferred<Response>();
+			const { user, client, calls } = await openEditor({
+				kinds: [{ ...secretKind, supports_test: true }],
+				probe: () => pending.promise,
+			});
+			await user.click(await screen.findByRole('button', { name: 'Replace' }));
+			await user.type(screen.getByLabelText('Password'), 'draft-password');
+			await user.click(screen.getByRole('button', { name: 'Test connection' }));
+			await screen.findByText('Testing…');
+			expect(calls[0].body).toMatchObject({ config: { password: 'draft-password' } });
+			const cached = () =>
+				JSON.stringify(
+					client
+						.getMutationCache()
+						.getAll()
+						.map((m) => m.state),
+				);
+			expect(cached()).not.toContain('draft-password');
+			if (status === 401) {
+				client.setQueryData(userKeys.me(), { id: 'user' });
+				pending.resolve(jsonError('UNAUTHORIZED', 'Sign in', 401));
+				expect(await screen.findByText('Connection test failed')).toBeVisible();
+				expect(client.getQueryData(userKeys.me())).toBeNull();
+			} else {
+				pending.resolve(ok({ ok: true }));
+				expect(await screen.findByText('Connection test passed')).toBeVisible();
+			}
+			expect(calls).toHaveLength(1);
+			expect(screen.getByLabelText('Password')).toHaveValue('draft-password');
+			expect(cached()).not.toContain('draft-password');
 		},
 	);
 
@@ -1435,11 +1478,12 @@ function snapshot(version: number, skills: (typeof original)[]) {
 }
 
 function skillComparison(current_version: number, skills = [original], updated_at = '') {
-	return ok(
-		{ current_version, updated_at, selected: { skills, instructions: 'Old settings' } },
-		200,
-		{ etag: '"comparison"' },
-	);
+	return ok({
+		etag: '"comparison"',
+		current_version,
+		updated_at,
+		selected: { skills, instructions: 'Old settings' },
+	});
 }
 
 async function returnToTab() {
@@ -1526,18 +1570,15 @@ describe('Agent context skills', () => {
 							{ status: 422 },
 						);
 					if (url.endsWith('/versions/1'))
-						return ok(
-							{
-								updated_at: current.updated_at,
-								current_version: 2,
-								current: active,
-								requires_skill_edit: requiresEdit,
-								selected: config,
-								credentials: [],
-							},
-							200,
-							{ etag: '"comparison"' },
-						);
+						return ok({
+							etag: '"comparison"',
+							updated_at: current.updated_at,
+							current_version: 2,
+							current: active,
+							requires_skill_edit: requiresEdit,
+							selected: config,
+							credentials: [],
+						});
 					return ok({
 						items: [
 							{
@@ -2915,19 +2956,16 @@ describe('OrgIntegrationsDialog', () => {
 			versions: (url) => {
 				if (url.endsWith('/restore')) return ok({ current_version: 3 });
 				if (url.endsWith('/versions/1'))
-					return ok(
-						{
-							updated_at: shared.updated_at,
-							current_version: 2,
-							current: { database: 'live', password: null },
-							selected: { database: 'earlier', password: null },
-							credentials: [
-								{ path: 'password', can_clear: false, can_keep: true, remove_only: false },
-							],
-						},
-						200,
-						{ etag: '"comparison"' },
-					);
+					return ok({
+						etag: '"comparison"',
+						updated_at: shared.updated_at,
+						current_version: 2,
+						current: { database: 'live', password: null },
+						selected: { database: 'earlier', password: null },
+						credentials: [
+							{ path: 'password', can_clear: false, can_keep: true, remove_only: false },
+						],
+					});
 				return ok({
 					items: [
 						{

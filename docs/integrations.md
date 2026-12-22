@@ -70,26 +70,31 @@ candidate projects and lists up to 32 authorized projects. The scan has five
 seconds and 1,000 integration head reads across all scopes, with a limit of
 500 directories per scope. The organization scope counts once.
 
-If `coverage.partial` is true, some projects could not be fully scanned.
-Only completed projects contribute to `items`, `total` and `facets.kinds`.
-Counts span all pages of the current scan. Use `?project_id=<id>` to narrow it.
+`coverage.projects_scanned` counts fully scanned projects. Only those projects
+contribute to `items` and the all-pages `total`. If `coverage.partial` is true,
+use `?project_id=<id>` to narrow the scan.
 
 ## Set up a missing connection
 
-If **Data** has no connections, select **Set up a connection** or **Request a connection**.
-In [project chat](./ai.md#project-chat), **Set up a connection** opens a new tab and
-keeps your draft. Choose the connection type to start a private, 15-minute request.
+When **Data** has no connections, managers can select **Set up a connection**
+to open the editor. Other members can select **Request a connection** to copy
+a message for a manager. Neither action creates a setup record.
 
-Only a project manager or higher can save. If you see **Copy request**, send that
-text to a manager. The setup link works only for your account. Enter credentials
-in the Hub form, never in chat or an [MCP client](./mcp.md#connection-setup).
+[Project chat](./ai.md#project-chat) and [MCP](./mcp.md#connection-setup) give
+managers a private link valid for 15 minutes. Enter credentials only in the Hub
+form. After saving, return to the conversation and ask it to continue.
 
-If the project is at its integration limit, keep the form open and retry after a
-slot opens. If a save is unconfirmed, select **Check setup status** even if the
-form expired during the save. Check **Integrations** before starting again.
+If the project is full, keep the form open and retry when a slot opens. If a
+save is unconfirmed, select **Check setup status** on the private link, even
+after expiry. If the lookup fails, select **Retry status**. For direct saves,
+check **Integrations** before starting again.
 
-After saving, select **Open in Data** or return to your conversation and ask it to
-continue.
+`POST /api/v1/projects/{pid}/integration-setup` returns `manager_required` with
+copyable text, `direct` for managers in Data, or a private `request_id` for chat
+and MCP. Submit that ID once as `setup_request_id` on
+`POST /api/v1/projects/{pid}/integrations` (CLI `--setup-request-id`) with the
+same account, project and kind. Recover a lost response with
+`GET /api/v1/projects/{pid}/integration-setup/{request_id}`.
 
 ## Browse data
 
