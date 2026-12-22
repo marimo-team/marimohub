@@ -1593,7 +1593,7 @@ your edits in the draft. Saving applies all edits to the integration together.
 ### Restore one skill
 
 Project managers can restore project skills. Super admins manage inherited
-skills in **Org integrations**.
+skills in **Org defaults**.
 
 1. Save or discard draft edits, then open **History** from the skill list or
    an individual skill.
@@ -1709,10 +1709,34 @@ Managed markers keep unchanged inline values. References include their complete
 backend and locator. See [Integration secret sources](./integration-secrets.md)
 for retention and testing rules.
 
+## All connections
+
+Select **All connections** in the header to filter summaries by project, kind,
+source, or status. For a partial [inventory](#connection-inventory), use the
+project filter to scan one project directly. If the list fails to load, select
+**Retry project list**.
+
+Each organization default appears once. Its status varies by project.
+
+- **Inherited** — the project uses the default.
+- **Project override** — an enabled project connection with the same name takes precedence.
+- **Blocked by disabled override** — a disabled project connection with the same name blocks inheritance.
+- **Disabled at source** — the connection itself is disabled.
+
+Viewers see summaries only. Editors and managers can select **Open Data** for
+enabled connections that support [data browsing](#browse-data). For inherited
+connections, choose a project when several qualify or the scan is partial.
+The chooser lists only confirmed projects.
+
+If you manage both projects, select **Copy** on a project connection and choose
+a destination. The suggested name tracks source renames until you edit it.
+Check the name, then select **Confirm copy**.
+**The copy starts enabled**, even if the source is disabled.
+
 ## Organization-wide integrations
 
 [Super admins](./auth.md#super-admins-marimohub_super_admins) manage integrations for all
-projects under **Org integrations** in the user menu or through `/api/v1/org/integrations`.
+projects under **Org defaults** in the user menu or through `/api/v1/org/integrations`.
 
 The project integration list marks inherited entries with an **org** badge. Project managers
 can select **View** only for inherited **Agent context** and **MCP server** entries that

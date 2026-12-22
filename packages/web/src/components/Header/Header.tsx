@@ -80,6 +80,11 @@ export function Header({ navigationTrigger }: { navigationTrigger?: ReactNode })
 				<NavLink to="/apps" className={navLinkClass}>
 					Apps
 				</NavLink>
+				{user && !user.app_only && capabilities?.integrations?.available && (
+					<NavLink to="/connections" className={navLinkClass}>
+						All connections
+					</NavLink>
+				)}
 				{links.map((link) => (
 					<a
 						key={link.id}
@@ -187,7 +192,7 @@ export function Header({ navigationTrigger }: { navigationTrigger?: ReactNode })
 										className="flex cursor-pointer items-center gap-2 px-3 py-2 text-[13px] outline-none transition-colors focus:bg-muted max-md:min-h-11"
 									>
 										<Puzzle className="size-3.5" />
-										Org integrations
+										Org defaults
 									</MenuItem>
 								)}
 								{user.is_super_admin && (

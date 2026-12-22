@@ -31,7 +31,10 @@ function setup(
 		vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			if (url === '/api/v1/capabilities')
-				return jsonOk({ mcp: { available: mcpAvailable, url: mcpAvailable ? MCP_URL : null } });
+				return jsonOk({
+					integrations: { available: true },
+					mcp: { available: mcpAvailable, url: mcpAvailable ? MCP_URL : null },
+				});
 			if (url === '/api/v1/me') return jsonOk(me);
 			if (url === '/api/v1/me/tokens') return jsonOk([]);
 			if (url === '/api/v1/projects') return jsonOk({ items: [], next_cursor: null });
@@ -223,10 +226,18 @@ describe('Header', () => {
 		expect(screen.queryByRole('button', { name: 'User menu' })).not.toBeInTheDocument();
 	});
 
-	it('offers Org integrations to super admins only', async () => {
+	it('links to All connections from global navigation', async () => {
+		setup();
+		expect(await screen.findByRole('link', { name: 'All connections' })).toHaveAttribute(
+			'href',
+			'/connections',
+		);
+	});
+
+	it('offers Org defaults to super admins only', async () => {
 		const { user } = setup();
 		await openUserMenu(user);
-		expect(screen.queryByRole('menuitem', { name: /Org integrations/ })).not.toBeInTheDocument();
+		expect(screen.queryByRole('menuitem', { name: /Org defaults/ })).not.toBeInTheDocument();
 		expect(screen.queryByRole('menuitem', { name: /Admin/ })).not.toBeInTheDocument();
 	});
 
@@ -241,7 +252,7 @@ describe('Header', () => {
 		const { user } = setup(undefined, { ...USER, is_super_admin: true });
 		await openUserMenu(user);
 
-		await user.click(screen.getByRole('menuitem', { name: /Org integrations/ }));
+		await user.click(screen.getByRole('menuitem', { name: /Org defaults/ }));
 
 		await waitFor(() =>
 			expect(screen.getByRole('heading', { name: 'Org integrations' })).toBeInTheDocument(),
@@ -257,6 +268,7 @@ it('keeps app-only accounts out of authoring shortcuts', async () => {
 	await screen.findByRole('button', { name: 'User menu' });
 	expect(screen.getByRole('link', { name: 'marimohub home' })).toHaveAttribute('href', '/apps');
 	expect(screen.queryByRole('link', { name: 'Projects' })).toBeNull();
+	expect(screen.queryByRole('link', { name: 'All connections' })).toBeNull();
 	await user.click(screen.getByRole('button', { name: 'User menu' }));
 	expect(screen.queryByRole('menuitem', { name: 'API tokens' })).toBeNull();
 	expect(screen.queryByRole('menuitem', { name: /MCP/ })).toBeNull();
