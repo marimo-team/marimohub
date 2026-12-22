@@ -1,3 +1,4 @@
+import { draftSkillTool } from '@marimo-hub/core/chat/skill-draft';
 import type { LanguageModelCallStartEvent, LanguageModelCallEndEvent } from 'ai';
 import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
@@ -49,7 +50,14 @@ type MessagePart =
 function tracePart(part: MessagePart): Record<string, unknown>[] {
 	if (part.type === 'text') return [textPart(part.text)];
 	if (part.type === 'tool-call')
-		return [{ type: 'tool_call', id: part.toolCallId, name: part.toolName, arguments: part.input }];
+		return [
+			{
+				type: 'tool_call',
+				id: part.toolCallId,
+				name: part.toolName,
+				arguments: part.toolName === draftSkillTool ? {} : part.input,
+			},
+		];
 	if (part.type === 'tool-result')
 		return [{ type: 'tool_call_response', id: part.toolCallId, response: part.output }];
 	return [];

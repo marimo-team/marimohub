@@ -65,6 +65,16 @@ export function toolStatus(part: ToolPart): ToolStatus {
 	return 'running';
 }
 
+export function readToolPreview(value: unknown): unknown {
+	if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
+	try {
+		return JSON.parse(value);
+	} catch {
+		// Bounded tool previews may end mid-object.
+		return undefined;
+	}
+}
+
 function preview(value: unknown): string | undefined {
 	if (value === undefined || value === null) return undefined;
 	return typeof value === 'string' ? value : JSON.stringify(value, null, 2);

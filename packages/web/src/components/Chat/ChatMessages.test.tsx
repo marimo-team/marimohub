@@ -197,3 +197,20 @@ it.each([
 		expect(screen.queryByText('Saved version 99')).toBeNull();
 	},
 );
+
+it('does not offer intermediate notes or a failed tool summary as a workflow', () => {
+	const messages: ChatUIMessage[] = [
+		{ ...reply, parts: [{ type: 'text', text: 'Working…' }, tool] },
+		{
+			id: 'failed',
+			role: 'assistant',
+			parts: [
+				{ ...tool, toolName: 'draft_skill', output: '{"code":"INVALID_DRAFT"}' },
+				{ type: 'text', text: 'Try a shorter workflow.' },
+			],
+		},
+	];
+	renderWithClient(<ChatMessages messages={messages} onDecide={onDecide} onSaveSkill={vi.fn()} />);
+	expect(screen.queryByRole('button', { name: 'Save as skill' })).toBeNull();
+	expect(screen.queryByRole('button', { name: 'Review draft' })).toBeNull();
+});

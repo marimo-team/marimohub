@@ -1,3 +1,4 @@
+import { draftSkillTool } from '@marimo-hub/core/chat/skill-draft';
 import { MAX_SUPPORT_PATH } from '@marimo-hub/core/skill-bundle';
 import { isRecord } from '@marimo-hub/core/validation';
 import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
@@ -88,23 +89,20 @@ function sanitizeChunk(chunk: RuntimeEvent): UIMessageChunk | undefined {
 			toolName: chunk.toolName,
 			dynamic: true,
 		};
-	if (chunk.type === 'tool-input-available')
+	if (chunk.type === 'tool-input-available' || chunk.type === 'tool-input-error') {
+		const { toolCallId, toolName, type } = chunk;
+		const input = toolName === draftSkillTool ? '{}' : toolPreview(chunk.input);
+		const call = { toolCallId, toolName, input, dynamic: true };
+		if (type === 'tool-input-available') return { ...call, type };
 		return {
-			type: chunk.type,
-			toolCallId: chunk.toolCallId,
-			toolName: chunk.toolName,
-			input: toolPreview(chunk.input),
-			dynamic: true,
+			...call,
+			type,
+			errorText:
+				toolName === draftSkillTool
+					? 'Invalid skill draft.'
+					: (toolErrorSummary(chunk.errorText) ?? 'Invalid tool input.'),
 		};
-	if (chunk.type === 'tool-input-error')
-		return {
-			type: chunk.type,
-			toolCallId: chunk.toolCallId,
-			toolName: chunk.toolName,
-			input: toolPreview(chunk.input),
-			errorText: toolErrorSummary(chunk.errorText) ?? 'Invalid tool input.',
-			dynamic: true,
-		};
+	}
 	if (chunk.type === 'tool-output-available')
 		return {
 			type: chunk.type,
@@ -331,7 +329,9 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		const skillCalls = new Set<string>();
 		if (runtime.capabilities.has('externalTools')) {
 			const skillToolCount =
-				Number(skills.size > 0) + Number(input.toolContext.skillUpdate !== undefined);
+				Number(skills.size > 0) +
+				Number(!!input.toolContext.canDraftSkill) +
+				Number(input.toolContext.skillUpdate !== undefined);
 			const warnings = await session.discoverExternal(turnSignal, skillToolCount);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}

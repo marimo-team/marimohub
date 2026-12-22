@@ -1,3 +1,5 @@
+import { inspectSkill } from '@/components/Skills/frontmatter';
+import { draftWarnings } from '@marimo-hub/core/chat/skill-draft';
 import { asRecord } from '@marimo-hub/core/validation';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
@@ -27,7 +29,7 @@ import {
 	newSkill,
 	nextSkillName,
 } from '@/lib/agentSkills';
-import type { SavedSkills } from '@/lib/agentSkills';
+import type { SavedSkills, Skill } from '@/lib/agentSkills';
 import type { HistoryContext } from '@/components/Skills/SkillHistoryDialog';
 import { ApiRequestError } from '@/api/client';
 import { SqlReadinessChecklist } from './SqlReadinessChecklist';
@@ -66,7 +68,8 @@ export function blocksIntegrationEditor(query: {
 }
 
 export type SkillAction =
-	| { action: 'manage' | 'new' | 'import' }
+	| { action: 'manage' | 'import' }
+	| { action: 'new'; draft?: { skill: Skill; omitted: string[]; similar: string[] } }
 	| { action: 'edit'; integrationId: string; skillName: string; revision: string };
 
 interface EditorProps {
@@ -169,6 +172,7 @@ function EditorForm({
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
 	const optInId = useId();
+	const reviewId = useId();
 	const initialOptIn = initialConfig.allow_skill_updates_from_chat;
 	const isAgentContext = kind.kind === 'agent_context';
 	const hints: UiHints = { ...kind.ui_hints };
@@ -178,11 +182,16 @@ function EditorForm({
 		}
 	}
 	const [name, setName] = useState(initialName);
+	const draft = skillMode?.action === 'new' ? skillMode.draft : undefined;
+	const [reviewed, setReviewed] = useState(false);
 	const original = initialConfig.skills ?? [];
 	const savedSkills = isSkillList(original) ? original : undefined;
 	const [config, setConfig] = useState(() => {
 		if (skillMode?.action !== 'new' || !savedSkills) return initialConfig;
-		return { ...initialConfig, skills: [...savedSkills, newSkill(nextSkillName(savedSkills))] };
+		return {
+			...initialConfig,
+			skills: [...savedSkills, draft?.skill ?? newSkill(nextSkillName(savedSkills))],
+		};
 	});
 	const [accessError, setAccessError] = useState(false);
 	const skillList = config.skills ?? [];
@@ -221,8 +230,17 @@ function EditorForm({
 	const saveError = updateIntegration.error ?? createIntegration.error;
 	const status = saveError instanceof ApiRequestError ? saveError.status : undefined;
 	const conflict = status === 412;
+	const candidate = draft && skills?.at(-1);
+	const instructions = candidate && inspectSkill(candidate);
+	const warnings = candidate ? draftWarnings(`${candidate.name}\n${candidate.content}`) : [];
+	const hasCredentials = warnings.includes('possible credentials');
 	const saveDisabled =
-		isPending || conflict || checking || (!!skillMode && (!dirty || (!editing && !hasSkills)));
+		(draft &&
+			(!reviewed || !instructions?.body.trim() || !!instructions.warning || hasCredentials)) ||
+		isPending ||
+		conflict ||
+		checking ||
+		(!!skillMode && (!dirty || (!editing && !hasSkills)));
 	const checkAccess = async () => {
 		if (!skillMode) return;
 		const allowed = await skillMode.checkAccess();
@@ -285,6 +303,10 @@ function EditorForm({
 	const submit = async () => {
 		const body = prepareConfig({ requireName: true });
 		if (!body) return;
+		if (draft) {
+			if (!candidate || !savedSkills || skills?.length !== savedSkills.length + 1) return;
+			body.skills = [...savedSkills, candidate];
+		}
 		try {
 			if (skills && hasSkills) {
 				const peers = await checkOwners();
@@ -315,6 +337,12 @@ function EditorForm({
 			)
 				setAccessError(true);
 		}
+	};
+
+	const save = () => {
+		if (saveDisabled) return;
+		setSaving(true);
+		void submit().finally(() => setSaving(false));
 	};
 
 	const handleTest = async () => {
@@ -353,6 +381,7 @@ function EditorForm({
 		<Suspense key="skills" fallback={<Skeleton className="h-24" />}>
 			<SkillsEditor
 				skills={skills}
+				createOnly={!!draft}
 				initialImport={skillMode?.action === 'import'}
 				initialIndex={initialIndex}
 				taken={taken}
@@ -372,7 +401,10 @@ function EditorForm({
 							}
 						: undefined
 				}
-				onChange={(next) => setConfig({ ...config, skills: next })}
+				onChange={(next) => {
+					setReviewed(false);
+					setConfig({ ...config, skills: next });
+				}}
 			/>
 		</Suspense>
 	);
@@ -383,9 +415,7 @@ function EditorForm({
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
-				if (saveDisabled) return;
-				setSaving(true);
-				void submit().finally(() => setSaving(false));
+				if (!draft) save();
 			}}
 		>
 			<FormErrorSummary
@@ -402,7 +432,10 @@ function EditorForm({
 						label={skillMode ? 'Integration name' : 'Name'}
 						placeholder={skillMode ? 'project-skills' : 'prod'}
 						value={name}
-						onChange={setName}
+						onChange={(value) => {
+							setName(value);
+							setReviewed(false);
+						}}
 						error={errors.__name}
 					/>
 				</div>
@@ -448,8 +481,8 @@ function EditorForm({
 												<span id={optInId}>Allow skill updates from chat</span>
 											</label>
 											<p id={`${optInId}-hint`} className="pl-6 text-xs text-muted-foreground">
-												Each assistant proposal requires review. You can edit skills manually with
-												this setting off.
+												Each proposed edit requires review. Managers can create and edit skills
+												manually with this setting off.
 											</p>
 										</div>
 									),
@@ -482,6 +515,36 @@ function EditorForm({
 					the integration to review the latest version.
 				</p>
 			)}
+			{draft && (
+				<div className="space-y-2 text-sm">
+					{!instructions?.body.trim() && (
+						<p role="alert" className="text-destructive">
+							Add reusable steps to the Markdown body before saving.
+						</p>
+					)}
+					{draft.omitted.length > 0 && (
+						<p className="text-amber-700 dark:text-amber-400">
+							Omitted from the draft: {draft.omitted.join(', ')}. Check for missing steps.
+						</p>
+					)}
+					{warnings.length > 0 && (
+						<p role="alert" className="text-amber-700 dark:text-amber-400">
+							Check for {warnings.join(', ')}.
+							{hasCredentials && ' Remove credentials to enable saving.'}
+						</p>
+					)}
+					<label className="flex items-start gap-2">
+						<input
+							className="mt-1"
+							aria-labelledby={reviewId}
+							type="checkbox"
+							checked={reviewed}
+							onChange={(event) => setReviewed(event.target.checked)}
+						/>
+						<span id={reviewId}>I reviewed the instructions and removed private details.</span>
+					</label>
+				</div>
+			)}
 			{skillMode && saveError && !accessError && !conflict && (
 				<p role="alert" className="text-sm text-destructive">
 					{status === 422
@@ -511,7 +574,12 @@ function EditorForm({
 						{testIntegration.isPending ? 'Testing…' : 'Test connection'}
 					</Button>
 				)}
-				<Button type="submit" variant="primary" isDisabled={saveDisabled}>
+				<Button
+					type={draft ? 'button' : 'submit'}
+					onPress={draft ? save : undefined}
+					variant="primary"
+					isDisabled={saveDisabled}
+				>
 					{isPending
 						? 'Saving…'
 						: skillMode

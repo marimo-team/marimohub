@@ -66,7 +66,7 @@ export const agentContextConfig = z.strictObject({
 		.boolean()
 		.optional()
 		.describe(
-			'Opt project skills into chat updates. Off by default. Every change requires review.',
+			'Let Chat propose edits to existing project skills. Off by default. Each edit needs one-time approval. Managers can draft new skills with this off.',
 		),
 	opencode_json: jsonSettings(
 		'OpenCode JSON configuration; reference custom environment variables for tokens',

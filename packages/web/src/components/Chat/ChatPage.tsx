@@ -1,9 +1,11 @@
+import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import { useRef, useState } from 'react';
 import { PanelLeft, Plus, ShieldCheck } from 'lucide-react';
 import { Navigate, useParams } from 'react-router-dom';
 import { Button, ConfirmDialog } from '@/components/ui';
 import { PageTitle } from '@/components/ui/PageTitle';
 import { useRateMessage } from '@/api/conversations';
+import { canManageProject } from '@/lib/roles';
 import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
@@ -20,10 +22,10 @@ import { useProjectChatController } from './useProjectChatController';
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
-	const [skillsOpen, setSkillsOpen] = useState(false);
+	const [skillPicker, setSkillPicker] = useState<'browse' | SkillDraft>();
 	const addContext = useRef<HTMLButtonElement>(null);
 	const closeSkills = () => {
-		setSkillsOpen(false);
+		setSkillPicker(undefined);
 		// Loading an empty conversation replaces the trigger React Aria would restore.
 		requestAnimationFrame(() => {
 			if (document.activeElement === document.body) addContext.current?.focus();
@@ -104,7 +106,7 @@ function ProjectChat({ pid }: { pid: string }) {
 			<ChatComposer
 				home={c.home}
 				addContextRef={addContext}
-				onOpenSkills={() => setSkillsOpen(true)}
+				onOpenSkills={() => setSkillPicker('browse')}
 				pid={pid}
 				skills={c.skills}
 				unavailableSkills={[...(invalid ?? []), ...c.review]}
@@ -137,10 +139,11 @@ function ProjectChat({ pid }: { pid: string }) {
 	return (
 		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
 			<PageTitle>Chat</PageTitle>
-			{skillsOpen && (
+			{skillPicker && (
 				<SkillPicker
 					pid={pid}
 					transcript={c.transcript}
+					draft={skillPicker === 'browse' ? undefined : skillPicker}
 					onClose={closeSkills}
 					onSelect={c.addSkill}
 					onSaved={c.skillsSaved}
@@ -247,6 +250,13 @@ function ProjectChat({ pid }: { pid: string }) {
 								>
 									<ChatMessages
 										messages={c.messages}
+										onSaveSkill={
+											!c.busy &&
+											c.capabilities?.integrations.available &&
+											canManageProject(c.project.your_role)
+												? setSkillPicker
+												: undefined
+										}
 										onRate={
 											cid && c.capabilities?.chat.feedback !== false
 												? (mid, rating) => rate.mutate({ cid, mid, rating })

@@ -1,3 +1,4 @@
+import { draftSkillTool, workflowSchema, prepareDraft } from '@marimo-hub/core/chat/skill-draft';
 import { reviewSkillUpdate } from './permissions/skillReview';
 import { proposeSkillUpdateTool } from './skillUpdate';
 import type { ChatTrace } from './tracing';
@@ -26,7 +27,13 @@ import { checkPermission } from './permissions/gate';
 import { oversizedDetail } from './permissions/policies';
 import { workingBranchConsentInput } from '../mcp/workingBranches';
 import type { GatedTool } from './permissions/policies';
-import { boundedOutput, MODEL_OUTPUT_ITEMS, redactSecrets, redactSecretText } from './toolPreview';
+import {
+	toolPreview,
+	boundedOutput,
+	MODEL_OUTPUT_ITEMS,
+	redactSecrets,
+	redactSecretText,
+} from './toolPreview';
 import { createChatMcpClient, describeMcpTool } from './mcpClient';
 import { discoverChatServers } from './externalServers';
 
@@ -73,6 +80,7 @@ export interface BuildToolsInput {
 	canPrompt: boolean;
 	skillPins?: ReadonlyMap<string, ChatSkillPin>;
 	onSkillUpdated?(review: SkillReview, revision: string): Promise<void>;
+	canDraftSkill?: boolean;
 	skillUpdate?: Pick<RuntimeTool, 'description' | 'inputSchema'>;
 	signal: AbortSignal;
 	/** Publishes consent cards into the transcript stream. */
@@ -251,6 +259,7 @@ export async function openToolSession(
 				skillPins,
 				onSkillUpdated,
 				skillUpdate,
+				canDraftSkill,
 				telemetry,
 				turn,
 				conversationId,
@@ -435,6 +444,33 @@ export async function openToolSession(
 						} satisfies RuntimeTool,
 					]),
 				);
+				if (canPrompt && canDraftSkill) {
+					tools[draftSkillTool] = {
+						source: 'hub',
+						readOnly: true,
+						description:
+							'When asked to create a skill, draft reusable steps from the successful workflow. Omit private data, credentials, attachments and chat-specific examples. Ask the user to review and save manually. For edits use propose_skill_update only when eligible.',
+						inputSchema: z.toJSONSchema(workflowSchema, { target: 'openapi-3.0' }),
+						execute: async (input) => {
+							signal.throwIfAborted();
+							const limit = reserveToolCall(state);
+							if (limit) return limit;
+							const parsed = workflowSchema.safeParse(input);
+							if (parsed.success) {
+								const draft = prepareDraft(parsed.data);
+								if (
+									draft.steps.length > 0 &&
+									toolPreview(draft).length < CHAT_LIMITS.previewCharacters
+								)
+									return draft;
+							}
+							return {
+								code: 'INVALID_DRAFT',
+								message: 'Provide short, general steps without private details.',
+							};
+						},
+					};
+				}
 				if (canPrompt && skillUpdate && skillPins) {
 					tools[proposeSkillUpdateTool.name] = {
 						...skillUpdate,

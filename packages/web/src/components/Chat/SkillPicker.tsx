@@ -1,3 +1,4 @@
+import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import { lazy, Suspense, useState } from 'react';
 import { Plus, Upload, Settings2, Pencil } from 'lucide-react';
 import { useCapabilitiesQuery, useProjectRoleQuery, useIntegrationKindsQuery } from '@/api/hooks';
@@ -8,13 +9,16 @@ import type { IntegrationKind } from '@/types';
 import { asRecord } from '@marimo-hub/core/validation';
 import { useChatSkill, useChatSkills } from '@/api/conversations';
 import type { ChatSkillSummary, ChatUIMessage } from '@/api/conversations';
-import { Button } from '@/components/ui';
+import { Button, DialogModal } from '@/components/ui';
+import { draftForReview } from './skillDraft';
+import { readToolPreview } from './toolActivityModel';
 import { ContextPicker } from './ContextPicker';
 import type { ContextGroup } from './ContextPicker';
 
 const SkillManagementDialog = lazy(() => import('./SkillManagementDialog'));
 
 interface SkillPickerProps {
+	draft?: SkillDraft;
 	pid: string;
 	transcript: ChatUIMessage[];
 	onClose: () => void;
@@ -64,16 +68,6 @@ function groupSkills(skills: ChatSkillSummary[]) {
 		groups.set(id, group);
 	}
 	return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function readToolPreview(value: unknown): unknown {
-	if (typeof value !== 'string' || !value.trimStart().startsWith('{')) return value;
-	try {
-		return JSON.parse(value);
-	} catch {
-		// Bounded tool previews may end mid-object.
-		return undefined;
-	}
 }
 
 function recentSkills(transcript: ChatUIMessage[], skills: ChatSkillSummary[]) {
@@ -174,7 +168,14 @@ function SkillDetails({
 	);
 }
 
-export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: SkillPickerProps) {
+export function SkillPicker({
+	pid,
+	draft,
+	transcript,
+	onSelect,
+	onClose,
+	onSaved,
+}: SkillPickerProps) {
 	const catalog = useChatSkills(pid);
 	const skills = catalog.data?.skills ?? [];
 	const role = useProjectRoleQuery(pid);
@@ -198,6 +199,25 @@ export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: Ski
 		});
 	const [saved, setSaved] = useState<{ count: number; result?: SavedSkills }>({ count: 0 });
 	const { result } = saved;
+	const drafting = draft && saved.count === 0;
+	if (drafting && !management) {
+		if (kind && catalog.isSuccess) {
+			setManagement({
+				kind,
+				title: 'Save as skill',
+				intent: { action: 'new', draft: draftForReview(draft, skills) },
+			});
+		}
+		return (
+			<DialogModal title="Save as skill" isOpen isDismissable onClose={onClose}>
+				{role.isPending || (allowed && kinds.isPending) || catalog.isPending ? (
+					<output>Loading skills…</output>
+				) : (
+					<p role="alert">Could not load skills. Check project manager access and try again.</p>
+				)}
+			</DialogModal>
+		);
+	}
 	const suggestions = result
 		? skills.filter(
 				(skill) =>
@@ -221,66 +241,73 @@ export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: Ski
 
 	return (
 		<>
-			<ContextPicker
-				key={saved.count}
-				actions={
-					kind && (
-						<div className="grid grid-cols-3 gap-1 border-t p-2 sm:flex">
-							{managementActions.map(([action, title, Icon]) => (
-								<Button
-									key={action}
-									size="sm"
-									variant="ghost"
-									className="max-sm:h-auto max-sm:flex-col max-sm:gap-1 max-sm:px-0 sm:last:ml-auto"
-									onPress={() => setManagement({ kind, title, intent: { action } })}
-								>
-									<Icon className="size-4" aria-hidden />
-									{title}
-								</Button>
-							))}
-						</div>
-					)
-				}
-				suggestions={
-					select &&
-					!catalog.isFetching &&
-					suggestions.length > 0 && (
-						<div className="flex max-h-32 flex-wrap gap-2 overflow-auto border-b p-3">
-							{suggestions.map((skill) => (
-								<Button
-									key={skill.ref}
-									className="max-w-full"
-									size="sm"
-									onPress={() => select(skill)}
-								>
-									<Plus className="size-4" aria-hidden />
-									<span className="truncate">Use {skill.name}</span>
-								</Button>
-							))}
-						</div>
-					)
-				}
-				title="Skills"
-				groups={groupSkills(skills)}
-				recent={recentSkills(transcript, skills)}
-				status={status}
-				onClose={onClose}
-				renderDetails={(id) => {
-					const skill = skills.find((s) => s.ref === id);
-					if (!skill) return <p role="alert">This skill is no longer available.</p>;
-					const { source, name, revision } = skill;
-					const edit =
-						kind && source.kind === 'agent_context'
-							? () =>
-									setManagement({
-										kind,
-										title: 'Edit skill',
-										intent: { action: 'edit', integrationId: source.id, skillName: name, revision },
-									})
-							: undefined;
-					return <SkillDetails pid={pid} skill={skill} onEdit={edit} onSelect={select} />;
-				}}
-			/>
+			{!drafting && (
+				<ContextPicker
+					key={saved.count}
+					actions={
+						kind && (
+							<div className="grid grid-cols-3 gap-1 border-t p-2 sm:flex">
+								{managementActions.map(([action, title, Icon]) => (
+									<Button
+										key={action}
+										size="sm"
+										variant="ghost"
+										className="max-sm:h-auto max-sm:flex-col max-sm:gap-1 max-sm:px-0 sm:last:ml-auto"
+										onPress={() => setManagement({ kind, title, intent: { action } })}
+									>
+										<Icon className="size-4" aria-hidden />
+										{title}
+									</Button>
+								))}
+							</div>
+						)
+					}
+					suggestions={
+						select &&
+						!catalog.isFetching &&
+						suggestions.length > 0 && (
+							<div className="flex max-h-32 flex-wrap gap-2 overflow-auto border-b p-3">
+								{suggestions.map((skill) => (
+									<Button
+										key={skill.ref}
+										className="max-w-full"
+										size="sm"
+										onPress={() => select(skill)}
+									>
+										<Plus className="size-4" aria-hidden />
+										<span className="truncate">Use {skill.name}</span>
+									</Button>
+								))}
+							</div>
+						)
+					}
+					title="Skills"
+					groups={groupSkills(skills)}
+					recent={recentSkills(transcript, skills)}
+					status={status}
+					onClose={onClose}
+					renderDetails={(id) => {
+						const skill = skills.find((s) => s.ref === id);
+						if (!skill) return <p role="alert">This skill is no longer available.</p>;
+						const { source, name, revision } = skill;
+						const edit =
+							kind && source.kind === 'agent_context'
+								? () =>
+										setManagement({
+											kind,
+											title: 'Edit skill',
+											intent: {
+												action: 'edit',
+												integrationId: source.id,
+												skillName: name,
+												revision,
+											},
+										})
+								: undefined;
+						return <SkillDetails pid={pid} skill={skill} onEdit={edit} onSelect={select} />;
+					}}
+				/>
+			)}
 			{management && (
 				<Suspense fallback={null}>
 					<SkillManagementDialog
@@ -291,7 +318,7 @@ export function SkillPicker({ pid, transcript, onSelect, onClose, onSaved }: Ski
 							const fresh = await role.refetch();
 							return fresh.isSuccess && canManageProject(fresh.data.your_role);
 						}}
-						onClose={() => setManagement(undefined)}
+						onClose={drafting ? onClose : () => setManagement(undefined)}
 						onSaved={(result) => {
 							if (result?.baseline) {
 								const refs = skills

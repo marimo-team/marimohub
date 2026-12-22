@@ -25,7 +25,7 @@ import { authorizeConversation, chatPrincipalDeadline } from './access';
 import type { ConversationOperationContext } from './access';
 import { registerLiveTurn, stopLiveTurn, subscribeLiveTurn } from './liveTurns';
 import { permissionBroker, permissionKey } from './permissions/broker';
-import { skillUpdateDefinition } from './permissions/skillReview';
+import { skillToolDefinitions } from './permissions/skillReview';
 import {
 	authorizeSkillCatalog,
 	canReadSkillCatalog,
@@ -336,9 +336,9 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 							telemetry: trace,
 							conversationId: cid,
 							canPrompt: input.canPrompt ?? false,
-							skillUpdate: input.canPrompt
-								? await skillUpdateDefinition(deps, principal, project, agentContext?.skills)
-								: undefined,
+							...(input.canPrompt
+								? await skillToolDefinitions(deps, principal, project, agentContext?.skills)
+								: {}),
 							onNotebookCreated: async (notebookId) => {
 								const latest = await service.get(pid, principal.id, cid);
 								if (latest.working_notebook) return;

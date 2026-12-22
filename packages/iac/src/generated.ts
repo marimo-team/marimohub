@@ -765,7 +765,7 @@ export interface components {
 				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
 				content: string;
 			}[];
-			/** @description Opt project skills into chat updates. Off by default. Every change requires review. */
+			/** @description Let Chat propose edits to existing project skills. Off by default. Each edit needs one-time approval. Managers can draft new skills with this off. */
 			allow_skill_updates_from_chat?: boolean;
 			/** @description OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. */
 			opencode_json?: string;
@@ -789,7 +789,7 @@ export interface components {
 				/** @description Complete SKILL.md. The model receives the optional description from YAML frontmatter. Maximum 65536 UTF-8 bytes. */
 				content: string;
 			}[];
-			/** @description Opt project skills into chat updates. Off by default. Every change requires review. */
+			/** @description Let Chat propose edits to existing project skills. Off by default. Each edit needs one-time approval. Managers can draft new skills with this off. */
 			allow_skill_updates_from_chat?: boolean;
 			/** @description OpenCode JSON configuration; reference custom environment variables for tokens. Maximum 16384 UTF-8 bytes. */
 			opencode_json?: string;
