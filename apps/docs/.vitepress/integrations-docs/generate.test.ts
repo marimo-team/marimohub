@@ -38,13 +38,24 @@ describe('integration docs partials', () => {
 		}
 	});
 
-	it('docs/integrations.md includes every kind partial', () => {
-		const page = readFileSync(PAGE_PATH, 'utf8');
+	it('links every integration to its own guide with its generated configuration reference', () => {
+		const index = readFileSync(PAGE_PATH, 'utf8');
+		const titles = new Set<string>();
+		const descriptions = new Set<string>();
 		for (const kind of partials.keys()) {
-			expect(page, `add a section for ${kind} to docs/integrations.md`).toContain(
-				`<!--@include: ./partials/integrations/${kind}.md-->`,
-			);
+			const route = `integrations/${kind.replaceAll('_', '-')}.md`;
+			expect(index).toContain(`](./${route})`);
+			const guide = readFileSync(path.join(path.dirname(PAGE_PATH), route), 'utf8');
+			expect(guide).toContain(`<!--@include: ../partials/integrations/${kind}.md-->`);
+			const title = guide.match(/^# (.+)$/m)?.[1];
+			const description = guide.match(/^description: (.+)$/m)?.[1];
+			expect(title, route).toBeTruthy();
+			expect(description, route).toBeTruthy();
+			titles.add(title!);
+			descriptions.add(description!);
 		}
+		expect(titles.size).toBe(partials.size);
+		expect(descriptions.size).toBe(partials.size);
 	});
 
 	it('every kind has a well-formed brand color, and icons resolve with matching hex', () => {

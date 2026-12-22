@@ -4,8 +4,6 @@
 
 **Notebook packages:** `pyiceberg[pyarrow,glue,s3fs,gcsfs,adlfs,hf]>=0.11`
 
-::: details Iceberg AWS Glue Catalog configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -60,5 +58,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `unified_credentials.region` | string |  |  |  |
 | `unified_credentials.role_arn` | string | Yes |  |  |
 | `unified_credentials.role_session_name` | string |  |  |  |
-
-:::

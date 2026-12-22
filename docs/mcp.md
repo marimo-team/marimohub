@@ -347,7 +347,7 @@ Each user can search 64 uncached pages per minute, separate from the browse budg
 
 In full mode, `preview_table` returns rows and `profile_table` returns statistics
 without rows. Counts apply only to the sample. Select up to 50 names with
-`columns`. [Google Sheets](./integrations.md#google-sheets) profiles use positional
+`columns`. [Google Sheets](./integrations/google-sheets.md) profiles use positional
 names such as `column_1` to keep header cells private.
 
 `find_notebooks_using_table` also works
@@ -364,7 +364,7 @@ warehouse costs.
 
 Databricks `preview_table` and `profile_table` require `allow_warehouse_cost: true`.
 Get approval for each call. A query can start a stopped warehouse and incur
-charges even on timeout. See [Databricks limits](./integrations.md#databricks-sql).
+charges even on timeout. See [Databricks limits](./integrations/databricks.md).
 
 Chat caps pages at 100 items. Saved table previews fit in 2,000 characters, with at most 100 rows and 50 columns.
 They omit nested values and label partial results.

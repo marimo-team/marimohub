@@ -4,8 +4,6 @@
 
 **Notebook packages:** `duckdb>=1.1`
 
-::: details MotherDuck configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -13,5 +11,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `token` 🔒 | string | Yes |  | MotherDuck service token |
 | `database` | string |  |  | Database to attach; omit to attach every database in the account |
 | `saas_mode` | boolean |  | `false` | Block local file and extension access from the MotherDuck session |
-
-:::

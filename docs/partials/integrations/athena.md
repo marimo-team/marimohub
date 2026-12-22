@@ -4,8 +4,6 @@
 
 **Notebook packages:** `pyathena[sqlalchemy]>=3.9`
 
-::: details Amazon Athena configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -24,5 +22,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `auth.access_key_id` 🔒 | string | Yes |  |  |
 | `auth.secret_access_key` 🔒 | string | Yes |  |  |
 | `auth.session_token` 🔒 | string |  |  |  |
-
-:::

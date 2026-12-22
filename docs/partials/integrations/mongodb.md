@@ -4,8 +4,6 @@
 
 **Notebook packages:** `pymongo>=4.9`
 
-::: details MongoDB configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -31,5 +29,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | --- | --- | --- | --- | --- |
 | `tls.ca_bundle` | string |  |  | PEM CA bundle to trust, written into the session |
 | `tls.ca_path` | string |  |  | Absolute path to a CA bundle the runtime already ships (default /etc/ssl/certs/ca-certificates.crt) |
-
-:::

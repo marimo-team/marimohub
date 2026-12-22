@@ -4,8 +4,6 @@
 
 **Notebook packages:** `gcsfs>=2024.6`, `google-cloud-storage>=2.18`
 
-::: details Google Cloud Storage configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -21,5 +19,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `auth.credentials_json` 🔒 | string | Yes |  |  |
-
-:::

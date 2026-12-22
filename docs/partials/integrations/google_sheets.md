@@ -4,13 +4,9 @@
 
 **Notebook packages:** `google-api-python-client>=2`, `google-auth>=2`
 
-::: details Google Sheets configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `spreadsheet_id` | string | Yes |  | The ID between /d/ and /edit in the spreadsheet URL |
 | `credentials_json` 🔒 | string | Yes |  | Service account JSON key. Share the spreadsheet with its client_email. |
-
-:::

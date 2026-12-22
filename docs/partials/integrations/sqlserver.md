@@ -4,8 +4,6 @@
 
 **Notebook packages:** `sqlalchemy>=2`, `pyodbc>=5.1`, `pymssql>=2.3`
 
-::: details Microsoft SQL Server configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -24,5 +22,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `driver.odbc_driver` | string |  | `ODBC Driver 18 for SQL Server` | Must be installed in the sandbox image |
 | `driver.encrypt` | boolean |  | `true` |  |
 | `driver.trust_server_certificate` | boolean |  | `false` | Accept any server certificate — encrypts without authenticating |
-
-:::

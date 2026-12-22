@@ -4,8 +4,6 @@
 
 **Notebook packages:** `pyspark[connect]>=4.2`
 
-::: details PySpark (Spark Connect) configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -46,5 +44,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `auth.token` 🔒 | string | Yes |  |  |
-
-:::

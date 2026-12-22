@@ -4,8 +4,6 @@
 
 **Notebook packages:** `pyiceberg[pyarrow,s3fs,gcsfs,adlfs,hf,rest-sigv4,gcp-auth,entra-auth]>=0.11`
 
-::: details Iceberg REST Catalog configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -86,5 +84,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | --- | --- | --- | --- | --- |
 | `auth.scopes` | string |  |  | Comma-separated OAuth scopes; uses Azure credentials |
 | `auth.managed_identity_client_id` | string |  |  |  |
-
-:::

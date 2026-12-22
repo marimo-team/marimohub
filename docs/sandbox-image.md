@@ -36,8 +36,8 @@ The extensions match the image's DuckDB version and platform.
 Custom images need their own packages and matching extensions.
 A notebook that changes DuckDB versions also needs matching extensions.
 
-[Startup scripts](./integrations.md#startup-script) run before notebook dependency setup.
-[marimo Studio](./integrations.md#marimo-studio-experimental) installs separately and requires a compatible marimo version in the image.
+[Startup scripts](./integrations/startup-script.md) run before notebook dependency setup.
+[marimo Studio](./integrations/marimo-studio.md) installs separately and requires a compatible marimo version in the image.
 
 > **Build requirement:** All `images/marimo-sandbox` targets require the
 > `notebook_bridge` named build context. Older build commands without this context
@@ -257,17 +257,17 @@ Configure private Python package indexes with the
 image `ENV` lines. The hub injects the uv index settings and credentials into
 each editor session and job before `uv sync` starts. Restricted viewer sandboxes
 receive no integrations, so private dependencies do not resolve there. Presets exist for
-[AWS CodeArtifact](./integrations.md#aws-codeartifact),
-[JFrog Artifactory](./integrations.md#jfrog-artifactory),
-[Azure Artifacts](./integrations.md#azure-artifacts), and
-[GitLab](./integrations.md#gitlab-package-registry). For any other index
+[AWS CodeArtifact](./integrations/aws-codeartifact.md),
+[JFrog Artifactory](./integrations/jfrog-artifactory.md),
+[Azure Artifacts](./integrations/azure-artifacts.md), and
+[GitLab](./integrations/gitlab-packages.md). For any other index
 (Nexus, devpi, Google Artifact Registry, an internal mirror), use the generic
-[Python package index](./integrations.md#python-package-index) integration with
+[Python package index](./integrations/python-package-index.md) integration with
 the index's simple-API URL.
 
 How injected values combine with other sources:
 
-- If an [Environment variables integration](./integrations.md#environment-variables)
+- If an [Environment variables integration](./integrations/custom-env.md)
   also sets `UV_INDEX`, the hub merges the values: package registry entries first,
   then the environment-variable entries, without duplicates.
 - An Environment variables integration that sets `UV_DEFAULT_INDEX` to a value

@@ -186,7 +186,7 @@ End the session, remove the member, or disable federation for the project to sto
   - Web identity: `AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`, and
     `AWS_ROLE_SESSION_NAME`. AWS SDKs try these before the container provider.
 - **S3 integrations:** endpoint delivery removes the static AWS keys from
-  [S3 integration](integrations.md#s3) variables, even when they target another
+  [S3 integration](integrations/s3.md) variables, even when they target another
   store. The integration's `AWS_ENDPOINT_URL_S3` and `AWS_REGION` stay unless WIF
   sets them, so SDKs send WIF credentials to the integration's endpoint. Set
   `MARIMOHUB_WIF_STORAGE_ENDPOINT` / `MARIMOHUB_WIF_STORAGE_REGION` to control
@@ -735,7 +735,7 @@ rows = athena.get_query_results(QueryExecutionId=qid)["ResultSet"]["Rows"]
 ```
 
 The same project role can authenticate an
-[AWS CodeArtifact integration](./integrations.md#aws-codeartifact). The hub uses
+[AWS CodeArtifact integration](./integrations/aws-codeartifact.md). The hub uses
 the project credentials to mint the CodeArtifact token for uv, so grant the role
 the CodeArtifact read permissions listed there.
 

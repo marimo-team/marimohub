@@ -126,7 +126,9 @@ Compare saved versions side by side, inspect code changes, and restore an earlie
 
 ## Data source integrations
 
-Choose from the [integration catalog](./integrations.md) to configure databases, catalogs, query engines, object storage, and other services for a project.
+Choose an [integration guide](./integrations.md#integration-guides) to set up a data source.
+If a connection already exists, [find it in Catalog](./integrations.md#catalog)
+and [preview or profile a table](./integrations.md#table-details) before opening it in a notebook.
 
 <figure class="doc-screenshot">
   <a href="/screenshots/gallery-integrations.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: Integration catalog with category filters and six database options (new tab)">

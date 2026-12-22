@@ -4,8 +4,6 @@
 
 **Notebook packages:** `huggingface-hub>=0.25`
 
-::: details Hugging Face configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -13,5 +11,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `token` 🔒 | string | Yes |  | Access token from huggingface.co/settings/tokens |
 | `endpoint` | string |  | `https://huggingface.co` | Set this for an Enterprise Hub deployment |
 | `enable_hf_transfer` | boolean |  | `false` | Faster large-file downloads; requires the hf_transfer package |
-
-:::

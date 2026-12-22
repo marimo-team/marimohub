@@ -74,7 +74,7 @@ Browser login and AWS permissions are separate. The hub role controls storage an
 
 ### Private Python packages with CodeArtifact
 
-Use the [AWS CodeArtifact integration](../integrations.md#aws-codeartifact). The
+Use the [AWS CodeArtifact integration](../integrations/aws-codeartifact.md). The
 hub mints a CodeArtifact token for each new session or job and injects it for
 uv. No keyring helper, AWS CLI, or startup script is needed in the sandbox image.
 
@@ -115,7 +115,7 @@ Grant the **hub role** `bedrock:InvokeModel` and `bedrock:InvokeModelWithRespons
 
 ### Data and secrets
 
-- Add [S3](../integrations.md#s3), [Athena](../integrations.md#amazon-athena), [Redshift](../integrations.md#amazon-redshift), or [Glue catalog](../integrations.md#iceberg-aws-glue-catalog) integrations for notebook data.
+- Add [S3](../integrations/s3.md), [Athena](../integrations/athena.md), [Redshift](../integrations/redshift.md), or [Glue catalog](../integrations/iceberg-glue.md) integrations for notebook data.
 - Use [AWS Secrets Manager references](../integration-secrets.md#aws-secrets-manager) for integration credentials.
 - Use [federated cloud access](../workload-identity-federation.md#example-aws-s3-athena) for project-scoped AWS permissions, subject to its credential lifetime.
 

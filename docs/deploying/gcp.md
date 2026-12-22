@@ -88,7 +88,7 @@ Browser login, hub storage credentials, and notebook cloud access are separate c
 ### Private Python packages with Artifact Registry
 
 Artifact Registry has no preset. Use the generic
-[Python package index integration](../integrations.md#python-package-index):
+[Python package index integration](../integrations/python-package-index.md):
 
 1. Create a service account with the Artifact Registry Reader role on the
    repository, and create a JSON key for it.
@@ -121,7 +121,7 @@ Keep the gateway key in your deployment's secret manager. Managed AI also requir
 
 ### Data and notebook identity
 
-- Add [BigQuery](../integrations.md#bigquery) or [Cloud Storage](../integrations.md#google-cloud-storage) integrations for notebook data.
+- Add [BigQuery](../integrations/bigquery.md) or [Cloud Storage](../integrations/gcs.md) integrations for notebook data.
 - On GKE, select a notebook ServiceAccount with `MARIMOHUB_COMPUTE_KUBERNETES_SERVICE_ACCOUNT`.
 - Configure [GKE Workload Identity Federation](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity) for SDKs inside those notebook Pods.
 
