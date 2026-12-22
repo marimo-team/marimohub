@@ -186,8 +186,8 @@ describe('agent context tiers', () => {
 	it('rejects skill collisions across org and project integrations', async () => {
 		const { org, project, pid } = stores();
 		const config = { skills: [{ name: 'shared', content: 'skill' }] };
-		await org.create({ kind: 'agent_context', name: 'org', config }, actor);
 		await project.create(pid, { kind: 'agent_context', name: 'project', config }, actor);
+		await org.create({ kind: 'agent_context', name: 'org', config }, actor);
 		await expect(project.resolveForSession(pid, context)).rejects.toThrow(/Duplicate agent skill/);
 	});
 
@@ -213,8 +213,11 @@ describe('agent context tiers', () => {
 	it('applies the new override and enabled flag to the proposed active set', async () => {
 		const { org, project, pid } = stores();
 		await org.create(shared, actor);
-		await org.create({ ...shared, name: 'new' }, actor);
-		const local = await project.create(pid, { ...shared, config: {} }, actor);
+		await org.create(
+			{ ...shared, name: 'new', config: { skills: [{ name: 'new-report', content: 'Other' }] } },
+			actor,
+		);
+		const local = await project.create(pid, shared, actor);
 		await expect(project.update(pid, local.id, { name: 'other' }, actor)).rejects.toThrow(
 			/skill name conflict/,
 		);
@@ -383,20 +386,20 @@ it('applies chat shadowing, disabled opt-outs, and duplicate skill validation', 
 	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: 'project', skills: [] });
 	await project.update(pid, local.id, { enabled: false }, actor);
 	expect(await project.resolveAgentContext(pid)).toEqual({ instructions: '', skills: [] });
-	await org.create(
-		{
-			kind: 'agent_context',
-			name: 'another',
-			config: { skills: [{ name: 'duplicate', content: 'one' }] },
-		},
-		actor,
-	);
 	await project.create(
 		pid,
 		{
 			kind: 'agent_context',
 			name: 'other',
 			config: { skills: [{ name: 'duplicate', content: 'two' }] },
+		},
+		actor,
+	);
+	await org.create(
+		{
+			kind: 'agent_context',
+			name: 'another',
+			config: { skills: [{ name: 'duplicate', content: 'one' }] },
 		},
 		actor,
 	);

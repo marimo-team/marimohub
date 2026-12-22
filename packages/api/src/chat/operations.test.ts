@@ -557,16 +557,16 @@ it.each(['org', 'deployment'])(
 	async (source) => {
 		const { integrations, org, model, input } = await contextFixture();
 		const config = { skills: [{ name: 'shared', content: 'Skill body' }] };
-		if (source === 'org') await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
-		else
-			input.deps.deploymentSkills = [
-				{ name: 'shared', content: 'Image instructions', directory: '/skills/shared' },
-			];
 		const local = await integrations.create(
 			input.pid,
 			{ kind: 'agent_context', name: 'project', config },
 			ACTOR,
 		);
+		if (source === 'org') await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
+		else
+			input.deps.deploymentSkills = [
+				{ name: 'shared', content: 'Image instructions', directory: '/skills/shared' },
+			];
 		await expect(executeTurn(input)).rejects.toThrow('Duplicate agent skill');
 		expect(model.doStreamCalls).toHaveLength(0);
 		const failed = await getConversation(input);

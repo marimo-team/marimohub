@@ -216,6 +216,29 @@ describe('ProjectIntegrationsStore', () => {
 		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject({ skills });
 	});
 
+	it('rechecks published skills when an edit wins the admissions CAS before a create', async () => {
+		const replica = () =>
+			new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const local = await replica().create(
+			pid,
+			{ kind: 'agent_context', name: 'local', config: {} },
+			ACTOR,
+		);
+		const config = { skills: [{ name: 'report', content: 'Instructions' }] };
+		const original = bucket.put.bind(bucket);
+		const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (key === paths.project(pid).integrationAdmissions) {
+				writes.mockRestore();
+				await replica().update(pid, local.id, { config }, ACTOR);
+			}
+			return original(key, value, options);
+		});
+		await expect(
+			replica().create(pid, { kind: 'agent_context', name: 'new', config }, ACTOR),
+		).rejects.toThrow(/skill name conflict/);
+		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject(config);
+	});
+
 	it.each(['copy', 'edit', 'enable'] as const)(
 		'fences competing skill changes while waiting to publish a skill change (%s)',
 		async (first) => {

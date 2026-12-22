@@ -562,10 +562,21 @@ describe('Integrations routes', () => {
 			const restore = () => request('POST', `${target}/restore`, { credentials: {} }, headers);
 			const { integrations, orgIntegrations } = integrationsDeps(bucket);
 			const peer = { kind: 'agent_context', name: 'peer', config: { skills } };
+			// Reproduce a legacy collision. Only the peer's creation sees a stale catalog.
+			const createLegacyPeer = async () => {
+				const head = paths.project(pid).integration(IntegrationId.parse(created.id)).head;
+				const get = bucket.get.bind(bucket);
+				const reads = vi
+					.spyOn(bucket, 'get')
+					.mockImplementation(async (key, options) => (key === head ? null : get(key, options)));
+				try {
+					return await integrations.create(pid, peer, ACTOR);
+				} finally {
+					reads.mockRestore();
+				}
+			};
 			const other =
-				source === 'project'
-					? await integrations.create(pid, peer, ACTOR)
-					: await orgIntegrations.create(peer, ACTOR);
+				source === 'project' ? await createLegacyPeer() : await orgIntegrations.create(peer, ACTOR);
 			await expectError(await restore(), 422, 'VALIDATION_ERROR');
 			expect(await expectOk(await request('GET', path))).toMatchObject({ current_version: 2 });
 			if (source === 'inherited') await createPg(pid, 'peer');

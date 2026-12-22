@@ -922,6 +922,9 @@ class ScopedIntegrationsStore {
 				}
 			})
 			.step('write_head', async () => {
+				if (head.kind === 'agent_context' && head.enabled) {
+					await this.checkActiveSkills(scope, head, config);
+				}
 				await options.beforePublish?.(id);
 				try {
 					await this.bucket.put(integrationPaths.head, JSON.stringify(head), {
@@ -1445,18 +1448,7 @@ class ScopedIntegrationsStore {
 				change_note: `Copied "${head.name}" from project ${source.projectId ?? 'org'}`,
 			},
 			actor,
-			{
-				beforePublish: async (candidate) => {
-					if (head.kind === 'agent_context') {
-						await this.checkActiveSkills(
-							target,
-							{ ...head, id: candidate, project_id: target.projectId, name, enabled: true },
-							resolved,
-						);
-					}
-					await beforePublish?.();
-				},
-			},
+			{ beforePublish },
 		);
 	}
 
