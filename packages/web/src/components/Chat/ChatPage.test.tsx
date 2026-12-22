@@ -295,6 +295,7 @@ describe('ChatPage', () => {
 				'/api/v1/projects/sales/conversations/conversation-1/continuation/dismiss',
 			]),
 		);
+		expect(writes[0].body).toEqual({ expected_last_message_id: 'message-1' });
 	});
 
 	it('provides a keyboard-focusable history region separate from the composer', async () => {

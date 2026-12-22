@@ -6954,6 +6954,8 @@ components:
     IntegrationQuerySchema:
       type: object
       properties:
+        cacheable:
+          type: boolean
         tables:
           type: array
           items:
@@ -19563,9 +19565,9 @@ paths:
       tags: *a6
       summary: Stop the running reply
       description: Requests a stop on any instance. Completed results stay saved.
-        Returns stopped=false if no turn is running or a skill update is already
-        publishing. In the latter case, the stop prevents further work but may
-        not cancel that update.
+        Returns stopped=false if no turn is running, the expected message has
+        changed, or a skill update is already publishing. In the latter case,
+        the stop prevents further work but may not cancel that update.
       parameters:
         - schema:
             type: string
@@ -19580,6 +19582,19 @@ paths:
           required: true
           name: cid
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_last_message_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                  description: Apply only if this is still the last message in the conversation.
+              additionalProperties: false
       responses:
         '200':
           description: Stop request outcome
@@ -19602,6 +19617,12 @@ paths:
                 required:
                   - success
                   - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Authentication required
           content:
@@ -19616,6 +19637,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
           content:
             application/json:
               schema:
@@ -19639,6 +19666,19 @@ paths:
           required: true
           name: cid
           in: path
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_last_message_id:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                  description: Apply only if this is still the last message in the conversation.
+              additionalProperties: false
       responses:
         '200':
           description: Private project conversation

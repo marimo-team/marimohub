@@ -278,22 +278,35 @@ export async function updateConversation(
 	);
 }
 
-export async function dismissContinuation(input: ConversationOperationContext & { cid: string }) {
+type ConversationAction = ConversationOperationContext & {
+	cid: string;
+	expected_last_message_id?: string;
+};
+
+export async function dismissContinuation(input: ConversationAction) {
 	await authorizeConversation(input);
 	return conversationResult(
 		input,
-		await conversations(input.deps).dismissContinuation(input.pid, input.principal.id, input.cid),
+		await conversations(input.deps).dismissContinuation(
+			input.pid,
+			input.principal.id,
+			input.cid,
+			input.expected_last_message_id,
+		),
 	);
 }
 
 /** Stop the running turn wherever it runs: locally at once, elsewhere through the claim flag. */
-export async function stopConversation(input: ConversationOperationContext & { cid: string }) {
+export async function stopConversation(input: ConversationAction) {
 	await authorizeConversation(input);
 	const durable = await conversations(input.deps).requestStop(
 		input.pid,
 		input.principal.id,
 		input.cid,
-		(assistantId) => stopLiveTurn(input.pid, assistantId, new ChatTurnStoppedError()),
+		{
+			expectedLastMessageId: input.expected_last_message_id,
+			stopLocal: (assistantId) => stopLiveTurn(input.pid, assistantId, new ChatTurnStoppedError()),
+		},
 	);
 	return { stopped: durable };
 }

@@ -741,6 +741,31 @@ describe('ChatPage', () => {
 			expect(streamWrites(writes)).toHaveLength(1);
 		});
 
+		it('waits for the new reply id if Stop is pressed before the stream opens', async () => {
+			const response = deferred<Response>();
+			const hold = deferred<void>();
+			const { user, writes } = setup({ route: saved, streamResponse: response.promise });
+			try {
+				await startTurn(user);
+				await user.click(screen.getByRole('button', { name: 'Stop response' }));
+				expect(writes.map((write) => write.path)).toEqual([streamPath]);
+				await act(async () =>
+					response.resolve(
+						uiStream([{ type: 'start', messageId: 'new-reply' }], { hold: hold.promise }),
+					),
+				);
+				await waitFor(() =>
+					expect(writes.at(-1)).toEqual({
+						method: 'POST',
+						path: stopPath,
+						body: { expected_last_message_id: 'new-reply' },
+					}),
+				);
+			} finally {
+				hold.resolve();
+			}
+		});
+
 		it('stops a running response', async () => {
 			const { hold, options } = heldTurn();
 			const { user, writes } = setup(options);
@@ -752,6 +777,7 @@ describe('ChatPage', () => {
 					['POST', streamPath],
 					['POST', stopPath],
 				]);
+				expect(writes[1].body).toEqual({ expected_last_message_id: 'reply-1' });
 				await user.type(textbox(), 'Next question');
 				await waitFor(() =>
 					expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled(),
@@ -950,7 +976,11 @@ describe('ChatPage', () => {
 			});
 			await screen.findByText('Partial so far');
 			await user.click(screen.getByRole('button', { name: 'Stop response' }));
-			await waitFor(() => expect(writes).toEqual([{ method: 'POST', path: stopPath, body: null }]));
+			await waitFor(() =>
+				expect(writes).toEqual([
+					{ method: 'POST', path: stopPath, body: { expected_last_message_id: 'reply-1' } },
+				]),
+			);
 		});
 
 		it('falls back to the saved record when no instance is streaming', async () => {

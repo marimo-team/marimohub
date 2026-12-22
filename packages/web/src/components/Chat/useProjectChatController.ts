@@ -288,9 +288,10 @@ export function useProjectChatController(keys: ConversationKeys) {
 		}
 	};
 	const dismissTask = async () => {
-		if (!cid) return;
+		const lastMessageId = conversation?.messages.at(-1)?.id;
+		if (!cid || !lastMessageId) return;
 		try {
-			await dismiss.mutateAsync(cid);
+			await dismiss.mutateAsync({ cid, lastMessageId });
 		} catch (cause) {
 			report(cause, 'Could not dismiss the task.');
 		}

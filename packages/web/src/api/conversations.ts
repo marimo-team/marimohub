@@ -289,18 +289,21 @@ export function useDeleteConversation(keys: ConversationKeys) {
 	});
 }
 
+type ConversationTarget = { cid: string; lastMessageId: string };
+
 export function useStopConversation(keys: ConversationKeys) {
 	const client = useQueryClient();
 	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: (cid: string) =>
+		mutationFn: ({ cid, lastMessageId }: ConversationTarget) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/conversations/{cid}/stop', {
 					params: { path: { pid, cid } },
+					body: { expected_last_message_id: lastMessageId },
 				}),
 			),
-		onSuccess: (_result, cid) => refreshConversation(client, keys, cid),
+		onSuccess: (_result, { cid }) => refreshConversation(client, keys, cid),
 	});
 }
 
@@ -357,13 +360,15 @@ export function useDismissContinuation(keys: ConversationKeys) {
 	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: (cid: string) =>
+		mutationFn: ({ cid, lastMessageId }: ConversationTarget) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/conversations/{cid}/continuation/dismiss', {
 					params: { path: { pid, cid } },
+					body: { expected_last_message_id: lastMessageId },
 				}),
 			),
-		onSuccess: (result, cid) => {
+		onError: (_error, { cid }) => refreshConversation(client, keys, cid),
+		onSuccess: (result, { cid }) => {
 			client.setQueryData(keys.detail(cid), result);
 			refreshConversation(client, keys);
 		},

@@ -169,7 +169,7 @@ export function setup(
 			if (request.method === 'GET' && path.endsWith('/stream'))
 				return options.reconnectResponse?.() ?? new Response(null, { status: 204 });
 			if (request.method !== 'GET') {
-				const bodyless = request.method === 'DELETE' || /\/(stop|dismiss)$/.test(path);
+				const bodyless = request.body === null;
 				writes.push({ method: request.method, path, body: bodyless ? null : await request.json() });
 				if (request.method === 'DELETE') {
 					deleted = true;

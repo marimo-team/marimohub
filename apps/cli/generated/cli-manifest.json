@@ -640,6 +640,19 @@
 					"repeatable": false
 				}
 			],
+			"body": {
+				"required": false,
+				"properties": [
+					{
+						"name": "expected_last_message_id",
+						"cli_name": "expected-last-message-id",
+						"required": false,
+						"description": "Apply only if this is still the last message in the conversation.",
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
 			"destructive": false,
 			"paginated": false,
 			"response_kind": "json",
@@ -817,7 +830,7 @@
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/conversations/{cid}/stop",
 			"summary": "Stop the running reply",
-			"description": "Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.",
+			"description": "Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running, the expected message has changed, or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.",
 			"parameters": [
 				{
 					"name": "cid",
@@ -836,6 +849,19 @@
 					"repeatable": false
 				}
 			],
+			"body": {
+				"required": false,
+				"properties": [
+					{
+						"name": "expected_last_message_id",
+						"cli_name": "expected-last-message-id",
+						"required": false,
+						"description": "Apply only if this is still the last message in the conversation.",
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
 			"destructive": false,
 			"paginated": false,
 			"response_kind": "json",

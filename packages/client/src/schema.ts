@@ -1549,7 +1549,7 @@ export interface paths {
 		put?: never;
 		/**
 		 * Stop the running reply
-		 * @description Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.
+		 * @description Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running, the expected message has changed, or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.
 		 */
 		post: operations['conversations.stop'];
 		delete?: never;
@@ -6355,6 +6355,7 @@ export interface components {
 			execution_ms: number;
 		};
 		IntegrationQuerySchema: {
+			cacheable?: boolean;
 			tables: {
 				namespace: string[];
 				name: string;
@@ -17654,7 +17655,14 @@ export interface operations {
 			};
 			cookie?: never;
 		};
-		requestBody?: never;
+		requestBody?: {
+			content: {
+				'application/json': {
+					/** @description Apply only if this is still the last message in the conversation. */
+					expected_last_message_id?: string;
+				};
+			};
+		};
 		responses: {
 			/** @description Stop request outcome */
 			200: {
@@ -17669,6 +17677,15 @@ export interface operations {
 							stopped: boolean;
 						};
 					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
 				};
 			};
 			/** @description Authentication required */
@@ -17698,6 +17715,15 @@ export interface operations {
 					'application/json': components['schemas']['ErrorResponse'];
 				};
 			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
 		};
 	};
 	'conversations.dismiss': {
@@ -17710,7 +17736,14 @@ export interface operations {
 			};
 			cookie?: never;
 		};
-		requestBody?: never;
+		requestBody?: {
+			content: {
+				'application/json': {
+					/** @description Apply only if this is still the last message in the conversation. */
+					expected_last_message_id?: string;
+				};
+			};
+		};
 		responses: {
 			/** @description Private project conversation */
 			200: {

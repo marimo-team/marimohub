@@ -584,8 +584,13 @@ export class ConversationService {
 	}
 
 	/** Drop the saved task without resuming it. Refused while a turn is running. */
-	async dismissContinuation(pid: ProjectId, owner: UserId, id: string): Promise<Conversation> {
-		let lastMessageId: string | undefined;
+	async dismissContinuation(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		expectedLastMessageId?: string,
+	): Promise<Conversation> {
+		let lastMessageId = expectedLastMessageId;
 		return ConversationSchema.parse(
 			await this.mutate(pid, owner, id, (head) => {
 				if (this.live(head.pending))
@@ -607,11 +612,19 @@ export class ConversationService {
 		pid: ProjectId,
 		owner: UserId,
 		id: string,
-		stopLocal?: (assistantId: string) => void,
+		options: {
+			expectedLastMessageId?: string;
+			stopLocal?: (assistantId: string) => void;
+		} = {},
 	): Promise<boolean> {
 		let turnId: string | undefined;
 		const head = await this.mutate(pid, owner, id, (head) => {
 			if (!this.live(head.pending)) return false;
+			if (
+				options.expectedLastMessageId !== undefined &&
+				head.messages.at(-1)?.id !== options.expectedLastMessageId
+			)
+				return false;
 			turnId ??= head.pending!.id;
 			if (turnId !== head.pending!.id) return false;
 			head.pending!.stop_requested = true;
@@ -621,7 +634,7 @@ export class ConversationService {
 			!!head.pending?.stop_requested &&
 			!head.skill_decisions?.some((entry) => entry.publication === 'publishing');
 		const last = head.messages.at(-1);
-		if (stopped && last?.role === 'assistant') stopLocal?.(last.id);
+		if (stopped && last?.role === 'assistant') options.stopLocal?.(last.id);
 		return stopped;
 	}
 

@@ -150,6 +150,26 @@ export function useProjectChatSession(
 		setLive(chat.live);
 	}, [chat.live]);
 	const stop = useStopConversation(keys);
+	const remote = recordPending && (!chat.live || chat.resuming);
+	const reply = remote ? conversation?.messages.at(-1) : chat.messages.at(-1);
+	const stopId =
+		reply?.role === 'assistant' && (recordPending || reply.id !== conversation?.messages.at(-1)?.id)
+			? reply.id
+			: undefined;
+	const waitingStop = useRef<((id?: string) => void) | null>(null);
+	useEffect(() => {
+		if (stopId || !chat.live) {
+			waitingStop.current?.(chat.live ? stopId : undefined);
+			waitingStop.current = null;
+		}
+	}, [stopId, chat.live]);
+	useEffect(
+		() => () => {
+			waitingStop.current?.();
+			waitingStop.current = null;
+		},
+		[cid],
+	);
 	const busy = chat.live || contextPending || recordPending || awaitingSnapshot;
 	const conversationReady =
 		keys.verified && !detail.isError && (!cid || (!detail.isPending && chat.ready));
@@ -231,11 +251,19 @@ export function useProjectChatSession(
 			return chat.resume(acknowledgeUncertain, model);
 		},
 		async stop() {
-			if (!cid) return;
+			if (!cid || waitingStop.current) return;
 			const generation = turn.current();
 			setQueue((current) => current.filter((item) => item.recovery || item.held));
+			// Stop can be pressed before the first stream chunk assigns an assistant ID.
+			let lastMessageId = stopId;
+			if (!lastMessageId) {
+				lastMessageId = await new Promise<string | undefined>((resolve) => {
+					waitingStop.current = resolve;
+				});
+				if (!lastMessageId || !turn.isCurrent(generation)) return;
+			}
 			try {
-				await stop.mutateAsync(cid);
+				await stop.mutateAsync({ cid, lastMessageId });
 			} finally {
 				if (turn.isCurrent(generation)) {
 					await chat.stop();
