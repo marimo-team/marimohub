@@ -946,6 +946,51 @@ describe('Data browser routes', () => {
 		});
 	});
 
+	it.each([
+		[undefined, 'pyodbc>=5.1'],
+		[{ name: 'pymssql' }, 'pymssql>=2.3'],
+	] as const)(
+		'returns only the configured SQL Server packages for %s without opening secrets',
+		async (driver, requirement) => {
+			const pid = await createProject();
+			const created = await expectOk(
+				await request('POST', `/projects/${pid}/integrations`, {
+					kind: 'sqlserver',
+					name: 'warehouse',
+					config: {
+						host: 'db.example.org',
+						database: 'sales',
+						username: 'reader',
+						password: 'private-fixture',
+						driver,
+					},
+				}),
+				'integrations.project.create',
+				201,
+			);
+			const decrypt = vi.spyOn(codec, 'decrypt');
+			const reads = vi.spyOn(bucket, 'get');
+			const lookup = vi.spyOn(deps.integrations, 'browseCapability');
+			const list = await expectOk(
+				await request('GET', `/projects/${pid}/integrations`),
+				'integrations.project.list',
+			);
+			expect(list.items[0].capabilities?.notebook).toEqual({ status: 'available' });
+			expect(list.items[0]).not.toHaveProperty('notebook_requirements');
+			expect(lookup).not.toHaveBeenCalled();
+			expect(reads.mock.calls.some(([key]) => key.includes('/versions/'))).toBe(false);
+			const capability = await expectOk(
+				await request('GET', `/projects/${pid}/integrations/${created.id}/browse`),
+				'integrations.project.browse.get',
+			);
+			expect(capability).toEqual({
+				capabilities: expect.objectContaining({ notebook: { status: 'available' } }),
+				surfaces: { notebook_requirements: ['sqlalchemy>=2', requirement] },
+			});
+			expect(decrypt).not.toHaveBeenCalled();
+		},
+	);
+
 	it('reports the instance capability, with preview off', async () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);

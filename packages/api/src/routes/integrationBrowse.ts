@@ -120,6 +120,7 @@ const BrowseCapabilitySchema = z
 		capabilities: IntegrationCapabilitiesSchema.optional(),
 		surfaces: z.object({
 			personal_sign_in: z.boolean().optional(),
+			notebook_requirements: z.array(z.string()).optional(),
 			tables: z
 				.object({
 					available: z.boolean(),

@@ -55,7 +55,7 @@ export const mysql = defineIntegration({
 		'MYSQL_USER',
 		'MYSQL_PASSWORD',
 	],
-	requirements: ['sqlalchemy>=2', 'pymysql>=1.1'],
+	requirements: ['sqlalchemy>=2', 'pymysql[rsa]>=1.1'],
 	uiHints: {
 		...SQL_CONNECTION_HINTS,
 		ssl: { group: 'Connection', order: 4 },

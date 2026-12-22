@@ -456,6 +456,40 @@ describe('generated REST client and MCP integration capabilities', () => {
 		},
 	);
 
+	it('only returns inherited driver requirements to callers with browse and notebook access', async () => {
+		const world = await setupDiscovery();
+		const { id } = await world.orgIntegrations.create(
+			{
+				kind: 'sqlserver',
+				name: 'shared-sqlserver',
+				config: {
+					host: 'db.internal',
+					database: 'sales',
+					username: 'svc',
+					password: 'private-secret',
+					driver: { name: 'pymssql' },
+				},
+			},
+			mcpPrincipal.id,
+		);
+		const editor = await clients(world, token(world, ['integration.use', 'session.start']));
+		expect((await editor.check(id)).surfaces.notebook_requirements).toEqual([
+			'sqlalchemy>=2',
+			'pymssql>=2.3',
+		]);
+		const manager = await clients(world, token(world, ['integration.manage', 'session.start']));
+		expect((await manager.check(id)).surfaces).not.toHaveProperty('notebook_requirements');
+		const browser = await clients(world, token(world, ['integration.use']));
+		expect((await browser.check(id)).surfaces).not.toHaveProperty('notebook_requirements');
+		const reader = await clients(world, token(world, ['integration.read']));
+		await reader.checkForbidden(id);
+
+		await world.orgIntegrations.update(id, { enabled: false }, mcpPrincipal.id);
+		const disabled = await editor.check(id);
+		expect(disabled.capabilities?.notebook).toMatchObject({ reason: 'disabled' });
+		expect(disabled.surfaces).not.toHaveProperty('notebook_requirements');
+	});
+
 	it('keeps listing separate from scoped live checks, preview, and SQL', async () => {
 		const world = await queryWorld();
 		const pg = await createPostgres(world);

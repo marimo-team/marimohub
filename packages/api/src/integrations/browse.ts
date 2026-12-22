@@ -208,12 +208,17 @@ export async function getIntegrationCapabilities({
 	const resolve = await integrationCapabilities(deps, project, user, integrations);
 	const capabilities = resolve(capability);
 	const { query } = capability.surfaces;
-	const { tables, objects, personal_sign_in } = browse ? capability.surfaces : {};
+	const { tables, objects, personal_sign_in, notebook_requirements } = browse
+		? capability.surfaces
+		: {};
 	return {
 		kind: capability.integration_kind,
 		capabilities,
 		surfaces: {
 			...(personal_sign_in ? { personal_sign_in } : {}),
+			...(notebook_requirements && capabilities.notebook.status === 'available'
+				? { notebook_requirements }
+				: {}),
 			...(tables
 				? { tables: { ...tables, preview: capabilities.table_preview.status === 'available' } }
 				: {}),

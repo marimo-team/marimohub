@@ -2797,6 +2797,7 @@ describe('kind renders (golden)', () => {
 	});
 
 	it('resolves requirements from the selected driver, storage, and authentication branches', () => {
+		expect(mysql.requirements).toContain('pymysql[rsa]>=1.1');
 		const odbc = sqlserver.configSchema.parse(FIXTURES.sqlserver);
 		const pymssql = sqlserver.configSchema.parse({
 			...(FIXTURES.sqlserver as object),

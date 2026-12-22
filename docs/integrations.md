@@ -66,9 +66,11 @@ The schema view shows columns, partition fields, and available snapshot
 statistics. S3 and GCS use buckets, prefixes, and objects. Azure Blob uses
 containers, prefixes, and blobs.
 
-Each detail view provides notebook code for the selected table or object.
-**Open in notebook** creates and opens a notebook with this code. Before you run
-the notebook, add the packages listed for that integration kind.
+For a selected table or object, **Open in Notebook** creates a notebook with
+the load code. Add the integration’s listed packages before running it.
+
+Some databases also let you [start a notebook or copy a connection function](#using-an-integration-in-a-notebook)
+without selecting a table.
 
 Catalog browsing is read-only. Object stores can opt into [uploads](./data-browser.md). Iceberg REST and ClickHouse use HTTP GET requests. Trino
 submits hub-generated `SHOW`, `DESCRIBE`, and bounded `SELECT` statements. All
@@ -101,6 +103,11 @@ approved provider and destination.
 For a known connection, `integration.use` allows live checks and previews.
 `integration.manage` allows SQL checks and queries independently. Neither grant
 requires `integration.read`.
+
+When the package set depends on the connection, the single-connection
+`/browse` response includes `surfaces.notebook_requirements` for callers with
+`integration.use` and an available notebook capability. For example, SQL Server
+returns SQLAlchemy and the selected Python driver. Lists omit these packages.
 
 ### Catalog browsing
 
@@ -525,26 +532,34 @@ limit.
 
 ## Using an integration in a notebook
 
-Each kind documents its sandbox contract — the env vars and files it renders —
-in its section below and in the add-integration form. `<NAME>` is the
-integration's instance name upper-cased with `-` → `_` (`prod` → `PROD`).
+On the **Data** page, select a Snowflake, MySQL, SQL Server, MongoDB, or Redshift
+integration.
 
-Every session with an enabled integration also gets `MARIMOHUB_INTEGRATIONS_DIR` (default
-`/tmp/marimohub-integrations`; restricted viewer sandboxes get none) containing each integration's rendered files and
-a `manifest.json` naming the instances, kinds, and config versions in play. The
-directory sits outside the workspace, so rendered config is never captured back
-into the notebook's files.
+- **Open in Notebook** creates a notebook with [inline dependencies](./sandbox-image.md#inline-dependencies).
+  Compatible sandboxes install the Python packages at startup.
+- **Copy Snippet** copies the connection function. Paste it into a Python cell
+  in an existing notebook.
 
-Each kind declares the Python packages its contract assumes (**Notebook
-packages** below, echoed into `manifest.json`). Add them to the notebook's
-dependencies like any other package — the hub injects connection config, not
-Python libraries.
+If packages are missing or inline installation is unavailable, add the listed
+requirements to `project.dependencies` in `pyproject.toml` and restart the sandbox.
 
-In the configuration references below, fields are shown as dotted paths into
-the config; `field: value` sub-tables list the extra fields available when a
-selector takes that value.
+Run the example from the first comment in a separate cell to connect. Opening
+the notebook runs no queries. Credentials stay in the sandbox and out of the
+notebook source.
 
 ### Connection variables and descriptors
+
+The sections below and the add-integration form list each kind’s environment
+variables, files, and **Notebook packages**. In variable names, `<NAME>` is the
+uppercase instance name with hyphens replaced by underscores (`my-db` → `MY_DB`).
+
+For enabled integrations, `MARIMOHUB_INTEGRATIONS_DIR` (default
+`/tmp/marimohub-integrations`) points to the rendered files outside the
+workspace. Its `manifest.json` lists instance names, kinds, config versions,
+and Python requirements. Restricted viewer sandboxes receive none of these files.
+
+The configuration tables below use dotted field paths. A `field: value`
+sub-table lists fields for that selection.
 
 Most kinds render one variable per connection field, named
 `MARIMOHUB_<TOOL>_<NAME>_<FIELD>` (for example `MARIMOHUB_MYSQL_PROD_URL`),
@@ -727,12 +742,13 @@ The sandbox gets `MARIMOHUB_MYSQL_<NAME>_URL` (a `mysql+pymysql://` URL) plus
 `_HOST/_PORT/_DATABASE/_USER/_PASSWORD`, and a descriptor at
 `$MARIMOHUB_INTEGRATIONS_DIR/mysql/<name>.json`. Works with MariaDB too.
 
-New connections verify TLS: the rendered URL names a CA bundle, which makes
-PyMySQL check both the chain and the hostname. Paste a private CA as
-**CA bundle**, or point **CA path** at one the image already ships. The
-intermediate MySQL modes are deliberately absent — they are spelled with
-boolean-ish URL arguments whose meaning depends on how a driver version coerces
-the string `"false"`, so the choice here is verified TLS or none.
+The starter passes passwords as UTF-8 bytes. It includes `pymysql[rsa]` for
+servers that require RSA during `caching_sha2_password` or `sha256_password`
+authentication.
+
+By default, PyMySQL verifies the certificate chain and hostname. Paste a private
+CA into **CA bundle** or set **CA path** to a file in the sandbox image.
+Disabling TLS sends traffic in plaintext.
 
 `ambient_env` requests the `MYSQL_*` names for
 [discovery](#vendor-standard-variables-and-one-click-connections). They are
@@ -747,10 +763,15 @@ The sandbox gets `MARIMOHUB_MSSQL_<NAME>_URL` plus the usual connection
 variables and a descriptor at
 `$MARIMOHUB_INTEGRATIONS_DIR/sqlserver/<name>.json`.
 
-Pick the driver your image has. **pyodbc** (default) encrypts and verifies by
-default and needs the named ODBC driver installed in the sandbox image;
-**pymssql** needs no system driver but leaves encryption to FreeTDS
-negotiation, so it cannot enforce it.
+The starter installs SQLAlchemy and only the configured Python driver.
+
+- **pyodbc** (default) enables encryption and certificate verification. The
+  sandbox image needs an ODBC driver manager such as unixODBC and the named
+  SQL Server driver.
+- **pymssql** needs no system driver and leaves encryption to FreeTDS negotiation.
+
+During a refresh, **Open in Notebook** waits for the current driver.
+**Copy Snippet** stays available. If the lookup fails, select **Retry**.
 
 <!--@include: ./partials/integrations/sqlserver.md-->
 
@@ -783,10 +804,10 @@ The sandbox gets `MARIMOHUB_SNOWFLAKE_<NAME>_ACCOUNT/_USER/_WAREHOUSE/_DATABASE/
 plus the credential for the chosen method, and a descriptor at
 `$MARIMOHUB_INTEGRATIONS_DIR/snowflake/<name>.json`.
 
-Password authentication also renders `_URL` for `snowflake-sqlalchemy`. A key
-pair cannot be expressed in a URL, so the PKCS#8 key is written beside the
-integration and `_PRIVATE_KEY_PATH` points at it — pass it to
-`snowflake.connector.connect()` instead of a URL.
+The starter uses `snowflake.connector.connect()` with the configured password,
+PKCS#8 key file and optional passphrase, or OAuth token. Only password
+authentication also provides `_URL` for `snowflake-sqlalchemy`. For key pairs,
+`_PRIVATE_KEY_PATH` points to the key file beside the descriptor.
 
 <!--@include: ./partials/integrations/snowflake.md-->
 

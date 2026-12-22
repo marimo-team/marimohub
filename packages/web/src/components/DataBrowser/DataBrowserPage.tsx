@@ -179,12 +179,13 @@ function useDataBrowserPageState() {
 	const selected = dataIntegrations.find((entry) => entry.id === iid);
 	const selectedKind = selected ? kindsByName.get(selected.kind) : undefined;
 	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', selected !== undefined);
+	// Refetches keep the previous driver's requirements cached until a successful response.
+	const notebookSurfaces =
+		selected?.kind === 'sqlserver' && (selectedCapability.isFetching || selectedCapability.isError)
+			? undefined
+			: selectedCapability.data?.surfaces;
 	const selectedNotebookInfo = selected
-		? integrationNotebookInfo(
-				selected,
-				selectedKind,
-				selectedCapability.data?.surfaces.personal_sign_in,
-			)
+		? integrationNotebookInfo(selected, selectedKind, notebookSurfaces)
 		: undefined;
 	const requestedSurface = searchParams.get('surface');
 	const querySurface = selectedCapability.data?.surfaces.query;
@@ -519,6 +520,7 @@ export default function DataBrowserPage() {
 								integration={selected}
 								kind={selectedKind}
 								info={selectedNotebookInfo}
+								capability={selectedCapability}
 							/>
 						) : selected && selection ? (
 							<TableDetail
@@ -596,6 +598,7 @@ function BrowseSurfaceSwitcher({
 }
 
 function NotebookIntegrationDetail({
+	capability,
 	projectId,
 	integration,
 	kind,
@@ -605,14 +608,17 @@ function NotebookIntegrationDetail({
 	integration: IntegrationEntry;
 	kind: IntegrationKind;
 	info: NonNullable<ReturnType<typeof integrationNotebookInfo>>;
+	capability: ReturnType<typeof useBrowseCapabilityQuery>;
 }) {
 	const iconSlug = kind.brand.icon;
 	const BrandIcon = iconSlug ? BRAND_ICONS[iconSlug] : undefined;
+	const requirements = info.requirements ?? kind.requirements;
+	const needsDriver = kind.kind === 'sqlserver' && requirements.length === 0;
 	const notebook = {
+		...info,
 		title: `connect_${integration.name.replaceAll('-', '_')}`,
 		heading: `${kind.title}: ${integration.name}`,
 		description: `Connect to the ${integration.name} ${kind.title} integration.`,
-		snippet: info.snippet,
 	};
 
 	return (
@@ -638,12 +644,27 @@ function NotebookIntegrationDetail({
 						</h2>
 					</div>
 				</div>
-				<OpenInNotebookButton
-					projectId={projectId}
-					notebook={notebook}
-					label={kind.kind === 'pyspark' ? 'Create PySpark Notebook' : 'Create Iceberg Notebook'}
-					className="w-full sm:w-auto"
-				/>
+				{needsDriver && !capability.isFetching ? (
+					<LoadState
+						depth={0}
+						error="Could not load SQL Server driver requirements."
+						onRetry={() => void capability.refetch()}
+					/>
+				) : (
+					<OpenInNotebookButton
+						projectId={projectId}
+						notebook={notebook}
+						isDisabled={needsDriver}
+						label={
+							kind.kind === 'pyspark'
+								? 'Create PySpark Notebook'
+								: kind.kind === 'iceberg_rest'
+									? 'Create Iceberg Notebook'
+									: undefined
+						}
+						className="w-full sm:w-auto"
+					/>
+				)}
 			</header>
 
 			<section className="max-w-3xl rounded-lg border border-primary/20 bg-primary/5 p-4">
@@ -651,11 +672,16 @@ function NotebookIntegrationDetail({
 				<p className="mt-1 text-sm text-pretty text-muted-foreground">{info.description}</p>
 			</section>
 
-			{kind.requirements.length > 0 && (
+			{needsDriver && capability.isFetching && (
+				<p role="status" className="text-sm text-muted-foreground">
+					Checking SQL Server driver…
+				</p>
+			)}
+			{requirements.length > 0 && (
 				<section className="flex flex-col gap-2">
-					<h3 className="text-sm font-medium">Required Package</h3>
+					<h3 className="text-sm font-medium">Required Packages</h3>
 					<div className="flex flex-wrap gap-1.5">
-						{kind.requirements.map((requirement) => (
+						{requirements.map((requirement) => (
 							<Chip key={requirement}>
 								<code translate="no">{requirement}</code>
 							</Chip>
@@ -664,7 +690,12 @@ function NotebookIntegrationDetail({
 				</section>
 			)}
 
-			<NotebookSnippet snippet={info.snippet} title="Connection Code" />
+			<NotebookSnippet
+				key={integration.id}
+				snippet={info.snippet}
+				requirements={info.requirements}
+				title="Connection Code"
+			/>
 		</article>
 	);
 }

@@ -1,13 +1,24 @@
-import { useNavigate } from 'react-router-dom';
-import { toast } from 'sonner';
-import { useCreateNotebook } from '@/api/hooks';
+import type { IntegrationNotebookInfo } from '@/lib/integrationNotebook';
 
-export function seededNotebookCode(heading: string, snippet: string): string {
+export interface SeededNotebook extends IntegrationNotebookInfo {
+	title: string;
+	heading: string;
+}
+
+export function seededNotebookCode({
+	heading,
+	snippet,
+	requirements,
+	exportName,
+}: SeededNotebook): string {
 	const cellBody = snippet
 		.split('\n')
 		.map((line) => (line === '' ? '' : `    ${line}`))
 		.join('\n');
 	return [
+		...(requirements?.length
+			? ['# /// script', `# dependencies = ${JSON.stringify(requirements)}`, '# ///', '']
+			: []),
 		'import marimo',
 		'',
 		'app = marimo.App(width="medium", sql_output="native")',
@@ -26,42 +37,11 @@ export function seededNotebookCode(heading: string, snippet: string): string {
 		'@app.cell',
 		'def _():',
 		cellBody,
-		'    return',
+		exportName ? `    return (${exportName},)` : '    return',
 		'',
 		'',
 		'if __name__ == "__main__":',
 		'    app.run()',
 		'',
 	].join('\n');
-}
-
-export function useSeededNotebook(projectId: string) {
-	const createNotebook = useCreateNotebook(projectId);
-	const navigate = useNavigate();
-	return {
-		isPending: createNotebook.isPending,
-		create: async ({
-			title,
-			heading,
-			description,
-			snippet,
-		}: {
-			title: string;
-			heading: string;
-			description: string;
-			snippet: string;
-		}) => {
-			try {
-				const created = await createNotebook.mutateAsync({
-					title,
-					description,
-					code: seededNotebookCode(heading, snippet),
-				});
-				toast.success(`Created "${title}"`);
-				void navigate(`/projects/${projectId}/notebooks/${created.id}`, { state: { title } });
-			} catch {
-				// Preserve the browser selection; the shared mutation handler reports the failure.
-			}
-		},
-	};
 }

@@ -1047,7 +1047,7 @@ paths:
     x-supports-test: false
     x-requirements:
       - sqlalchemy>=2
-      - pymysql>=1.1
+      - pymysql[rsa]>=1.1
     x-env:
       - MYSQL_HOST
       - MYSQL_TCP_PORT

@@ -1499,7 +1499,9 @@ class ScopedIntegrationsStore {
 		if (!head.enabled) return blocked('disabled', `Integration "${head.name}" is disabled.`);
 		const supportsBrowse = surfaces.tables || surfaces.objects || surfaces.query;
 		const unsupported = `Integration kind "${head.kind}" does not support browsing.`;
-		if (!supportsBrowse && !def.personalOAuthStatus) return compatibility(unsupported);
+		if (!supportsBrowse && !def.personalOAuthStatus && !def.resolveRequirements) {
+			return compatibility(unsupported);
+		}
 		const { config } = await this.loadCurrent(scope, head);
 		const parsed = parseStoredWithPlaceholders({
 			schema: def.configSchema,
@@ -1517,6 +1519,7 @@ class ScopedIntegrationsStore {
 			surfaces.personal_sign_in = true;
 			details.personal_oauth_approved = personal === 'approved';
 		}
+		if (def.resolveRequirements) surfaces.notebook_requirements = def.resolveRequirements(parsed);
 		if (!supportsBrowse) return compatibility(unsupported);
 		if (def.browse && this.browseProbe) {
 			const verdict = def.browse.available(parsed);

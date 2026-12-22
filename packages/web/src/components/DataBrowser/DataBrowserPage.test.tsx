@@ -8,12 +8,173 @@ import {
 	sparkEntry,
 	waitForSqlEditor,
 } from './DataBrowserPage.testWorld';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
+import { deferred } from '@/test/deferred';
 import { installRangeClientRects, setupUser } from '@/test/render';
+
+const sqlServerKind = {
+	...pysparkKind,
+	kind: 'sqlserver',
+	title: 'Microsoft SQL Server',
+	requirements: ['sqlalchemy>=2', 'pyodbc>=5.1', 'pymssql>=2.3'],
+};
+const sqlServerEntry = { ...lakeEntry, kind: sqlServerKind.kind };
+
+function setupSqlServer(options: Parameters<typeof setup>[1]) {
+	return setup(`/projects/${PID}/data/${IID}`, {
+		kind: sqlServerKind,
+		entry: sqlServerEntry,
+		...options,
+	});
+}
+
+function notebookPost(fetchImpl: ReturnType<typeof setup>) {
+	return fetchImpl.mock.calls.find(
+		([url, init]) => String(url).endsWith('/notebooks') && init?.method === 'POST',
+	);
+}
+
+async function createdNotebook(fetchImpl: ReturnType<typeof setup>) {
+	await waitFor(() =>
+		expect(screen.getByTestId('location')).toHaveTextContent(`/projects/${PID}/notebooks/nb_1`),
+	);
+	const post = notebookPost(fetchImpl);
+	return JSON.parse(String(post?.[1]?.body)) as { title: string; code: string };
+}
 
 describe('DataBrowserPage catalog', () => {
 	beforeAll(installRangeClientRects);
+
+	it.each([
+		['pyodbc>=5.1', 'pymssql>=2.3'],
+		['pymssql>=2.3', 'pyodbc>=5.1'],
+	])('copies the SQL Server recipe and seeds only %s', async (selected, other) => {
+		const user = setupUser();
+		const requirements = ['sqlalchemy>=2', selected];
+		const fetchImpl = setupSqlServer({
+			notebookRequirements: () => requirements,
+		});
+		expect(await screen.findByText(selected)).toBeInTheDocument();
+		expect(screen.queryByText(other)).toBeNull();
+		expect(Boolean(screen.queryByText(/unixODBC/))).toBe(selected.startsWith('pyodbc'));
+		expect(screen.getByText('pyproject.toml')).toBeInTheDocument();
+		await user.click(screen.getByRole('button', { name: 'Copy Snippet' }));
+		const snippet = await navigator.clipboard.readText();
+		expect(snippet).toContain('def create_sqlserver_engine_lake():');
+		expect(snippet).not.toContain('@app.cell');
+		await user.click(screen.getByRole('button', { name: 'Open in Notebook' }));
+		const body = await createdNotebook(fetchImpl);
+		expect(body.code).toContain(`# dependencies = ${JSON.stringify(requirements)}`);
+		expect(body.code).not.toContain(other);
+		expect(body.code.replaceAll(/^ {4}/gm, '')).toContain(snippet);
+	});
+
+	it('keeps copying available but waits for SQL Server requirements before creating', async () => {
+		const user = setupUser();
+		const notebookRequirements = vi
+			.fn()
+			.mockReturnValueOnce(undefined)
+			.mockReturnValue(['sqlalchemy>=2', 'pymssql>=2.3']);
+		setupSqlServer({ notebookRequirements });
+		expect(await screen.findByText(/Could not load SQL Server driver/)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Open in Notebook' })).toBeNull();
+		await user.click(screen.getByRole('button', { name: 'Copy Snippet' }));
+		expect(await navigator.clipboard.readText()).toContain('def create_sqlserver_engine_lake():');
+		await user.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(await screen.findByText('pymssql>=2.3')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Open in Notebook' })).toBeEnabled();
+	});
+
+	it('blocks creation during a SQL Server refresh and seeds only the new driver', async () => {
+		const user = setupUser();
+		const refresh = deferred<string[]>();
+		const notebookRequirements = vi
+			.fn()
+			.mockReturnValueOnce(['sqlalchemy>=2', 'pyodbc>=5.1'])
+			.mockReturnValue(refresh.promise);
+		const fetchImpl = setupSqlServer({ notebookRequirements });
+		await screen.findByText('pyodbc>=5.1');
+		const open = screen.getByRole('button', { name: 'Open in Notebook' });
+		expect(open).toBeEnabled();
+		await user.click(screen.getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => expect(open).toBeDisabled());
+		expect(screen.queryByText('pyodbc>=5.1')).toBeNull();
+		expect(screen.getByText('Checking SQL Server driver…')).toBeInTheDocument();
+		await user.click(screen.getByRole('button', { name: 'Copy Snippet' }));
+		expect(await navigator.clipboard.readText()).toContain('def create_sqlserver_engine_lake():');
+		open.click();
+		expect(notebookPost(fetchImpl)).toBeUndefined();
+
+		const updated = ['sqlalchemy>=2', 'pymssql>=2.3'];
+		refresh.resolve(updated);
+		await screen.findByText('pymssql>=2.3');
+		expect(open).toBeEnabled();
+		await user.click(open);
+		const { code } = await createdNotebook(fetchImpl);
+		expect(code).toContain(`# dependencies = ${JSON.stringify(updated)}`);
+		expect(code).not.toContain('pyodbc');
+	});
+
+	it('cannot seed with a stale SQL Server driver after a failed refresh', async () => {
+		const user = setupUser();
+		const objectFailures: { capability?: string } = {};
+		setupSqlServer({
+			objectFailures,
+			notebookRequirements: () => ['sqlalchemy>=2', 'pymssql>=2.3'],
+		});
+		await screen.findByText('pymssql>=2.3');
+		objectFailures.capability = 'Temporarily unavailable';
+		await user.click(screen.getByRole('button', { name: 'Refresh' }));
+		expect(await screen.findByText(/Could not load SQL Server driver/)).toBeInTheDocument();
+		expect(screen.queryByText('pymssql>=2.3')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Open in Notebook' })).toBeNull();
+	});
+
+	it('resets copy feedback and exports distinct functions when switching SQL Server instances', async () => {
+		const user = setupUser();
+		setupSqlServer({
+			entries: [sqlServerEntry, { ...sqlServerEntry, id: 'intg_east', name: 'east-coast' }],
+			notebookRequirements: (url) => [
+				'sqlalchemy>=2',
+				url.pathname.includes(IID) ? 'pyodbc>=5.1' : 'pymssql>=2.3',
+			],
+		});
+		await screen.findByText('pyodbc>=5.1');
+		await user.click(screen.getByRole('button', { name: 'Copy Snippet' }));
+		expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+		await user.click(screen.getByRole('button', { name: /east-coast/ }));
+		await screen.findByText('pymssql>=2.3');
+		expect(screen.queryByText('pyodbc>=5.1')).toBeNull();
+		await user.click(screen.getByRole('button', { name: 'Copy Snippet' }));
+		expect(await navigator.clipboard.readText()).toContain(
+			'def create_sqlserver_engine_east_coast():',
+		);
+	});
+
+	it('keeps the recipe available after clipboard denial and notebook creation failure', async () => {
+		const user = setupUser();
+		setup(`/projects/${PID}/data/${IID}`, {
+			kind: { ...pysparkKind, kind: 'snowflake', title: 'Snowflake' },
+			entry: { ...lakeEntry, kind: 'snowflake' },
+			notebookFailure: 'Creation unavailable',
+		});
+		const copy = await screen.findByRole('button', { name: 'Copy Snippet' });
+		const write = vi
+			.spyOn(navigator.clipboard, 'writeText')
+			.mockRejectedValueOnce(new DOMException('Denied'));
+		await user.click(copy);
+		expect(write).toHaveBeenCalledOnce();
+		expect(copy).toHaveTextContent('Copy Snippet');
+		write.mockRestore();
+		await user.click(screen.getByRole('button', { name: 'Open in Notebook' }));
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'Open in Notebook' })).toBeEnabled(),
+		);
+		expect(screen.getByTestId('location')).toHaveTextContent(`/projects/${PID}/data/${IID}`);
+		await user.click(copy);
+		expect(await navigator.clipboard.readText()).toContain('def connect_snowflake_lake():');
+	});
 
 	it('shows PySpark connection info and opens its session snippet in a notebook', async () => {
 		const user = setupUser();
@@ -31,13 +192,7 @@ describe('DataBrowserPage catalog', () => {
 
 		await user.click(screen.getByRole('button', { name: 'Create PySpark Notebook' }));
 
-		await waitFor(() => {
-			expect(screen.getByTestId('location').textContent).toContain(
-				`/projects/${PID}/notebooks/nb_1`,
-			);
-		});
-		const post = fetchImpl.mock.calls.find(([, init]) => init?.method === 'POST');
-		const body = JSON.parse(String(post?.[1]?.body)) as { title: string; code: string };
+		const body = await createdNotebook(fetchImpl);
 		expect(body.title).toBe('connect_analytics_prod');
 		expect(body.code).toContain('.joinpath("pyspark", "analytics-prod.json")');
 		expect(body.code).toContain('builder.getOrCreate()');
@@ -269,13 +424,7 @@ describe('DataBrowserPage catalog', () => {
 
 		await user.click(await screen.findByRole('button', { name: /Open in Notebook/ }));
 
-		await waitFor(() => {
-			expect(screen.getByTestId('location').textContent).toContain(
-				`/projects/${PID}/notebooks/nb_1`,
-			);
-		});
-		const post = fetchImpl.mock.calls.find(([, init]) => init?.method === 'POST');
-		const body = JSON.parse(String(post?.[1]?.body)) as { title: string; code: string };
+		const body = await createdNotebook(fetchImpl);
 		expect(body.title).toBe('explore_orders');
 		expect(body.code).toContain('# sales.orders');
 		expect(body.code).toContain('    catalog = load_catalog("lake")');
