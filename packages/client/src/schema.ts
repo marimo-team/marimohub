@@ -1585,30 +1585,10 @@ export interface paths {
 		get?: never;
 		put?: never;
 		/**
-		 * Answer a tool consent request
-		 * @description Skill updates require a separate skill review.
+		 * Answer a tool request or review a proposed skill update
+		 * @description Skill updates require integration.read and integration.manage and the current review_id. An edit requires full replacement content and creates a new diff for approval.
 		 */
 		post: operations['conversations.permissions.decide'];
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	'/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review': {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get?: never;
-		put?: never;
-		/**
-		 * Approve, reject, or edit a proposed skill update
-		 * @description The answering credential must have integration.read and integration.manage on the project. Send the current review_id. An edit requires the full replacement content and creates a new diff for approval.
-		 */
-		post: operations['conversations.permissions.reviewSkill'];
 		delete?: never;
 		options?: never;
 		head?: never;
@@ -5020,6 +5000,286 @@ export interface components {
 				| 'sandbox_assets'
 				| 'script_execution'
 			)[];
+		};
+		ConversationSummary: {
+			/** @enum {number} */
+			schema_version: 1;
+			id: string;
+			title: string;
+			/** Format: date-time */
+			created_at: string;
+			/** Format: date-time */
+			updated_at: string;
+			pending?: {
+				id: string;
+				/** Format: date-time */
+				expires_at: string;
+				stop_requested?: boolean;
+			};
+			last_error?: string;
+			working_notebook?: string;
+			message_count: number;
+			continuation?: {
+				/** @enum {string} */
+				status: 'running' | 'paused' | 'needs_review';
+				/** @enum {string} */
+				reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
+			};
+		};
+		ConversationResponse: {
+			/** @enum {boolean} */
+			success: true;
+			data: {
+				conversation: components['schemas']['Conversation'];
+			};
+		};
+		Conversation: {
+			/** @enum {number} */
+			schema_version: 1;
+			id: string;
+			title: string;
+			/** Format: date-time */
+			created_at: string;
+			/** Format: date-time */
+			updated_at: string;
+			messages: {
+				id: string;
+				/** @enum {string} */
+				role: 'user' | 'assistant';
+				metadata: {
+					/** @enum {string} */
+					rating?: 'up' | 'down';
+					requested_skills?: {
+						name: string;
+						ref: string;
+						revision: string;
+					}[];
+					loaded_skills?: {
+						name: string;
+						ref: string;
+						revision: string;
+					}[];
+					skill_issue?:
+						| {
+								/** @enum {string} */
+								reason: 'context_limit';
+						  }
+						| {
+								/** @enum {string} */
+								reason: 'unavailable';
+								names: string[];
+						  };
+					attachments?: {
+						name: string;
+						/** @enum {string} */
+						mediaType:
+							| 'image/png'
+							| 'image/jpeg'
+							| 'image/webp'
+							| 'text/csv'
+							| 'application/json'
+							| 'application/vnd.apache.parquet'
+							| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+							| 'application/vnd.ms-excel';
+						/** Format: uuid */
+						id: string;
+						size: number;
+					}[];
+					/** Format: date-time */
+					created_at: string;
+				};
+				parts: (
+					| {
+							/** @enum {string} */
+							type: 'text';
+							text: string;
+							/** @enum {string} */
+							state?: 'streaming' | 'done';
+					  }
+					| {
+							/** @enum {string} */
+							type: 'dynamic-tool';
+							toolName: string;
+							toolCallId: string;
+							/** @enum {string} */
+							state: 'input-streaming' | 'input-available' | 'output-available' | 'output-error';
+							input?: string;
+							output?: string;
+							errorText?: string;
+					  }
+					| {
+							/** @enum {string} */
+							type: 'data-permission';
+							/** Format: uuid */
+							id: string;
+							data: {
+								/** Format: uuid */
+								id: string;
+								tool_call_id: string;
+								kind: string;
+								action: string;
+								details: {
+									label: string;
+									value: string;
+								}[];
+								scope: {
+									key: string;
+									label: string;
+								};
+								can_remember: boolean;
+								skill_review?: {
+									integration_id: string;
+									skill_name: string;
+									expected_revision: string;
+									/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+									content: string;
+									/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
+									reason: string;
+									/** Format: uuid */
+									review_id: string;
+									source_name: string;
+									previous_content: string;
+								};
+								saved_revision?: string;
+								/** @enum {string} */
+								skill_error?: 'conflict' | 'blocked' | 'failed';
+								/** @enum {string} */
+								status:
+									| 'open'
+									| 'allowed'
+									| 'remembered'
+									| 'denied'
+									| 'expired'
+									| 'cancelled'
+									| 'unavailable';
+								/** Format: date-time */
+								expires_at: string;
+							};
+					  }
+				)[];
+			}[];
+			pending?: {
+				id: string;
+				/** Format: date-time */
+				expires_at: string;
+				stop_requested?: boolean;
+			};
+			last_error?: string;
+			continuation?: {
+				/** @enum {string} */
+				status: 'running' | 'paused' | 'needs_review';
+				/** @enum {string} */
+				reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
+				task: string;
+				omitted_observations?: number;
+				observations: {
+					id: string;
+					name: string;
+					result: string;
+				}[];
+				unresolved_calls: {
+					id: string;
+					name: string;
+				}[];
+			};
+			model?: string;
+			context: components['schemas']['ConversationContext'];
+			context_version: string;
+		};
+		ConversationContext: {
+			repositories: {
+				repository: string;
+				ref: string;
+				paths: {
+					/** @enum {string} */
+					type: 'file' | 'directory';
+					path: string;
+				}[];
+			}[];
+			/** @description Omitted without integration.read. An empty array means no exclusions. */
+			excluded_mcp_servers?: string[];
+			working_notebook: string | null;
+		};
+		CreateConversationContext: {
+			repositories?: components['schemas']['ChatRepositoryInput'][];
+			excluded_mcp_servers?: string[];
+			/** @description Notebook shown beside the conversation. Null closes the pane. */
+			working_notebook?: string | null;
+		};
+		ChatRepositoryInput: {
+			repository: string;
+			ref: string;
+			paths: {
+				/** @enum {string} */
+				type: 'file' | 'directory';
+				path: string;
+				page: number;
+			}[];
+		};
+		ConversationContextInput: {
+			repositories?: (
+				| components['schemas']['ChatRepositoryInput']
+				| components['schemas']['ChatRepository']
+			)[];
+			excluded_mcp_servers?: string[];
+			/** @description Notebook shown beside the conversation. Null closes the pane. */
+			working_notebook?: string | null;
+		};
+		ChatRepository: {
+			repository: string;
+			ref: string;
+			paths: {
+				/** @enum {string} */
+				type: 'file' | 'directory';
+				path: string;
+			}[];
+		};
+		ChatSkillReference: {
+			ref: string;
+			revision: string;
+		};
+		ChatPermissionDecision:
+			| components['schemas']['ChatToolDecision']
+			| (components['schemas']['ChatSkillDecision'] | components['schemas']['ChatSkillEdit']);
+		ChatToolDecision: {
+			/** @enum {string} */
+			type: 'tool';
+			/** @enum {string} */
+			decision: 'allow' | 'always' | 'deny';
+		};
+		ChatSkillDecision: {
+			/** @enum {string} */
+			type: 'skill_update';
+			/** Format: uuid */
+			review_id: string;
+			/**
+			 * @description discriminator enum property added by openapi-typescript
+			 * @enum {string}
+			 */
+			decision: 'approve' | 'reject';
+		};
+		ChatSkillEdit: {
+			/** @enum {string} */
+			type: 'skill_update';
+			/** Format: uuid */
+			review_id: string;
+			/**
+			 * @description discriminator enum property added by openapi-typescript
+			 * @enum {string}
+			 */
+			decision: 'edit';
+			/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
+			content: string;
+		};
+		ChatPermissionGrant: {
+			/** Format: uuid */
+			id: string;
+			kind: string;
+			scope_key: string;
+			scope_label: string;
+			action: string;
+			/** Format: date-time */
+			created_at: string;
 		};
 		NotebookPreview: {
 			id: string;
@@ -16631,31 +16891,7 @@ export interface operations {
 						/** @enum {boolean} */
 						success: true;
 						data: {
-							conversations: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								working_notebook?: string;
-								message_count: number;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-								};
-							}[];
+							conversations: components['schemas']['ConversationSummary'][];
 							/** @description Selectable chat models, default first. */
 							models?: string[];
 						};
@@ -16703,17 +16939,7 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
-					add_repository?: {
-						repository: string;
-						ref: string;
-						paths: {
-							/** @enum {string} */
-							type: 'file' | 'directory';
-							path: string;
-							page: number;
-						}[];
-					};
-					exclude_mcp_server?: string;
+					context?: components['schemas']['CreateConversationContext'];
 					title?: string;
 				};
 			};
@@ -16725,178 +16951,7 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							conversation: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								messages: {
-									id: string;
-									/** @enum {string} */
-									role: 'user' | 'assistant';
-									metadata: {
-										/** @enum {string} */
-										rating?: 'up' | 'down';
-										requested_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										loaded_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										skill_issue?:
-											| {
-													/** @enum {string} */
-													reason: 'context_limit';
-											  }
-											| {
-													/** @enum {string} */
-													reason: 'unavailable';
-													names: string[];
-											  };
-										attachments?: {
-											name: string;
-											/** @enum {string} */
-											mediaType:
-												| 'image/png'
-												| 'image/jpeg'
-												| 'image/webp'
-												| 'text/csv'
-												| 'application/json'
-												| 'application/vnd.apache.parquet'
-												| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-												| 'application/vnd.ms-excel';
-											/** Format: uuid */
-											id: string;
-											size: number;
-										}[];
-										/** Format: date-time */
-										created_at: string;
-									};
-									parts: (
-										| {
-												/** @enum {string} */
-												type: 'text';
-												text: string;
-												/** @enum {string} */
-												state?: 'streaming' | 'done';
-										  }
-										| {
-												/** @enum {string} */
-												type: 'dynamic-tool';
-												toolName: string;
-												toolCallId: string;
-												/** @enum {string} */
-												state:
-													| 'input-streaming'
-													| 'input-available'
-													| 'output-available'
-													| 'output-error';
-												input?: string;
-												output?: string;
-												errorText?: string;
-										  }
-										| {
-												/** @enum {string} */
-												type: 'data-permission';
-												/** Format: uuid */
-												id: string;
-												data: {
-													/** Format: uuid */
-													id: string;
-													tool_call_id: string;
-													kind: string;
-													action: string;
-													details: {
-														label: string;
-														value: string;
-													}[];
-													scope: {
-														key: string;
-														label: string;
-													};
-													can_remember: boolean;
-													skill_review?: {
-														integration_id: string;
-														skill_name: string;
-														expected_revision: string;
-														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-														content: string;
-														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
-														reason: string;
-														/** Format: uuid */
-														review_id: string;
-														source_name: string;
-														previous_content: string;
-													};
-													saved_revision?: string;
-													/** @enum {string} */
-													skill_error?: 'conflict' | 'blocked' | 'failed';
-													/** @enum {string} */
-													status:
-														| 'open'
-														| 'allowed'
-														| 'remembered'
-														| 'denied'
-														| 'expired'
-														| 'cancelled'
-														| 'unavailable';
-													/** Format: date-time */
-													expires_at: string;
-												};
-										  }
-									)[];
-								}[];
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-									task: string;
-									omitted_observations?: number;
-									observations: {
-										id: string;
-										name: string;
-										result: string;
-									}[];
-									unresolved_calls: {
-										id: string;
-										name: string;
-									}[];
-								};
-								repositories?: {
-									repository: string;
-									ref: string;
-									paths: {
-										/** @enum {string} */
-										type: 'file' | 'directory';
-										path: string;
-									}[];
-								}[];
-								excluded_mcp_servers?: string[];
-								model?: string;
-								working_notebook?: string;
-							};
-						};
-					};
+					'application/json': components['schemas']['ConversationResponse'];
 				};
 			};
 			/** @description Bad request */
@@ -16984,178 +17039,7 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							conversation: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								messages: {
-									id: string;
-									/** @enum {string} */
-									role: 'user' | 'assistant';
-									metadata: {
-										/** @enum {string} */
-										rating?: 'up' | 'down';
-										requested_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										loaded_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										skill_issue?:
-											| {
-													/** @enum {string} */
-													reason: 'context_limit';
-											  }
-											| {
-													/** @enum {string} */
-													reason: 'unavailable';
-													names: string[];
-											  };
-										attachments?: {
-											name: string;
-											/** @enum {string} */
-											mediaType:
-												| 'image/png'
-												| 'image/jpeg'
-												| 'image/webp'
-												| 'text/csv'
-												| 'application/json'
-												| 'application/vnd.apache.parquet'
-												| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-												| 'application/vnd.ms-excel';
-											/** Format: uuid */
-											id: string;
-											size: number;
-										}[];
-										/** Format: date-time */
-										created_at: string;
-									};
-									parts: (
-										| {
-												/** @enum {string} */
-												type: 'text';
-												text: string;
-												/** @enum {string} */
-												state?: 'streaming' | 'done';
-										  }
-										| {
-												/** @enum {string} */
-												type: 'dynamic-tool';
-												toolName: string;
-												toolCallId: string;
-												/** @enum {string} */
-												state:
-													| 'input-streaming'
-													| 'input-available'
-													| 'output-available'
-													| 'output-error';
-												input?: string;
-												output?: string;
-												errorText?: string;
-										  }
-										| {
-												/** @enum {string} */
-												type: 'data-permission';
-												/** Format: uuid */
-												id: string;
-												data: {
-													/** Format: uuid */
-													id: string;
-													tool_call_id: string;
-													kind: string;
-													action: string;
-													details: {
-														label: string;
-														value: string;
-													}[];
-													scope: {
-														key: string;
-														label: string;
-													};
-													can_remember: boolean;
-													skill_review?: {
-														integration_id: string;
-														skill_name: string;
-														expected_revision: string;
-														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-														content: string;
-														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
-														reason: string;
-														/** Format: uuid */
-														review_id: string;
-														source_name: string;
-														previous_content: string;
-													};
-													saved_revision?: string;
-													/** @enum {string} */
-													skill_error?: 'conflict' | 'blocked' | 'failed';
-													/** @enum {string} */
-													status:
-														| 'open'
-														| 'allowed'
-														| 'remembered'
-														| 'denied'
-														| 'expired'
-														| 'cancelled'
-														| 'unavailable';
-													/** Format: date-time */
-													expires_at: string;
-												};
-										  }
-									)[];
-								}[];
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-									task: string;
-									omitted_observations?: number;
-									observations: {
-										id: string;
-										name: string;
-										result: string;
-									}[];
-									unresolved_calls: {
-										id: string;
-										name: string;
-									}[];
-								};
-								repositories?: {
-									repository: string;
-									ref: string;
-									paths: {
-										/** @enum {string} */
-										type: 'file' | 'directory';
-										path: string;
-									}[];
-								}[];
-								excluded_mcp_servers?: string[];
-								model?: string;
-								working_notebook?: string;
-							};
-						};
-					};
+					'application/json': components['schemas']['ConversationResponse'];
 				};
 			};
 			/** @description Bad request */
@@ -17303,40 +17187,11 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				'application/json':
-					| {
-							add_repository: {
-								repository: string;
-								ref: string;
-								paths: {
-									/** @enum {string} */
-									type: 'file' | 'directory';
-									path: string;
-									page: number;
-								}[];
-							};
-					  }
-					| {
-							remove_repository: {
-								repository: string;
-								ref: string;
-								paths: {
-									/** @enum {string} */
-									type: 'file' | 'directory';
-									path: string;
-								}[];
-							};
-					  }
-					| {
-							mcp_server: {
-								id: string;
-								excluded: boolean;
-							};
-					  }
-					| {
-							/** @description Notebook shown beside the conversation; null closes the pane. */
-							working_notebook: string | null;
-					  };
+				'application/json': {
+					context: components['schemas']['ConversationContextInput'];
+					/** @description Required when replacing repositories or excluded_mcp_servers. Copy from the conversation you edited. */
+					context_version?: string;
+				};
 			};
 		};
 		responses: {
@@ -17346,178 +17201,7 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							conversation: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								messages: {
-									id: string;
-									/** @enum {string} */
-									role: 'user' | 'assistant';
-									metadata: {
-										/** @enum {string} */
-										rating?: 'up' | 'down';
-										requested_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										loaded_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										skill_issue?:
-											| {
-													/** @enum {string} */
-													reason: 'context_limit';
-											  }
-											| {
-													/** @enum {string} */
-													reason: 'unavailable';
-													names: string[];
-											  };
-										attachments?: {
-											name: string;
-											/** @enum {string} */
-											mediaType:
-												| 'image/png'
-												| 'image/jpeg'
-												| 'image/webp'
-												| 'text/csv'
-												| 'application/json'
-												| 'application/vnd.apache.parquet'
-												| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-												| 'application/vnd.ms-excel';
-											/** Format: uuid */
-											id: string;
-											size: number;
-										}[];
-										/** Format: date-time */
-										created_at: string;
-									};
-									parts: (
-										| {
-												/** @enum {string} */
-												type: 'text';
-												text: string;
-												/** @enum {string} */
-												state?: 'streaming' | 'done';
-										  }
-										| {
-												/** @enum {string} */
-												type: 'dynamic-tool';
-												toolName: string;
-												toolCallId: string;
-												/** @enum {string} */
-												state:
-													| 'input-streaming'
-													| 'input-available'
-													| 'output-available'
-													| 'output-error';
-												input?: string;
-												output?: string;
-												errorText?: string;
-										  }
-										| {
-												/** @enum {string} */
-												type: 'data-permission';
-												/** Format: uuid */
-												id: string;
-												data: {
-													/** Format: uuid */
-													id: string;
-													tool_call_id: string;
-													kind: string;
-													action: string;
-													details: {
-														label: string;
-														value: string;
-													}[];
-													scope: {
-														key: string;
-														label: string;
-													};
-													can_remember: boolean;
-													skill_review?: {
-														integration_id: string;
-														skill_name: string;
-														expected_revision: string;
-														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-														content: string;
-														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
-														reason: string;
-														/** Format: uuid */
-														review_id: string;
-														source_name: string;
-														previous_content: string;
-													};
-													saved_revision?: string;
-													/** @enum {string} */
-													skill_error?: 'conflict' | 'blocked' | 'failed';
-													/** @enum {string} */
-													status:
-														| 'open'
-														| 'allowed'
-														| 'remembered'
-														| 'denied'
-														| 'expired'
-														| 'cancelled'
-														| 'unavailable';
-													/** Format: date-time */
-													expires_at: string;
-												};
-										  }
-									)[];
-								}[];
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-									task: string;
-									omitted_observations?: number;
-									observations: {
-										id: string;
-										name: string;
-										result: string;
-									}[];
-									unresolved_calls: {
-										id: string;
-										name: string;
-									}[];
-								};
-								repositories?: {
-									repository: string;
-									ref: string;
-									paths: {
-										/** @enum {string} */
-										type: 'file' | 'directory';
-										path: string;
-									}[];
-								}[];
-								excluded_mcp_servers?: string[];
-								model?: string;
-								working_notebook?: string;
-							};
-						};
-					};
+					'application/json': components['schemas']['ConversationResponse'];
 				};
 			};
 			/** @description Bad request */
@@ -17601,6 +17285,8 @@ export interface operations {
 			content: {
 				'application/json': {
 					model?: string;
+					skills?: components['schemas']['ChatSkillReference'][];
+					content: string;
 					attachments?: {
 						name: string;
 						/** @enum {string} */
@@ -17615,14 +17301,6 @@ export interface operations {
 							| 'application/vnd.ms-excel';
 						data: string;
 					}[];
-					selections?: {
-						skills: {
-							name: string;
-							ref: string;
-							revision: string;
-						}[];
-					};
-					content: string;
 				};
 			};
 		};
@@ -17633,178 +17311,7 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							conversation: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								messages: {
-									id: string;
-									/** @enum {string} */
-									role: 'user' | 'assistant';
-									metadata: {
-										/** @enum {string} */
-										rating?: 'up' | 'down';
-										requested_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										loaded_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										skill_issue?:
-											| {
-													/** @enum {string} */
-													reason: 'context_limit';
-											  }
-											| {
-													/** @enum {string} */
-													reason: 'unavailable';
-													names: string[];
-											  };
-										attachments?: {
-											name: string;
-											/** @enum {string} */
-											mediaType:
-												| 'image/png'
-												| 'image/jpeg'
-												| 'image/webp'
-												| 'text/csv'
-												| 'application/json'
-												| 'application/vnd.apache.parquet'
-												| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-												| 'application/vnd.ms-excel';
-											/** Format: uuid */
-											id: string;
-											size: number;
-										}[];
-										/** Format: date-time */
-										created_at: string;
-									};
-									parts: (
-										| {
-												/** @enum {string} */
-												type: 'text';
-												text: string;
-												/** @enum {string} */
-												state?: 'streaming' | 'done';
-										  }
-										| {
-												/** @enum {string} */
-												type: 'dynamic-tool';
-												toolName: string;
-												toolCallId: string;
-												/** @enum {string} */
-												state:
-													| 'input-streaming'
-													| 'input-available'
-													| 'output-available'
-													| 'output-error';
-												input?: string;
-												output?: string;
-												errorText?: string;
-										  }
-										| {
-												/** @enum {string} */
-												type: 'data-permission';
-												/** Format: uuid */
-												id: string;
-												data: {
-													/** Format: uuid */
-													id: string;
-													tool_call_id: string;
-													kind: string;
-													action: string;
-													details: {
-														label: string;
-														value: string;
-													}[];
-													scope: {
-														key: string;
-														label: string;
-													};
-													can_remember: boolean;
-													skill_review?: {
-														integration_id: string;
-														skill_name: string;
-														expected_revision: string;
-														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-														content: string;
-														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
-														reason: string;
-														/** Format: uuid */
-														review_id: string;
-														source_name: string;
-														previous_content: string;
-													};
-													saved_revision?: string;
-													/** @enum {string} */
-													skill_error?: 'conflict' | 'blocked' | 'failed';
-													/** @enum {string} */
-													status:
-														| 'open'
-														| 'allowed'
-														| 'remembered'
-														| 'denied'
-														| 'expired'
-														| 'cancelled'
-														| 'unavailable';
-													/** Format: date-time */
-													expires_at: string;
-												};
-										  }
-									)[];
-								}[];
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-									task: string;
-									omitted_observations?: number;
-									observations: {
-										id: string;
-										name: string;
-										result: string;
-									}[];
-									unresolved_calls: {
-										id: string;
-										name: string;
-									}[];
-								};
-								repositories?: {
-									repository: string;
-									ref: string;
-									paths: {
-										/** @enum {string} */
-										type: 'file' | 'directory';
-										path: string;
-									}[];
-								}[];
-								excluded_mcp_servers?: string[];
-								model?: string;
-								working_notebook?: string;
-							};
-						};
-					};
+					'application/json': components['schemas']['ConversationResponse'];
 				};
 			};
 			/** @description Bad request */
@@ -17899,178 +17406,7 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							conversation: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								messages: {
-									id: string;
-									/** @enum {string} */
-									role: 'user' | 'assistant';
-									metadata: {
-										/** @enum {string} */
-										rating?: 'up' | 'down';
-										requested_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										loaded_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										skill_issue?:
-											| {
-													/** @enum {string} */
-													reason: 'context_limit';
-											  }
-											| {
-													/** @enum {string} */
-													reason: 'unavailable';
-													names: string[];
-											  };
-										attachments?: {
-											name: string;
-											/** @enum {string} */
-											mediaType:
-												| 'image/png'
-												| 'image/jpeg'
-												| 'image/webp'
-												| 'text/csv'
-												| 'application/json'
-												| 'application/vnd.apache.parquet'
-												| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-												| 'application/vnd.ms-excel';
-											/** Format: uuid */
-											id: string;
-											size: number;
-										}[];
-										/** Format: date-time */
-										created_at: string;
-									};
-									parts: (
-										| {
-												/** @enum {string} */
-												type: 'text';
-												text: string;
-												/** @enum {string} */
-												state?: 'streaming' | 'done';
-										  }
-										| {
-												/** @enum {string} */
-												type: 'dynamic-tool';
-												toolName: string;
-												toolCallId: string;
-												/** @enum {string} */
-												state:
-													| 'input-streaming'
-													| 'input-available'
-													| 'output-available'
-													| 'output-error';
-												input?: string;
-												output?: string;
-												errorText?: string;
-										  }
-										| {
-												/** @enum {string} */
-												type: 'data-permission';
-												/** Format: uuid */
-												id: string;
-												data: {
-													/** Format: uuid */
-													id: string;
-													tool_call_id: string;
-													kind: string;
-													action: string;
-													details: {
-														label: string;
-														value: string;
-													}[];
-													scope: {
-														key: string;
-														label: string;
-													};
-													can_remember: boolean;
-													skill_review?: {
-														integration_id: string;
-														skill_name: string;
-														expected_revision: string;
-														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-														content: string;
-														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
-														reason: string;
-														/** Format: uuid */
-														review_id: string;
-														source_name: string;
-														previous_content: string;
-													};
-													saved_revision?: string;
-													/** @enum {string} */
-													skill_error?: 'conflict' | 'blocked' | 'failed';
-													/** @enum {string} */
-													status:
-														| 'open'
-														| 'allowed'
-														| 'remembered'
-														| 'denied'
-														| 'expired'
-														| 'cancelled'
-														| 'unavailable';
-													/** Format: date-time */
-													expires_at: string;
-												};
-										  }
-									)[];
-								}[];
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-									task: string;
-									omitted_observations?: number;
-									observations: {
-										id: string;
-										name: string;
-										result: string;
-									}[];
-									unresolved_calls: {
-										id: string;
-										name: string;
-									}[];
-								};
-								repositories?: {
-									repository: string;
-									ref: string;
-									paths: {
-										/** @enum {string} */
-										type: 'file' | 'directory';
-										path: string;
-									}[];
-								}[];
-								excluded_mcp_servers?: string[];
-								model?: string;
-								working_notebook?: string;
-							};
-						};
-					};
+					'application/json': components['schemas']['ConversationResponse'];
 				};
 			};
 			/** @description Bad request */
@@ -18212,6 +17548,8 @@ export interface operations {
 				'application/json':
 					| {
 							model?: string;
+							skills?: components['schemas']['ChatSkillReference'][];
+							content: string;
 							attachments?: {
 								name: string;
 								/** @enum {string} */
@@ -18226,14 +17564,6 @@ export interface operations {
 									| 'application/vnd.ms-excel';
 								data: string;
 							}[];
-							selections?: {
-								skills: {
-									name: string;
-									ref: string;
-									revision: string;
-								}[];
-							};
-							content: string;
 							/** @enum {boolean} */
 							resume?: false;
 					  }
@@ -18396,178 +17726,7 @@ export interface operations {
 					[name: string]: unknown;
 				};
 				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							conversation: {
-								/** @enum {number} */
-								schema_version: 1;
-								id: string;
-								title: string;
-								/** Format: date-time */
-								created_at: string;
-								/** Format: date-time */
-								updated_at: string;
-								messages: {
-									id: string;
-									/** @enum {string} */
-									role: 'user' | 'assistant';
-									metadata: {
-										/** @enum {string} */
-										rating?: 'up' | 'down';
-										requested_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										loaded_skills?: {
-											name: string;
-											ref: string;
-											revision: string;
-										}[];
-										skill_issue?:
-											| {
-													/** @enum {string} */
-													reason: 'context_limit';
-											  }
-											| {
-													/** @enum {string} */
-													reason: 'unavailable';
-													names: string[];
-											  };
-										attachments?: {
-											name: string;
-											/** @enum {string} */
-											mediaType:
-												| 'image/png'
-												| 'image/jpeg'
-												| 'image/webp'
-												| 'text/csv'
-												| 'application/json'
-												| 'application/vnd.apache.parquet'
-												| 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-												| 'application/vnd.ms-excel';
-											/** Format: uuid */
-											id: string;
-											size: number;
-										}[];
-										/** Format: date-time */
-										created_at: string;
-									};
-									parts: (
-										| {
-												/** @enum {string} */
-												type: 'text';
-												text: string;
-												/** @enum {string} */
-												state?: 'streaming' | 'done';
-										  }
-										| {
-												/** @enum {string} */
-												type: 'dynamic-tool';
-												toolName: string;
-												toolCallId: string;
-												/** @enum {string} */
-												state:
-													| 'input-streaming'
-													| 'input-available'
-													| 'output-available'
-													| 'output-error';
-												input?: string;
-												output?: string;
-												errorText?: string;
-										  }
-										| {
-												/** @enum {string} */
-												type: 'data-permission';
-												/** Format: uuid */
-												id: string;
-												data: {
-													/** Format: uuid */
-													id: string;
-													tool_call_id: string;
-													kind: string;
-													action: string;
-													details: {
-														label: string;
-														value: string;
-													}[];
-													scope: {
-														key: string;
-														label: string;
-													};
-													can_remember: boolean;
-													skill_review?: {
-														integration_id: string;
-														skill_name: string;
-														expected_revision: string;
-														/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-														content: string;
-														/** @description Reason for the proposed change. Maximum 2000 UTF-8 bytes. */
-														reason: string;
-														/** Format: uuid */
-														review_id: string;
-														source_name: string;
-														previous_content: string;
-													};
-													saved_revision?: string;
-													/** @enum {string} */
-													skill_error?: 'conflict' | 'blocked' | 'failed';
-													/** @enum {string} */
-													status:
-														| 'open'
-														| 'allowed'
-														| 'remembered'
-														| 'denied'
-														| 'expired'
-														| 'cancelled'
-														| 'unavailable';
-													/** Format: date-time */
-													expires_at: string;
-												};
-										  }
-									)[];
-								}[];
-								pending?: {
-									id: string;
-									/** Format: date-time */
-									expires_at: string;
-									stop_requested?: boolean;
-								};
-								last_error?: string;
-								continuation?: {
-									/** @enum {string} */
-									status: 'running' | 'paused' | 'needs_review';
-									/** @enum {string} */
-									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
-									task: string;
-									omitted_observations?: number;
-									observations: {
-										id: string;
-										name: string;
-										result: string;
-									}[];
-									unresolved_calls: {
-										id: string;
-										name: string;
-									}[];
-								};
-								repositories?: {
-									repository: string;
-									ref: string;
-									paths: {
-										/** @enum {string} */
-										type: 'file' | 'directory';
-										path: string;
-									}[];
-								}[];
-								excluded_mcp_servers?: string[];
-								model?: string;
-								working_notebook?: string;
-							};
-						};
-					};
+					'application/json': components['schemas']['ConversationResponse'];
 				};
 			};
 			/** @description Bad request */
@@ -18650,105 +17809,7 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				'application/json': {
-					/** @enum {string} */
-					decision: 'allow' | 'always' | 'deny';
-				};
-			};
-		};
-		responses: {
-			/** @description Permission decision outcome */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: {
-							accepted: boolean;
-							/** @enum {string} */
-							reason?: 'closed';
-						};
-					};
-				};
-			};
-			/** @description Bad request */
-			400: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Authentication required */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Access forbidden */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Not found */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Validation error */
-			422: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-		};
-	};
-	'conversations.permissions.reviewSkill': {
-		parameters: {
-			query?: never;
-			header?: never;
-			path: {
-				pid: string;
-				cid: string;
-				rid: string;
-			};
-			cookie?: never;
-		};
-		requestBody: {
-			content: {
-				'application/json':
-					| {
-							/** @enum {string} */
-							action: 'approve' | 'reject';
-							/** Format: uuid */
-							review_id: string;
-					  }
-					| {
-							/** @enum {string} */
-							action: 'edit';
-							/** Format: uuid */
-							review_id: string;
-							/** @description Complete proposed SKILL.md. Maximum 65536 UTF-8 bytes. */
-							content: string;
-					  };
+				'application/json': components['schemas']['ChatPermissionDecision'];
 			};
 		};
 		responses: {
@@ -18837,16 +17898,7 @@ export interface operations {
 						/** @enum {boolean} */
 						success: true;
 						data: {
-							grants: {
-								/** Format: uuid */
-								id: string;
-								kind: string;
-								scope_key: string;
-								scope_label: string;
-								action: string;
-								/** Format: date-time */
-								created_at: string;
-							}[];
+							grants: components['schemas']['ChatPermissionGrant'][];
 						};
 					};
 				};

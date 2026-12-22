@@ -1,3 +1,4 @@
+import { MAX_EXCLUDED_MCP_SERVERS } from '@marimo-hub/core/chat';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
@@ -58,6 +59,29 @@ describe('OpenAPI spec', () => {
 	it('openapi.yaml is in sync with the live API (run `pnpm --filter @marimo-hub/api openapi:generate` to update)', () => {
 		const committed = parse(readFileSync(SPEC_PATH, 'utf8'));
 		expect(committed).toEqual(doc);
+	});
+
+	it('requires verification pages and the stored exclusion limit on conversation creation', () => {
+		const { schemas } = doc.components as { schemas: Record<string, unknown> };
+		expect(schemas.CreateConversationContext).toMatchObject({
+			properties: {
+				repositories: { items: { $ref: '#/components/schemas/ChatRepositoryInput' } },
+				excluded_mcp_servers: { maxItems: MAX_EXCLUDED_MCP_SERVERS },
+			},
+		});
+		expect(schemas.ChatRepositoryInput).toMatchObject({
+			properties: { paths: { items: { required: expect.arrayContaining(['page']) } } },
+		});
+		expect(schemas.ConversationContextInput).toMatchObject({
+			properties: {
+				repositories: {
+					items: {
+						anyOf: expect.arrayContaining([{ $ref: '#/components/schemas/ChatRepository' }]),
+					},
+				},
+				excluded_mcp_servers: { maxItems: MAX_EXCLUDED_MCP_SERVERS + 1 },
+			},
+		});
 	});
 
 	it('constrains integration identifiers, timestamps, and version numbers', () => {

@@ -218,17 +218,22 @@ describe('project conversations', () => {
 		await expectError(await other.request('GET', path), 404);
 		await expectError(await other.request('POST', `${path}/stop`), 404);
 		await expectError(await other.request('GET', `${path}/stream`), 404);
-		await expectError(await other.request('PATCH', path, { working_notebook: null }), 404);
+		await expectError(
+			await other.request('PATCH', path, { context: { working_notebook: null } }),
+			404,
+		);
 		await expectError(await other.request('POST', `${path}/continuation/dismiss`), 404);
 		await expectError(
 			await other.request('POST', `${path}/permissions/${crypto.randomUUID()}`, {
+				type: 'tool',
 				decision: 'allow',
 			}),
 			404,
 		);
 		await expectError(
-			await other.request('POST', `${path}/permissions/${crypto.randomUUID()}/skill-review`, {
-				action: 'approve',
+			await other.request('POST', `${path}/permissions/${crypto.randomUUID()}`, {
+				type: 'skill_update',
+				decision: 'approve',
 				review_id: crypto.randomUUID(),
 			}),
 			404,
@@ -249,11 +254,17 @@ describe('project conversations', () => {
 		await expectOk(await request('POST', `${path}/messages`, { content: 'hello' }));
 		expect(
 			await expectOk(
-				await request('POST', `${path}/permissions/${crypto.randomUUID()}`, { decision: 'allow' }),
+				await request('POST', `${path}/permissions/${crypto.randomUUID()}`, {
+					type: 'tool',
+					decision: 'allow',
+				}),
 			),
 		).toEqual({ accepted: false, reason: 'closed' });
 		await expectError(
-			await request('POST', `${path}/permissions/${crypto.randomUUID()}`, { decision: 'maybe' }),
+			await request('POST', `${path}/permissions/${crypto.randomUUID()}`, {
+				type: 'tool',
+				decision: 'maybe',
+			}),
 			422,
 		);
 	});
@@ -478,7 +489,10 @@ describe('project conversations', () => {
 			expect(card!.details).toContainEqual({ label: 'Code', value: 'import marimo as mo' });
 			expect(
 				await expectOk(
-					await request('POST', `${path}/permissions/${card!.id}`, { decision: 'allow' }),
+					await request('POST', `${path}/permissions/${card!.id}`, {
+						type: 'tool',
+						decision: 'allow',
+					}),
 				),
 			).toEqual({ accepted: true });
 			const chunks = await readChunks(await streaming);
@@ -488,7 +502,7 @@ describe('project conversations', () => {
 			]);
 			expect(chunks.some((chunk) => chunk.type === 'data-working-notebook')).toBe(launch);
 			const saved = await expectOk(await request('GET', path), 'conversations.get');
-			expect(Boolean(saved.conversation.working_notebook)).toBe(launch);
+			expect(Boolean(saved.conversation.context.working_notebook)).toBe(launch);
 			expect(saved.conversation.messages.at(-1)?.parts.map((part) => part.type)).toEqual([
 				'dynamic-tool',
 				'data-permission',
@@ -502,7 +516,10 @@ describe('project conversations', () => {
 			expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('notebook_id');
 			expect(
 				await expectOk(
-					await request('POST', `${path}/permissions/${card!.id}`, { decision: 'deny' }),
+					await request('POST', `${path}/permissions/${card!.id}`, {
+						type: 'tool',
+						decision: 'deny',
+					}),
 				),
 			).toEqual({ accepted: false, reason: 'closed' });
 			expect(cid).toBe(saved.conversation.id);
@@ -548,13 +565,16 @@ describe('project conversations', () => {
 		const rid = openCard(await waitForRecord(request, path, (c) => Boolean(openCard(c))))!.id;
 		expect(
 			await expectOk(
-				await request('POST', `${path}/permissions/${rid}/skill-review`, {
-					action: 'approve',
+				await request('POST', `${path}/permissions/${rid}`, {
+					type: 'skill_update',
+					decision: 'approve',
 					review_id: crypto.randomUUID(),
 				}),
 			),
 		).toEqual({ accepted: false, reason: 'closed' });
-		await expectOk(await request('POST', `${path}/permissions/${rid}`, { decision: 'always' }));
+		await expectOk(
+			await request('POST', `${path}/permissions/${rid}`, { type: 'tool', decision: 'always' }),
+		);
 		expect(permissionChunks(await readChunks(await first)).at(-1)?.status).toBe('remembered');
 		const grants = await expectOk(
 			await request('GET', `/projects/${pid}/chat-permissions`),
@@ -622,7 +642,10 @@ describe('project conversations', () => {
 		});
 		expect(
 			await expectOk(
-				await limited.request('POST', `${path}/permissions/${rid}`, { decision: 'deny' }),
+				await limited.request('POST', `${path}/permissions/${rid}`, {
+					type: 'tool',
+					decision: 'deny',
+				}),
 			),
 		).toEqual({ accepted: true });
 		const chunks = await readChunks(await streaming);
@@ -749,7 +772,7 @@ describe('project conversations', () => {
 		const pid = await createProject(request);
 		const path = await startConversation(request, pid);
 		await expectError(
-			await request('PATCH', path, { working_notebook: 'nb-0123456789abcdef' }),
+			await request('PATCH', path, { context: { working_notebook: 'nb-0123456789abcdef' } }),
 			404,
 		);
 		const notebook = await expectOk(
@@ -762,15 +785,15 @@ describe('project conversations', () => {
 			201,
 		);
 		const updated = await expectOk(
-			await request('PATCH', path, { working_notebook: notebook.id }),
+			await request('PATCH', path, { context: { working_notebook: notebook.id } }),
 			'conversations.update',
 		);
-		expect(updated.conversation.working_notebook).toBe(notebook.id);
+		expect(updated.conversation.context.working_notebook).toBe(notebook.id);
 		const cleared = await expectOk(
-			await request('PATCH', path, { working_notebook: null }),
+			await request('PATCH', path, { context: { working_notebook: null } }),
 			'conversations.update',
 		);
-		expect(cleared.conversation.working_notebook).toBeUndefined();
+		expect(cleared.conversation.context.working_notebook).toBeNull();
 		const streaming = request('POST', `${path}/stream`, { content: 'task' });
 		await waitForRecord(request, path, (c) => Boolean(c.pending));
 		await expectError(await request('POST', `${path}/continuation/dismiss`), 409);
@@ -792,7 +815,7 @@ describe('project conversations', () => {
 		await expectError(await request('POST', `${path}/stream`, { content: '' }), 422);
 		await expectError(await request('POST', `${path}/stream`, { resume: true, extra: 1 }), 422);
 		await expectError(
-			await request('POST', `${path}/permissions/not-a-uuid`, { decision: 'allow' }),
+			await request('POST', `${path}/permissions/not-a-uuid`, { type: 'tool', decision: 'allow' }),
 			422,
 		);
 		await expectError(

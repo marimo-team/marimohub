@@ -6,37 +6,33 @@ import type { QueryClient } from '@tanstack/react-query';
 import { Chat, useChat } from '@ai-sdk/react';
 import { APICallError, DefaultChatTransport } from 'ai';
 import type { UIMessage } from 'ai';
-import type { components, operations, paths } from '@marimo-hub/client';
+import type { components, paths } from '@marimo-hub/client';
 import { projectPath } from './request';
 import type { ChatDraft } from '@/lib/chatFiles';
 import { uploadDataUrl } from '@/lib/chatFiles';
 import { withBasePath } from '@/lib/basePath';
 import { CHAT_UI_THROTTLE_MS, CONVERSATION_POLL_MS } from '@/lib/timing';
-import { apiClient, apiData } from './client';
+import { apiClient, apiData, ApiRequestError } from './client';
 import { projectKeys } from './queryKeys';
 
-type ConversationResult =
-	paths['/api/v1/projects/{pid}/conversations/{cid}']['get']['responses'][200]['content']['application/json']['data'];
-export type Conversation = ConversationResult['conversation'];
-export type ChatRepository = NonNullable<Conversation['repositories']>[number];
+export type Conversation = components['schemas']['Conversation'];
+export type ChatRepository = components['schemas']['ChatRepository'];
+export type CreateContext = components['schemas']['CreateConversationContext'];
+export type ContextInput = components['schemas']['ConversationContextInput'];
 type CreateConversationBody =
 	paths['/api/v1/projects/{pid}/conversations']['post']['requestBody']['content']['application/json'];
 type UpdateConversationBody =
 	paths['/api/v1/projects/{pid}/conversations/{cid}']['patch']['requestBody']['content']['application/json'];
-export type AddRepository = NonNullable<CreateConversationBody['add_repository']>;
+export type AddRepository = components['schemas']['ChatRepositoryInput'];
 export type ConversationMessage = Conversation['messages'][number];
 export type ConversationPart = ConversationMessage['parts'][number];
 export type ConversationPermission = Extract<ConversationPart, { type: 'data-permission' }>['data'];
 export type ConversationContinuation = NonNullable<Conversation['continuation']>;
-export type ConversationSummary =
-	paths['/api/v1/projects/{pid}/conversations']['get']['responses'][200]['content']['application/json']['data']['conversations'][number];
+export type ConversationSummary = components['schemas']['ConversationSummary'];
 export type ChatSkillPin = NonNullable<ConversationMessage['metadata']['requested_skills']>[number];
 export type ChatSkillSummary = components['schemas']['ChatSkillSummary'];
-export type ChatPermissionGrant =
-	paths['/api/v1/projects/{pid}/chat-permissions']['get']['responses'][200]['content']['application/json']['data']['grants'][number];
-export type PermissionDecision =
-	| operations['conversations.permissions.decide']['requestBody']['content']['application/json']['decision']
-	| operations['conversations.permissions.reviewSkill']['requestBody']['content']['application/json'];
+export type ChatPermissionGrant = components['schemas']['ChatPermissionGrant'];
+export type PermissionDecision = components['schemas']['ChatPermissionDecision'];
 
 /** Stored parts already use the AI SDK part shapes, so one message type serves both. */
 export type ChatUIMessage = UIMessage<
@@ -111,10 +107,13 @@ function privateChatQuery(keys: ConversationKeys, enabled = true) {
 }
 
 export type ChatMcpServer = components['schemas']['ChatMcpServerSummary'];
+function mcpCatalogKey(keys: ConversationKeys, cid: string | null) {
+	return catalogQuery(keys.pid, 'chat-mcp-servers', keys.owner, cid).queryKey;
+}
 export function useChatMcpServers(keys: ConversationKeys, cid: string | null) {
 	const { pid } = keys;
 	const client = useQueryClient();
-	const { queryKey } = catalogQuery(pid, 'chat-mcp-servers', keys.owner, cid);
+	const queryKey = mcpCatalogKey(keys, cid);
 	const catalog = useQuery({
 		queryKey,
 		...privateChatQuery(keys),
@@ -333,6 +332,16 @@ export function useUpdateConversation(keys: ConversationKeys) {
 					body,
 				}),
 			),
+		onError: async (error, input) => {
+			if (error instanceof ApiRequestError && error.status === 409) {
+				await Promise.all([
+					client.invalidateQueries({ queryKey: keys.list }),
+					client.invalidateQueries({
+						queryKey: mcpCatalogKey(keys, input.cid),
+					}),
+				]);
+			}
+		},
 		onSuccess: (result, input) => {
 			client.setQueryData(keys.detail(input.cid), result);
 		},
@@ -365,15 +374,11 @@ export function useDecidePermission(keys: ConversationKeys) {
 			const { cid, rid, decision } = input;
 			const params = { path: { pid, cid, rid } };
 			const path = '/api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}';
-			return apiData(
-				typeof decision === 'string'
-					? apiClient.POST(path, { params, body: { decision } })
-					: apiClient.POST(`${path}/skill-review`, { params, body: decision }),
-			);
+			return apiData(apiClient.POST(path, { params, body: decision }));
 		},
 		onSuccess: (_result, input) => {
 			refreshConversation(client, keys, input.cid);
-			if (input.decision === 'always')
+			if (input.decision.decision === 'always')
 				void client.invalidateQueries({ queryKey: keys.permissions, exact: true });
 		},
 	});
@@ -587,7 +592,9 @@ export function useConversationChat(
 					body: {
 						content,
 						model,
-						...(skills.length > 0 && { selections: { skills } }),
+						...(skills.length > 0 && {
+							skills: skills.map(({ ref, revision }) => ({ ref, revision })),
+						}),
 						...(attachments.length > 0 && { attachments }),
 					} satisfies TurnBody,
 				},

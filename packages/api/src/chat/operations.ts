@@ -2,12 +2,16 @@ import { createUIMessageStream } from 'ai';
 import type { UIMessageChunk } from 'ai';
 import {
 	ChatPermissionStore,
+	assertContextVersion,
+	contextVersion,
+	sameRepositoryPin,
 	ChatTurnStoppedError,
 	ConversationService,
 	isPinnedRepository,
 } from '@marimo-hub/core/chat';
 import type {
 	ChatRepository,
+	ConversationContext,
 	ChatRepositorySelection,
 	ChatUpload,
 	Conversation,
@@ -21,7 +25,7 @@ import {
 	resolveChatSkills,
 	withAbortSignal,
 } from '@marimo-hub/core';
-import type { NotebookId, Project } from '@marimo-hub/core';
+import type { Project } from '@marimo-hub/core';
 import { DomainError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
@@ -53,7 +57,8 @@ import type { ChatTrace } from './tracing';
 import { INFERENCE_CAPABILITIES, inferenceRuntime } from './inference';
 import { requireCapability } from './runtime';
 import type { ChatSelections } from './runtime';
-import type { AddRepository } from './schemas';
+import { AddRepositorySchema } from './schemas';
+import type { ContextInput, CreateConversationBody, UpdateConversationBody } from './schemas';
 import { checkRepositoryAccess, verifyRepository } from './repositories';
 import { runTurn } from './turn';
 
@@ -82,7 +87,15 @@ export async function listConversations(input: ConversationOperationContext) {
 	};
 }
 
-async function conversationResult(input: ConversationOperationContext, conversation: Conversation) {
+export interface ConversationResult {
+	conversation: Conversation;
+	context_version: string;
+}
+
+async function conversationResult(
+	input: ConversationOperationContext,
+	conversation: Conversation,
+): Promise<ConversationResult> {
 	const hasReviews = conversation.messages.some(({ parts }) =>
 		parts.some(
 			(part) =>
@@ -90,14 +103,20 @@ async function conversationResult(input: ConversationOperationContext, conversat
 				(part.type === 'dynamic-tool' && part.toolName === proposeSkillUpdateTool.name),
 		),
 	);
-	const hasSkills = conversation.messages.some(
-		({ metadata }) => metadata.requested_skills || metadata.loaded_skills || metadata.skill_issue,
-	);
-	if (!hasSkills && !hasReviews) return { conversation };
+	const context_version = await contextVersion(conversation);
 	const access = await skillHistoryAccess(input, hasReviews);
-	if (access.catalog && (!hasReviews || access.reviews)) return { conversation };
-	const messages = conversation.messages.map((message) => filterSkillHistory(message, access));
-	return { conversation: { ...conversation, messages } };
+	const messages =
+		access.catalog && (!hasReviews || access.reviews)
+			? conversation.messages
+			: conversation.messages.map((message) => filterSkillHistory(message, access));
+	return {
+		context_version,
+		conversation: {
+			...conversation,
+			messages,
+			excluded_mcp_servers: access.catalog ? (conversation.excluded_mcp_servers ?? []) : undefined,
+		},
+	};
 }
 
 export async function getConversation(input: ConversationOperationContext & { cid: string }) {
@@ -176,24 +195,52 @@ export async function listChatMcpServers(input: ConversationOperationContext & {
 	}
 }
 
+function authorizeContext(input: ConversationOperationContext, context?: ContextInput) {
+	return context?.excluded_mcp_servers ? authorizeChatCatalog(input) : authorizeConversation(input);
+}
+
+async function authorizedContext(
+	input: ConversationOperationContext,
+	context: ContextInput,
+	current?: Conversation,
+): Promise<ConversationContext> {
+	const { repositories, working_notebook, excluded_mcp_servers } = context;
+	const pins: ChatRepository[] = [];
+	for (const pin of repositories ?? []) {
+		const retained = current?.repositories?.find((existing) => sameRepositoryPin(existing, pin));
+		if (retained) pins.push(retained);
+		else {
+			const selection = AddRepositorySchema.safeParse(pin);
+			if (!selection.success)
+				throw new ValidationError('Provide a directory page for each new repository path');
+			pins.push(await verifyRepository(input, selection.data));
+		}
+	}
+	const fresh = { ...input, deps: withRequestMemo(input.deps) };
+	const project = await authorizeContext(fresh, context);
+	if (working_notebook)
+		await loadAuthorizedNotebookMeta(
+			fresh.deps,
+			project,
+			working_notebook,
+			input.principal,
+			'project.read',
+		);
+	return { repositories: repositories ? pins : undefined, excluded_mcp_servers, working_notebook };
+}
+
 export async function createConversation(
-	input: ConversationOperationContext & {
-		title?: string;
-		exclude_mcp_server?: string;
-		add_repository?: AddRepository;
-	},
+	input: ConversationOperationContext & CreateConversationBody,
 ) {
-	if (input.exclude_mcp_server) await authorizeChatCatalog(input);
-	else await authorizeConversation(input);
-	return {
-		conversation: await conversations(input.deps).create(
-			input.pid,
-			input.principal.id,
-			input.title,
-			input.exclude_mcp_server,
-			input.add_repository && (await verifyRepository(input, input.add_repository)),
-		),
-	};
+	await authorizeContext(input, input.context);
+	const context = input.context && (await authorizedContext(input, input.context));
+	const conversation = await conversations(input.deps).create(
+		input.pid,
+		input.principal.id,
+		input.title,
+		context,
+	);
+	return conversationResult(input, conversation);
 }
 
 export async function deleteConversation(input: ConversationOperationContext & { cid: string }) {
@@ -203,59 +250,23 @@ export async function deleteConversation(input: ConversationOperationContext & {
 }
 
 export async function updateConversation(
-	input: ConversationOperationContext & { cid: string } & (
-			| { add_repository: AddRepository }
-			| { remove_repository: ChatRepository }
-			| { working_notebook: NotebookId | null }
-			| { mcp_server: { id: string; excluded: boolean } }
-		),
+	input: ConversationOperationContext & { cid: string } & UpdateConversationBody,
 ) {
-	if ('mcp_server' in input) {
-		await authorizeChatCatalog(input);
-		return conversationResult(
-			input,
-			await conversations(input.deps).setMcpServerExcluded(
-				input.pid,
-				input.principal.id,
-				input.cid,
-				input.mcp_server.id,
-				input.mcp_server.excluded,
-				input.deps.integrations,
-			),
-		);
-	}
-	const project = await authorizeConversation(input);
-	if ('add_repository' in input || 'remove_repository' in input) {
-		const remove = 'remove_repository' in input;
-		const pin = remove
-			? input.remove_repository
-			: await verifyRepository(input, input.add_repository);
-		return conversationResult(
-			input,
-			await conversations(input.deps).setRepository(
-				input.pid,
-				input.principal.id,
-				input.cid,
-				pin,
-				remove,
-			),
-		);
-	}
-	if (input.working_notebook !== null)
-		await loadAuthorizedNotebookMeta(
-			input.deps,
-			project,
-			input.working_notebook,
-			input.principal,
-			'project.read',
-		);
+	const { pid, principal, cid, context, context_version } = input;
+	await authorizeContext(input, context);
+	const service = conversations(input.deps);
+	const current = await service.get(pid, principal.id, cid);
+	await assertContextVersion(current, context, context_version);
+	const changes = await authorizedContext(input, context, current);
 	return conversationResult(
 		input,
-		await conversations(input.deps).setWorkingNotebook(
-			input.pid,
-			input.principal.id,
-			input.cid,
-			input.working_notebook,
+		await service.updateContext(
+			pid,
+			principal.id,
+			cid,
+			changes,
+			context_version,
+			input.deps.integrations,
 		),
 	);
 }
@@ -362,7 +373,7 @@ function streamErrorText(error: unknown): string {
  * stream the model, and release the claim. Tool access is re-authorized on every
  * call and the whole turn is re-authorized before the answer is accepted.
  */
-export async function executeTurn(input: TurnInput): Promise<{ conversation: Conversation }> {
+export async function executeTurn(input: TurnInput): Promise<ConversationResult> {
 	const { deps, principal, pid, cid } = input;
 	const selections = input.selections ?? {};
 	const project = selections.skills?.length

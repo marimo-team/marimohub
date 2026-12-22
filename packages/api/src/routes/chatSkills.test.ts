@@ -643,7 +643,7 @@ it('protects pinned messages and still runs automatic skills with a project-only
 		await limited.request(
 			'POST',
 			`${url}/stream`,
-			{ content: 'Pinned', selections: { skills } },
+			{ content: 'Pinned', skills: skills.map(({ ref, revision }) => ({ ref, revision })) },
 			headers,
 		),
 		403,
@@ -722,20 +722,23 @@ it.each(['messages', 'stream'])(
 		const url = `${base}/${conversation.id}`;
 		for (const skills of [
 			[{ name: project.name, revision: '1' }],
-			[project, project],
+			[
+				{ ref: project.ref, revision: '1' },
+				{ ref: project.ref, revision: '1' },
+			],
 			[{ name: project.name, ref: project.ref }],
 			Array.from({ length: 17 }, (_, i) => ({ ...project, name: `skill-${i}` })),
 			[{ ...project, content: 'Injected' }],
 		]) {
 			await expectError(
-				await request('POST', `${url}/${endpoint}`, { content: 'Check', selections: { skills } }),
+				await request('POST', `${url}/${endpoint}`, { content: 'Check', skills }),
 				422,
 			);
 		}
 		const skills = [image, project];
 		const response = await request('POST', `${url}/${endpoint}`, {
 			content: 'Check',
-			selections: { skills },
+			skills: skills.map(({ ref, revision }) => ({ ref, revision })),
 		});
 		expect(response.status).toBe(200);
 		const body = await response.text();
@@ -765,7 +768,7 @@ it('withholds selected skills if project access is revoked during resolution', a
 	await expectError(
 		await member('POST', `${base}/${conversation.id}/messages`, {
 			content: 'Help',
-			selections: { skills },
+			skills: skills.map(({ ref, revision }) => ({ ref, revision })),
 		}),
 		404,
 	);
@@ -786,7 +789,7 @@ it('rejects the entire streamed turn when some pins disappear or change and repo
 	const url = `${base}/${conversation.id}`;
 	const response = await request('POST', `${url}/stream`, {
 		content: 'Review',
-		selections: { skills },
+		skills: skills.map(({ ref, revision }) => ({ ref, revision })),
 	});
 	expect(response.status).toBe(200);
 	const stream = await response.text();

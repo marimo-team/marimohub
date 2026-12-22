@@ -18,7 +18,16 @@ import {
 	revokeChatPermission,
 	stopConversation,
 } from '../chat/operations';
-import { CreateConversationBody, ResumeConversationBody, SendMessageBody } from '../chat/schemas';
+import {
+	CreateConversationBody,
+	CreateContext,
+	ResumeConversationBody,
+	MessageFields,
+	messageInput,
+	resumeInput,
+	ToolDecision,
+	consentDecision,
+} from '../chat/schemas';
 import { failureResult, result, toolError } from './results';
 import { resolveProject, PROJECT_REFERENCE_DESCRIPTION } from './selectors';
 import type { StartRequestContext } from './server';
@@ -37,12 +46,14 @@ const RequestSchema = z.discriminatedUnion('action', [
 	}),
 	z.strictObject({
 		action: z.literal('create'),
-		...CreateConversationBody.omit({ add_repository: true }).shape,
+		title: CreateConversationBody.shape.title,
+		context: CreateContext.omit({ repositories: true }).optional(),
 	}),
 	z.strictObject({
 		action: z.literal('send'),
 		conversation: ConversationIdSchema,
-		...SendMessageBody.shape,
+		...MessageFields.shape,
+		content: MessageFields.shape.content.min(1),
 	}),
 	z.strictObject({
 		action: z.literal('resume'),
@@ -61,7 +72,7 @@ const RequestSchema = z.discriminatedUnion('action', [
 		action: z.literal('decide_permission'),
 		conversation: ConversationIdSchema,
 		request_id: z.uuid(),
-		decision: z.enum(['allow', 'always', 'deny']),
+		decision: ToolDecision.shape.decision,
 	}),
 ]);
 
@@ -157,6 +168,7 @@ export function registerConversationTools(
 						const { conversation } = await createConversation({
 							...context,
 							title: action.title,
+							context: action.context,
 						});
 						return result({ conversation: summarizeConversation(conversation) });
 					}
@@ -165,10 +177,7 @@ export function registerConversationTools(
 						const { conversation } = await executeTurn({
 							...context,
 							cid: action.conversation,
-							model: action.model,
-							...(action.action === 'resume'
-								? { resume: true, acknowledgeUncertain: action.acknowledge_uncertain }
-								: { content: action.content, selections: action.selections }),
+							...(action.action === 'resume' ? resumeInput(action) : messageInput(action)),
 						});
 						const message = conversation.messages.at(-1);
 						if (message?.role !== 'assistant')
@@ -205,7 +214,7 @@ export function registerConversationTools(
 								...context,
 								cid: action.conversation,
 								rid: action.request_id,
-								decision: action.decision,
+								decision: consentDecision({ type: 'tool', decision: action.decision }),
 							}),
 						);
 				}

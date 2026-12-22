@@ -386,9 +386,17 @@ private chat conversations. Human credentials only.
 | `revoke_permission`    | Forget a remembered consent.                                          |
 | `decide_permission`    | Answer an open consent card of a running turn.                        |
 
-During an MCP `send`, Chat skips tools that need a prompt and tells the assistant.
-[Skill updates](./ai.md#chat-skills) require interactive review in Chat.
-`decide_permission` cannot approve them.
+`create` accepts `title`, `context.working_notebook`, and
+`context.excluded_mcp_servers`. `send` requires nonempty `content` and accepts
+`model` and a top-level `skills` array of `{ref, revision}` pairs.
+
+Use [REST](./ai.md#chat-skills) for the skill and MCP server catalogs,
+attachments, streaming, and context updates. Browsing and adding GitHub
+repositories require a browser session.
+
+MCP sends skip tools that need a prompt. `decide_permission` answers ordinary
+tool requests only. [Skill updates](./ai.md#review-an-assistant-edit) require
+a separate, one-time review in Chat or through REST.
 
 ## Run and schedule jobs
 

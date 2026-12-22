@@ -14,7 +14,7 @@ const fakeToken = `ghp_${'x'.repeat(36)}`;
 const repository = 'https://github.com/team/private';
 const ref = 'a'.repeat(40);
 const pin = { repository, ref, paths: [{ path: 'src', type: 'directory' }] };
-const add_repository = { ...pin, paths: [{ ...pin.paths[0], page: 1 }] };
+const selectionPin = { ...pin, paths: [{ ...pin.paths[0], page: 1 }] };
 
 async function fixture(runtime?: ChatRuntime) {
 	const readFile = vi.fn<RepositoryReader['readFile']>(async () => ({
@@ -60,7 +60,15 @@ async function fixture(runtime?: ChatRuntime) {
 		);
 		return `${base}/${conversation.id}`;
 	}
+	async function replace(url: string, repositories: unknown[]) {
+		const { conversation } = await expectOk(await api.request('GET', url), 'conversations.get');
+		return api.request('PATCH', url, {
+			context_version: conversation.context_version,
+			context: { repositories },
+		});
+	}
 	return {
+		replace,
 		...api,
 		base,
 		create,
@@ -83,9 +91,10 @@ it('browses with a connected account, persists just the pin, and supplies privat
 		repository,
 		commit: ref,
 	});
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	expect(
-		(await expectOk(await f.request('GET', url), 'conversations.get')).conversation.repositories,
+		(await expectOk(await f.request('GET', url), 'conversations.get')).conversation.context
+			.repositories,
 	).toEqual([pin]);
 	expect(f.readFile).not.toHaveBeenCalled();
 	const { conversation } = await expectOk(
@@ -115,36 +124,25 @@ it('supports legacy chats, rejects unsafe or stale pins, and lets disconnected u
 		{ repository: 'https://secret@github.com/team/private' },
 		{ paths: [{ type: 'file', path: '../outside', page: 1 }] },
 	])
-		await expectError(
-			await f.request('PATCH', url, { add_repository: { ...add_repository, ...invalid } }),
-			422,
-		);
+		await expectError(await f.replace(url, [{ ...selectionPin, ...invalid }]), 422);
 	expect(f.browse).not.toHaveBeenCalled();
 	await expectError(
-		await f.request('PATCH', url, {
-			add_repository: { ...add_repository, paths: [{ type: 'file', path: 'src', page: 1 }] },
-		}),
+		await f.replace(url, [{ ...selectionPin, paths: [{ type: 'file', path: 'src', page: 1 }] }]),
 		422,
 	);
 	for (let i = 0; i < 2; i++) {
-		const updated = await expectOk(
-			await f.request('PATCH', url, { add_repository }),
-			'conversations.update',
-		);
-		expect(updated.conversation.repositories).toEqual([pin]);
+		const updated = await expectOk(await f.replace(url, [selectionPin]), 'conversations.update');
+		expect(updated.conversation.context.repositories).toEqual([pin]);
 	}
 	f.getUserRepositoryReader.mockRejectedValue(new Error('revoked'));
-	const removed = await expectOk(
-		await f.request('PATCH', url, { remove_repository: pin }),
-		'conversations.update',
-	);
-	expect(removed.conversation.repositories).toBeUndefined();
+	const removed = await expectOk(await f.replace(url, []), 'conversations.update');
+	expect(removed.conversation.context.repositories).toEqual([]);
 });
 
 it('gives an adapter the immutable reference and scoped reads, including after access is revoked', async () => {
 	const run = vi.fn<ChatRuntime['run']>();
 	const f = await fixture({ capabilities: new Set(['repositories']), run });
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	const results: unknown[] = [];
 	run.mockImplementationOnce(async ({ tools }, host) => {
 		results.push(await tools.list_repository_files.execute({ index: 0, path: '', page: 1 }, '1'));
@@ -175,7 +173,7 @@ it('gives an adapter the immutable reference and scoped reads, including after a
 
 it('does not send a private reference to the model after repository access is lost', async () => {
 	const f = await fixture();
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	f.getUserRepositoryReader.mockRejectedValue(new Error('private provider details'));
 	const error = await expectError(
 		await f.request('POST', `${url}/messages`, { content: 'Inspect' }),
@@ -189,7 +187,7 @@ it('does not send a private reference to the model after repository access is lo
 
 it('rejects a revoked pin before starting a stream or saving the rejected message', async () => {
 	const f = await fixture();
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	f.getUserRepositoryReader.mockRejectedValue(new Error('private diagnostic'));
 	await expectError(await f.request('POST', `${url}/stream`, { content: 'Retry later' }), 422);
 	const { conversation } = await expectOk(await f.request('GET', url), 'conversations.get');
@@ -200,24 +198,24 @@ it('rejects a revoked pin before starting a stream or saving the rejected messag
 
 it('does not start a turn with stale scope if a pin is removed during authorization', async () => {
 	const f = await fixture();
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	f.browse.mockImplementationOnce(async () => {
-		await expectOk(
-			await f.request('PATCH', url, { remove_repository: pin }),
-			'conversations.update',
-		);
+		await expectOk(await f.replace(url, []), 'conversations.update');
 		return { path: '', commit: ref, entries: [], next_page: null, truncated: false };
 	});
 	await expectError(await f.request('POST', `${url}/messages`, { content: 'Inspect' }), 409);
 	const { conversation } = await expectOk(await f.request('GET', url), 'conversations.get');
-	expect(conversation.repositories).toBeUndefined();
+	expect(conversation.context.repositories).toEqual([]);
 	expect(conversation.messages).toEqual([]);
 	expect(f.model.doStreamCalls).toHaveLength(0);
 });
 
 it('declines unsupported runtimes and forged or over-limit selections before browsing', async () => {
 	const f = await fixture({ capabilities: new Set(), run: vi.fn() });
-	await expectError(await f.request('POST', f.base, { add_repository }), 422);
+	await expectError(
+		await f.request('POST', f.base, { context: { repositories: [selectionPin] } }),
+		422,
+	);
 	expect(f.browse).not.toHaveBeenCalled();
 	const inference = await fixture();
 	const url = await inference.create({});
@@ -229,21 +227,18 @@ it('declines unsupported runtimes and forged or over-limit selections before bro
 		422,
 	);
 	for (const paths of [
-		[...add_repository.paths, ...add_repository.paths],
+		[...selectionPin.paths, ...selectionPin.paths],
 		Array.from({ length: 9 }, (_, i) => ({ type: 'file', path: String(i), page: 1 })),
 		[{ type: 'file', path: 'run', page: 35 }],
 	])
-		await expectError(
-			await inference.request('PATCH', url, { add_repository: { ...pin, paths } }),
-			422,
-		);
+		await expectError(await inference.replace(url, [{ ...pin, paths }]), 422);
 	expect(inference.browse).not.toHaveBeenCalled();
 });
 
 it('returns bounded file statuses through the runtime and expires its tools when the turn ends', async () => {
 	const run = vi.fn<ChatRuntime['run']>();
 	const f = await fixture({ capabilities: new Set(['repositories']), run });
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	f.readFile
 		.mockResolvedValueOnce({ status: 'missing' })
 		.mockResolvedValueOnce({ status: 'unsupported' })
@@ -285,7 +280,7 @@ it('returns bounded file statuses through the runtime and expires its tools when
 
 it('redacts environment secrets, multiline keys and URL credentials before truncating model input', async () => {
 	const f = await fixture();
-	const url = await f.create({ add_repository });
+	const url = await f.create({ context: { repositories: [selectionPin] } });
 	const prefix = [
 		'PUBLIC_FEATURE=enabled',
 		'GITHUB_CLIENT_SECRET=fixture_only_client',
@@ -330,8 +325,7 @@ it('allows a file in a depth-32 folder but rejects pins requiring deeper travers
 			truncated: false,
 		};
 	});
-	const attach = (paths: (typeof directory)[]) =>
-		f.request('PATCH', url, { add_repository: { repository, ref, paths } });
+	const attach = (paths: (typeof directory)[]) => f.replace(url, [{ repository, ref, paths }]);
 	await expectOk(await attach([directory, file]), 'conversations.update');
 	f.browse.mockClear();
 	for (const item of [
@@ -340,4 +334,70 @@ it('allows a file in a depth-32 folder but rejects pins requiring deeper travers
 	])
 		await expectError(await attach([item]), 422);
 	expect(f.browse).not.toHaveBeenCalled();
+});
+
+it('creates context atomically and only accepts page-free paths on exact retained pins', async () => {
+	const f = await fixture();
+	const excluded_mcp_servers = ['intg-0000000000000001'];
+	const context = { excluded_mcp_servers, repositories: [selectionPin] };
+	for (const invalid of [
+		{ context: { repositories: [pin] } },
+		{ context: { repositories: [{ ...selectionPin, page: 1 }] } },
+		{ context: { repositories: [{ ...pin, paths: [{ ...selectionPin.paths[0], extra: true }] }] } },
+		{ context: { ...context, working_notebook: 'nb-0123456789abcdef' } },
+		{
+			context: {
+				...context,
+				excluded_mcp_servers: [...excluded_mcp_servers, ...excluded_mcp_servers],
+			},
+		},
+		{ context: { ...context, repositories: [selectionPin, selectionPin] } },
+	])
+		await expectError(
+			await f.request('POST', f.base, invalid),
+			'working_notebook' in invalid.context ? 404 : 422,
+		);
+	expect(
+		(await expectOk(await f.request('GET', f.base), 'conversations.list')).conversations,
+	).toEqual([]);
+	const url = await f.create({ context });
+	const { conversation } = await expectOk(await f.request('GET', url), 'conversations.get');
+	expect(conversation.context).toEqual({
+		repositories: [pin],
+		excluded_mcp_servers,
+		working_notebook: null,
+	});
+	expect(conversation).not.toHaveProperty('repositories');
+	f.browse.mockClear();
+	for (const forged of [
+		{ ...pin, ref: 'b'.repeat(40) },
+		{ ...pin, paths: [{ type: 'file', path: 'other' }] },
+		{ ...pin, paths: [{ type: 'file', path: '../other' }] },
+		{ ...pin, paths: [...pin.paths, { type: 'file', path: 'other', page: 1 }] },
+	])
+		await expectError(await f.replace(url, [forged]), 422);
+	await expectOk(await f.replace(url, [pin]), 'conversations.update');
+	expect(f.browse).not.toHaveBeenCalled();
+	const patch = {
+		context_version: conversation.context_version,
+		context: { repositories: [], excluded_mcp_servers: [] },
+	};
+	await expectError(await f.request('PATCH', url, { context: patch.context }), 422);
+	const updated = await expectOk(await f.request('PATCH', url, patch), 'conversations.update');
+	expect(updated.conversation.context).toEqual({ ...patch.context, working_notebook: null });
+	await expectError(await f.request('PATCH', url, { ...patch, context }), 409);
+});
+
+it('rejects a stale replacement if another tab removes a retained pin during verification', async () => {
+	const f = await fixture();
+	const url = await f.create({ context: { repositories: [selectionPin] } });
+	f.browse.mockImplementationOnce(async () => {
+		await expectOk(await f.replace(url, []), 'conversations.update');
+		return { path: '', commit: ref, entries: [], next_page: null, truncated: false };
+	});
+	await expectError(await f.replace(url, [pin, { repository, ref, paths: [] }]), 409);
+	expect(
+		(await expectOk(await f.request('GET', url), 'conversations.get')).conversation.context
+			.repositories,
+	).toEqual([]);
 });

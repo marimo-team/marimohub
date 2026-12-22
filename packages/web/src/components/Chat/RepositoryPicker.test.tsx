@@ -53,7 +53,7 @@ it('pins a browsed file by commit, preserves the draft and removes the saved chi
 				next_page: null,
 			}),
 		);
-	const attached = { ...record, repositories: [pin] };
+	const attached = { ...record, context: { ...record.context, repositories: [pin] } };
 	const { user, writes } = setup({
 		githubResponse,
 		repositoryResponse,
@@ -76,12 +76,17 @@ it('pins a browsed file by commit, preserves the draft and removes the saved chi
 	await user.click(screen.getByRole('button', { name: 'Pin 1 path' }));
 	const chip = await screen.findByRole('button', { name: /Remove repository team\/analytics/ });
 	expect(writes[0].body).toEqual({
-		add_repository: { ...pin, paths: [{ ...pin.paths[0], page: 1 }] },
+		context: { repositories: [{ ...pin, paths: [{ ...pin.paths[0], page: 1 }] }] },
 	});
 	expect(screen.getByTestId('location')).toHaveTextContent(saved);
 	expect(textbox()).toHaveValue('Explain sales');
 	await user.click(chip);
-	await waitFor(() => expect(writes.at(-1)?.body).toEqual({ remove_repository: pin }));
+	await waitFor(() =>
+		expect(writes.at(-1)?.body).toEqual({
+			context_version: record.context_version,
+			context: { repositories: [] },
+		}),
+	);
 	await waitFor(() =>
 		expect(screen.queryByRole('button', { name: /Remove repository/ })).toBeNull(),
 	);
@@ -123,7 +128,10 @@ it('pins the entire repository by full SHA and surfaces incomplete listings', as
 	await waitFor(() =>
 		expect(writes.at(-1)).toMatchObject({
 			method: 'PATCH',
-			body: { add_repository: { repository, ref: commit, paths: [] } },
+			body: {
+				context_version: record.context_version,
+				context: { repositories: [{ repository, ref: commit, paths: [] }] },
+			},
 		}),
 	);
 });
@@ -152,7 +160,10 @@ it('keeps paths from multiple pages for retry without exposing a failed save dia
 		{ path: 'src', type: 'directory' },
 		{ path: 'README', type: 'file' },
 	];
-	const attached = { ...record, repositories: [{ repository, ref: commit, paths }] };
+	const attached = {
+		...record,
+		context: { ...record.context, repositories: [{ repository, ref: commit, paths }] },
+	};
 	const { user, writes } = setup({
 		route: saved,
 		githubResponse,
@@ -173,10 +184,15 @@ it('keeps paths from multiple pages for retry without exposing a failed save dia
 	await user.click(screen.getByRole('button', { name: 'Pin 2 paths' }));
 	await screen.findByRole('button', { name: /Remove repository/ });
 	expect(writes.at(-1)?.body).toEqual({
-		add_repository: {
-			repository,
-			ref: commit,
-			paths: paths.map((entry, i) => ({ ...entry, page: i + 1 })),
+		context_version: record.context_version,
+		context: {
+			repositories: [
+				{
+					repository,
+					ref: commit,
+					paths: paths.map((entry, i) => ({ ...entry, page: i + 1 })),
+				},
+			],
 		},
 	});
 });

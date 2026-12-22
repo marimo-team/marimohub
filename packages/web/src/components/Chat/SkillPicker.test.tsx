@@ -448,9 +448,7 @@ it('combines menu and slash pins, removes a chip and restores a failed draft', a
 	expect(screen.getAllByRole('button', { name: /Remove skill/ })).toHaveLength(2);
 	expect(writes[0].body).toEqual({
 		content: 'Review',
-		selections: {
-			skills: [skills[0], skills[2]].map(({ name, ref, revision }) => ({ name, ref, revision })),
-		},
+		skills: [skills[0], skills[2]].map(({ ref, revision }) => ({ ref, revision })),
 	});
 });
 
@@ -654,7 +652,7 @@ function managementSetup(
 						conversation: {
 							...record,
 							messages: options.messages,
-							repositories: options.repositories,
+							context: { ...record.context, repositories: options.repositories ?? [] },
 						},
 					})
 			: undefined,
@@ -999,7 +997,7 @@ it('refreshes a selected revision only on explicit use after a failed catalog re
 	await user.click(await button('Send message'));
 	await waitFor(() =>
 		expect(writes[0]?.body).toMatchObject({
-			selections: { skills: [{ name: 'skill-0', revision: '2' }] },
+			skills: [{ ref: skills[0].ref, revision: '2' }],
 		}),
 	);
 });
@@ -1110,12 +1108,10 @@ it('sends the new revision of an unchanged selection alongside a sibling importe
 	await waitFor(() =>
 		expect(writes[0]?.body).toEqual({
 			content: 'Review this',
-			selections: {
-				skills: [
-					{ ref: skills[0].ref, name: 'skill-0', revision: '2' },
-					{ ref: 'project:0:guide', name: 'guide', revision: '2' },
-				],
-			},
+			skills: [
+				{ ref: skills[0].ref, revision: '2' },
+				{ ref: 'project:0:guide', revision: '2' },
+			],
 		}),
 	);
 });

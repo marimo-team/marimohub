@@ -9,11 +9,11 @@ keeps host callbacks, credentials, MCP connections and the principal there.
 ## Skills and selections
 
 Hub resolves the current catalog and rechecks access on send and resume.
-HTTP and MCP sends require `name`, `ref` and `revision` for each entry in
-`selections.skills`. Internal callers can supply a name alone to follow the
-catalog. Integration versions are local to their source, so a revision
-requires a `ref`. Deployment revisions are content hashes. Hub rejects stale
-or missing pins before running the adapter.
+HTTP and MCP sends take `{ref, revision}` entries in the top-level `skills`
+array. Hub derives each name from its ref and rejects duplicate names.
+Internal callers can select the current skill by name. Integration revisions
+are local to each source and require a `ref`. Deployment revisions are content
+hashes. Hub rejects stale or missing pins before running the adapter.
 
 1. Call `host.readSelectedSkills()` for the requested instructions. Count
    them in the initial context budget. If they fit, call
@@ -47,29 +47,52 @@ revision and read access on every call.
 Interactive turns can offer `draft_skill` to project managers even if updates
 are disabled. The tool returns a suggestion for review. Only an explicit save
 in the editor creates a skill. Use `propose_skill_update` for an eligible edit
-and [the skill review endpoint](../docs/ai.md#review-an-assistant-edit) to
-answer it.
+and [review it](../docs/ai.md#review-an-assistant-edit) through
+`POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}`.
+Ordinary decisions carry `type: "tool"` and `decision`. Skill updates carry
+`type: "skill_update"`, `decision` and the current `review_id`. An `edit`
+requires full replacement `content` and a fresh review before approval.
+MCP can answer ordinary tool requests only.
 
-## GitHub context
+## Conversation context
+
+Create and PATCH accept `context`. PATCH preserves omitted fields. Set
+`working_notebook` to a readable notebook ID or `null`. MCP create accepts
+the notebook and exclusions only.
+
+To replace `repositories` or `excluded_mcp_servers`, send the top-level
+`context_version` returned with the conversation. Hub checks it before pin
+verification and again on each conditional write. On conflict (409), reload
+and recompute the change. The version covers all saved context, including
+exclusions hidden from callers without `integration.read`. Never treat a
+missing exclusion list as empty.
+
+Exclusions can change during a turn. Repository changes must wait for it
+to finish.
 
 With a browser session, POST `repository` and a `branches` or `directory`
 selection from `browse_repository` to `/api/v1/projects/{pid}/chat-repository`.
-Use the returned commit for subsequent pages. Pass `add_repository` when
-creating or updating a conversation.
+Use the returned commit for subsequent pages. For example, create a conversation
+with the following body.
 
 ```json
 {
-	"add_repository": {
-		"repository": "https://github.com/team/analytics",
-		"ref": "0123456789abcdef0123456789abcdef01234567",
-		"paths": [{ "type": "directory", "path": "models", "page": 1 }]
+	"context": {
+		"repositories": [
+			{
+				"repository": "https://github.com/team/analytics",
+				"ref": "0123456789abcdef0123456789abcdef01234567",
+				"paths": [{ "type": "directory", "path": "models", "page": 1 }]
+			}
+		]
 	}
 }
 ```
 
-Hub verifies each entry on its parent directory page, then discards `page`.
-A path can include up to 32 directories plus a filename. To remove a pin,
-PATCH `remove_repository` with the exact pin returned by Hub.
+Hub verifies each new entry on its parent directory page, then discards
+`page`. A path can include up to 32 directories plus a filename. Retain
+existing pins by echoing them exactly. Omit a pin from the replacement
+array to remove it, or send `[]` to remove all pins.
 
 Adapters advertising `repositories` receive `input.selections.repositories`.
 Every saved selection requires `repository` and `ref`. A pin fixes `ref` to

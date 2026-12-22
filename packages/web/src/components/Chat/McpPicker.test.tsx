@@ -59,7 +59,7 @@ it.each(['send', 'exclude'] as const)(
 			expect(writes[0].body).toMatchObject({ title: message });
 		} else {
 			expect(send).toBeDisabled();
-			expect(writes[0].body).toEqual({ exclude_mcp_server: 'a' });
+			expect(writes[0].body).toEqual({ context: { excluded_mcp_servers: ['a'] } });
 		}
 		await act(async () => creation.resolve(jsonOk({ conversation: record })));
 		await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(saved));
@@ -144,7 +144,7 @@ it('searches servers and tools, scopes only this chat and keeps the draft', asyn
 			{
 				method: 'PATCH',
 				path: '/api/v1/projects/sales/conversations/conversation-1',
-				body: { mcp_server: { id: 'a', excluded: true } },
+				body: { context_version: record.context_version, context: { excluded_mcp_servers: ['a'] } },
 			},
 		]),
 	);
@@ -171,7 +171,7 @@ it('creates a private conversation on first exclusion and preserves unsent text'
 	await user.click(screen.getByRole('button', { name: 'Exclude from this chat' }));
 	await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(saved));
 	await user.click(screen.getByRole('button', { name: 'Close' }));
-	expect(writes[0].body).toEqual({ exclude_mcp_server: 'a' });
+	expect(writes[0].body).toEqual({ context: { excluded_mcp_servers: ['a'] } });
 	expect(textbox()).toHaveValue('Unsent');
 });
 
@@ -272,26 +272,54 @@ it.each(['new', 'project', 'org'] as const)(
 	},
 );
 
-it('keeps a pending exclusion visible, sanitizes a failed write and lets the user retry', async () => {
+it('refreshes after a conflict and keeps hidden exclusions on explicit retry', async () => {
 	const pending = deferred<Response>();
+	const refresh = deferred<Response>();
+	const refreshing = deferred<void>();
+	const other = { ...catalog, id: 'b', name: 'reports', tools: [] };
 	let attempts = 0;
 	let excluded = false;
 	const { user, writes } = setup({
 		route: saved,
-		mcpResponse: () =>
+		detailResponse: () =>
 			jsonOk({
-				can_create: false,
-				servers: [{ ...catalog, excluded, tools: excluded ? [] : catalog.tools }],
+				conversation:
+					attempts === 0
+						? { ...record, context: { ...record.context, excluded_mcp_servers: ['b'] } }
+						: {
+								...record,
+								context_version: 'latest',
+								context: { ...record.context, excluded_mcp_servers: ['hidden'] },
+							},
 			}),
+		mcpResponse: () => {
+			if (attempts === 1) {
+				refreshing.resolve();
+				return refresh.promise;
+			}
+			return jsonOk({
+				can_create: false,
+				servers: [
+					{ ...catalog, excluded, tools: excluded ? [] : catalog.tools },
+					{ ...other, excluded: attempts === 0 },
+				],
+			});
+		},
 		patchResponse: () => {
 			if (++attempts === 1) return pending.promise;
 			excluded = true;
-			return jsonOk({ conversation: { ...record, excluded_mcp_servers: ['a'] } });
+			return jsonOk({
+				conversation: {
+					...record,
+					context: { ...record.context, excluded_mcp_servers: ['hidden', 'a'] },
+				},
+			});
 		},
 	});
 	await screen.findByText('Persisted project findings');
 	await user.type(textbox(), 'Keep this draft');
 	await openPicker(user);
+	expect(await screen.findByRole('option', { name: /reports/ })).toHaveTextContent('Excluded');
 	await user.click(await screen.findByRole('option', { name: /catalog/ }));
 	const toggle = screen.getByRole('button', { name: 'Exclude from this chat' });
 	await user.click(toggle);
@@ -300,18 +328,44 @@ it('keeps a pending exclusion visible, sanitizes a failed write and lets the use
 	expect(writes).toHaveLength(1);
 	expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
 	expect(screen.getByRole('dialog', { name: 'MCP servers' })).toBeVisible();
-	pending.resolve(jsonError('FORBIDDEN', 'private diagnostic', 403));
+	pending.resolve(jsonError('CONFLICT', 'private diagnostic', 409));
+	await refreshing.promise;
+	expect(toggle).toHaveAttribute('aria-disabled', 'true');
+	expect(screen.getByRole('button', { name: 'Refresh MCP servers' })).toBeDisabled();
+	refresh.resolve(jsonOk({ can_create: false, servers: [catalog, other] }));
 	expect(await screen.findByText(/Could not update this chat/)).toBeVisible();
 	expect(toggle).toHaveFocus();
+	await user.click(screen.getByRole('button', { name: 'All servers' }));
+	expect(screen.getByRole('option', { name: /reports/ })).not.toHaveTextContent('Excluded');
+	await user.click(screen.getByRole('option', { name: /catalog/ }));
 	expect(screen.queryByText(/private diagnostic/)).toBeNull();
 	await user.click(screen.getByRole('button', { name: 'Exclude from this chat' }));
 	expect(await screen.findByRole('button', { name: 'Include in this chat' })).toBeEnabled();
 	expect(screen.queryByText(/Could not update this chat/)).toBeNull();
-	expect(writes).toHaveLength(2);
+	expect(writes.map((write) => write.body)).toEqual([
+		{ context_version: record.context_version, context: { excluded_mcp_servers: ['b', 'a'] } },
+		{ context_version: 'latest', context: { excluded_mcp_servers: ['hidden', 'a'] } },
+	]);
 	await user.click(screen.getByRole('button', { name: 'Close' }));
 	expect(textbox()).toHaveValue('Keep this draft');
 });
 
+it('never replaces an omitted exclusion list with a partial picker selection', async () => {
+	const { user, writes } = setup({
+		route: saved,
+		detailResponse: () =>
+			jsonOk({
+				conversation: { ...record, context: { repositories: [], working_notebook: null } },
+			}),
+		mcpResponse: () => jsonOk({ servers: [catalog], can_create: false }),
+	});
+	await screen.findByText('Persisted project findings');
+	await openPicker(user);
+	await user.click(await screen.findByRole('option', { name: /catalog/ }));
+	await user.click(screen.getByRole('button', { name: 'Exclude from this chat' }));
+	expect(await screen.findByText(/Could not update this chat/)).toBeVisible();
+	expect(writes).toEqual([]);
+});
 it('drops stale management actions after losing access and recovers from an empty catalog', async () => {
 	let count = 0;
 	const { user } = setup({

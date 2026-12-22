@@ -90,7 +90,7 @@ describe('ChatPage', () => {
 				expect(writes).toContainEqual({
 					method: 'PATCH',
 					path: '/api/v1/projects/sales/conversations/conversation-1',
-					body: { working_notebook: 'nb_Sales_Q4' },
+					body: { context: { working_notebook: 'nb_Sales_Q4' } },
 				}),
 			);
 			await waitFor(() =>
@@ -348,7 +348,7 @@ describe('ChatPage', () => {
 		it('takes precedence over the notebook pane and gives it back on close', async () => {
 			const withTool = {
 				...record,
-				working_notebook: 'notebook-1',
+				context: { ...record.context, working_notebook: 'notebook-1' },
 				messages: [
 					...record.messages,
 					{
@@ -541,7 +541,7 @@ describe('ChatPage', () => {
 				expect(writes).toContainEqual({
 					method: 'POST',
 					path: '/api/v1/projects/sales/conversations/conversation-1/permissions/permission-1',
-					body: { decision: 'allow' },
+					body: { type: 'tool', decision: 'allow' },
 				}),
 			);
 			saved = {

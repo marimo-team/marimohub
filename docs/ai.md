@@ -230,12 +230,29 @@ Chat reserves space for Hub tools, including skill and repository reads, before
 adding MCP tools to the 128-tool catalog. The picker flags omitted tools.
 All tools share a limit of 24 calls per turn.
 
-Browsing and changing exclusions require `integration.read` on the project.
-`GET /api/v1/projects/{pid}/chat-mcp-servers?cid={cid}` lists enabled servers
-and allowed tool names. Omit `cid` for a new chat. Pass a returned server ID
-as `exclude_mcp_server` when creating a conversation, or send
-`{"mcp_server":{"id":"…","excluded":true}}` to
-`PATCH /api/v1/projects/{pid}/conversations/{cid}`. Use `false` to include it again.
+Use `GET /api/v1/projects/{pid}/chat-mcp-servers?cid={cid}` to list enabled
+servers and allowed tools. Omit `cid` for a new chat. Reading or changing
+exclusions requires `integration.read`. Without it, Hub omits
+`context.excluded_mcp_servers` from conversation responses.
+
+Set `context.excluded_mcp_servers` on create or replace the list with
+`PATCH /api/v1/projects/{pid}/conversations/{cid}`. For PATCH, copy
+`context_version` from the conversation you edited.
+
+```json
+{
+	"context_version": "<value from the conversation>",
+	"context": { "excluded_mcp_servers": ["intg-0000000000000001"] }
+}
+```
+
+Keep IDs absent from the catalog to preserve exclusions for disabled or
+shadowed servers. Remove an ID to include that server again. Send `[]` to
+clear all exclusions. The same replacement rules apply to `context.repositories`.
+On a version conflict (409), reload and reapply your change to the latest list.
+
+Omitted context fields stay unchanged. Set `context.working_notebook` to a
+notebook ID to open it beside the chat or `null` to close it.
 
 ### Chat skills
 
@@ -314,7 +331,8 @@ Duplicate names block both the catalog and chat turns until you rename or
 disable a conflicting source.
 
 For conversation `/messages` or `/stream` requests, pass each skill’s
-`name`, `ref` and `revision` from the catalog in the `selections.skills` array.
+`ref` and `revision` from the catalog in the top-level `skills` array.
+Hub resolves the name and records it with the pin in the transcript.
 Explicit selection and skill metadata in transcripts and streams require
 `integration.read`. Automatic discovery works without this grant.
 
@@ -354,17 +372,18 @@ Approval applies once to the exact text shown. Editing keeps the original deadli
   <figcaption>Check which integration and version the proposal changes before you reject, edit, or approve it.</figcaption>
 </figure>
 
-The `propose_skill_update` tool requires permission to read and manage the
-integration. The skill catalog reports eligibility in `access.chat_writable`.
-To answer a skill review, use
-`POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review`.
-Only the conversation owner can view or answer the review. The credential used
-for each request needs both `integration.read` and `integration.manage` on the
-project. With fewer grants, transcripts and streams show the permission status
-but omit the diff and proposal reason.
-Send the current `review_id` and an `action` of `approve`, `reject`, or `edit`.
-For `edit`, include the full replacement `content`. Review the new diff and use
-its new `review_id` to approve it. Ordinary permission decisions cannot approve skills.
+The skill catalog marks eligible skills with `access.chat_writable`. Only
+the conversation owner with both `integration.read` and `integration.manage`
+can view or answer a review. With fewer grants, transcripts and streams
+show the permission status but omit the diff and proposal reason.
+
+Answer requests at `POST /api/v1/projects/{pid}/conversations/{cid}/permissions/{rid}`.
+
+- For tools, send `{"type":"tool","decision":"allow"}`. Use `deny` to refuse
+  or `always` to remember consent when offered.
+- For skill updates, send `{"type":"skill_update","decision":"approve","review_id":"…"}`.
+  Use `reject` to decline. For `edit`, include the full replacement `content`,
+  then review the new diff and approve it with its new `review_id`.
 
 Chat rechecks access, opt-in, and the integration revision before saving. If the
 skill changes or disappears, request a fresh proposal. Stopping before publication

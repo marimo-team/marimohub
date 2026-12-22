@@ -10,8 +10,8 @@ import {
 	ConversationIdSchema,
 	ConversationSchema,
 	ConversationSummarySchema,
-	SkillReviewDecisionSchema,
 } from '@marimo-hub/core/chat';
+import type { ConversationResult } from '../chat/operations';
 import {
 	createConversation,
 	decidePermission,
@@ -31,6 +31,9 @@ import {
 } from '../chat/operations';
 import {
 	CreateConversationBody,
+	messageInput,
+	resumeInput,
+	consentDecision,
 	PermissionDecisionBody,
 	ResumeConversationBody,
 	SendMessageBody,
@@ -56,10 +59,51 @@ const app = createApp();
 const TAGS = ['Conversations'];
 const Params = ProjectIdParam.extend({ cid: ConversationIdSchema });
 const MessageRating = z.object({ rating: ChatRatingSchema.nullable() });
-const ConversationResponse = z.object({
-	success: z.literal(true),
-	data: z.object({ conversation: ConversationSchema }),
-});
+const ConversationContext = z
+	.object({
+		repositories: ConversationSchema.shape.repositories.unwrap(),
+		excluded_mcp_servers: ConversationSchema.shape.excluded_mcp_servers.describe(
+			'Omitted without integration.read. An empty array means no exclusions.',
+		),
+		working_notebook: ConversationSchema.shape.working_notebook.unwrap().nullable(),
+	})
+	.openapi('ConversationContext');
+const ConversationView = ConversationSchema.omit({
+	repositories: true,
+	excluded_mcp_servers: true,
+	working_notebook: true,
+})
+	.extend({
+		context: ConversationContext,
+		context_version: z.string(),
+	})
+	.openapi('Conversation');
+const ConversationResponse = z
+	.object({
+		success: z.literal(true),
+		data: z.object({ conversation: ConversationView }),
+	})
+	.openapi('ConversationResponse');
+
+function okConversation(
+	c: Context<HonoEnv>,
+	{ conversation, context_version }: ConversationResult,
+) {
+	const {
+		repositories = [],
+		excluded_mcp_servers,
+		working_notebook = null,
+		...rest
+	} = conversation;
+	return ok(c, {
+		conversation: {
+			...rest,
+			context: { repositories, excluded_mcp_servers, working_notebook },
+			context_version,
+		},
+	});
+}
+
 const conversationResponses = {
 	200: jsonContent(ConversationResponse, 'Private project conversation'),
 	...errorResponses(400, 401, 403, 404, 409, 422, 503),
@@ -318,7 +362,9 @@ app.openapi(
 				z.object({
 					success: z.literal(true),
 					data: z.object({
-						conversations: z.array(ConversationSummarySchema),
+						conversations: z.array(
+							ConversationSummarySchema.clone().openapi('ConversationSummary'),
+						),
 						models: z
 							.array(z.string())
 							.optional()
@@ -344,7 +390,7 @@ app.openapi(
 		responses: conversationResponses,
 	}),
 	async (c) =>
-		ok(
+		okConversation(
 			c,
 			await createConversation({
 				...context(c),
@@ -364,7 +410,7 @@ app.openapi(
 		request: { params: Params },
 		responses: conversationResponses,
 	}),
-	async (c) => ok(c, await getConversation({ ...context(c), ...c.req.valid('param') })),
+	async (c) => okConversation(c, await getConversation({ ...context(c), ...c.req.valid('param') })),
 );
 
 app.openapi(
@@ -379,7 +425,7 @@ app.openapi(
 		responses: conversationResponses,
 	}),
 	async (c) =>
-		ok(
+		okConversation(
 			c,
 			await updateConversation({
 				...context(c),
@@ -422,12 +468,12 @@ app.openapi(
 		responses: conversationResponses,
 	}),
 	async (c) =>
-		ok(
+		okConversation(
 			c,
 			await executeTurn({
 				...context(c),
 				...c.req.valid('param'),
-				...c.req.valid('json'),
+				...messageInput(c.req.valid('json')),
 			}),
 		),
 );
@@ -443,14 +489,12 @@ app.openapi(
 		responses: conversationResponses,
 	}),
 	async (c) =>
-		ok(
+		okConversation(
 			c,
 			await executeTurn({
 				...context(c),
 				...c.req.valid('param'),
-				resume: true,
-				model: c.req.valid('json').model,
-				acknowledgeUncertain: c.req.valid('json').acknowledge_uncertain,
+				...resumeInput(c.req.valid('json')),
 			}),
 		),
 );
@@ -481,10 +525,7 @@ app.openapi(
 		const turn = streamTurn({
 			...context(c),
 			...params,
-			model: body.model,
-			...(body.resume === true
-				? { resume: true, acknowledgeUncertain: body.acknowledge_uncertain }
-				: { content: body.content, attachments: body.attachments, selections: body.selections }),
+			...(body.resume ? resumeInput(body) : messageInput(body)),
 		});
 		// The turn reports its own failures to the client stream.
 		void deferOrAwait(
@@ -557,7 +598,8 @@ app.openapi(
 		request: { params: Params },
 		responses: conversationResponses,
 	}),
-	async (c) => ok(c, await dismissContinuation({ ...context(c), ...c.req.valid('param') })),
+	async (c) =>
+		okConversation(c, await dismissContinuation({ ...context(c), ...c.req.valid('param') })),
 );
 
 const permissionParams = Params.extend({ rid: z.uuid() });
@@ -579,29 +621,10 @@ app.openapi(
 		operationId: 'conversations.permissions.decide',
 		'x-cli-hidden': true,
 		tags: TAGS,
-		summary: 'Answer a tool consent request',
-		description: 'Skill updates require a separate skill review.',
-		request: { params: permissionParams, body: jsonBody(PermissionDecisionBody) },
-		responses: decisionResponses,
-	}),
-	async (c) =>
-		ok(
-			c,
-			await decidePermission({ ...context(c), ...c.req.valid('param'), ...c.req.valid('json') }),
-		),
-);
-
-app.openapi(
-	createRoute({
-		method: 'post',
-		path: '/projects/{pid}/conversations/{cid}/permissions/{rid}/skill-review',
-		operationId: 'conversations.permissions.reviewSkill',
-		'x-cli-hidden': true,
-		tags: TAGS,
-		summary: 'Approve, reject, or edit a proposed skill update',
+		summary: 'Answer a tool request or review a proposed skill update',
 		description:
-			'The answering credential must have integration.read and integration.manage on the project. Send the current review_id. An edit requires the full replacement content and creates a new diff for approval.',
-		request: { params: permissionParams, body: jsonBody(SkillReviewDecisionSchema) },
+			'Skill updates require integration.read and integration.manage and the current review_id. An edit requires full replacement content and creates a new diff for approval.',
+		request: { params: permissionParams, body: jsonBody(PermissionDecisionBody) },
 		responses: decisionResponses,
 	}),
 	async (c) =>
@@ -610,7 +633,7 @@ app.openapi(
 			await decidePermission({
 				...context(c),
 				...c.req.valid('param'),
-				decision: c.req.valid('json'),
+				decision: consentDecision(c.req.valid('json')),
 			}),
 		),
 );
@@ -627,7 +650,11 @@ app.openapi(
 			200: jsonContent(
 				z.object({
 					success: z.literal(true),
-					data: z.object({ grants: z.array(ChatPermissionGrantSchema).max(200) }),
+					data: z.object({
+						grants: z
+							.array(ChatPermissionGrantSchema.clone().openapi('ChatPermissionGrant'))
+							.max(200),
+					}),
 				}),
 				'Remembered permissions',
 			),
