@@ -622,15 +622,16 @@ The browse API resolves an ID in the project tier before the organization tier.
 An organization integration is available from each project that inherits it.
 A project integration with the same name shadows the organization integration.
 
-Each request checks whether the integration is available before it reads the
-cache. Disabling or shadowing an integration therefore takes effect immediately.
-A new configuration version uses a new cache entry.
+Hub checks access before using cached metadata and again after reading
+namespaces, tables, or schemas from a provider. It discards results if you
+lose access or a project override takes effect during the read. If the
+connection revision changes, the API returns `409 CONFLICT`. Retry the
+request to read the current revision.
 
-Each replica can cache namespace and table lists for one minute and object-store root/object lists for 15 seconds.
-It can cache table schemas for five minutes. Searches, previews, tags, versions, content, failures,
-and authorization denials are not cached. Browse requests have per-user rate limits. The
-**Refresh** action bypasses the response cache, but it still uses the rate
-limit.
+Each replica can cache namespace and table lists for one minute, table schemas
+for five minutes, and object-store lists for 15 seconds. Hub skips caching for
+search results, previews, tags, versions, content, and errors. **Refresh**
+bypasses the cache and counts toward your rate limit.
 
 ## Using an integration in a notebook
 

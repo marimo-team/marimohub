@@ -114,13 +114,8 @@ const BROWSE_SCHEMA_TTL_MS = 300_000;
 const BROWSE_CACHE_MAX_ENTRIES = 1024;
 
 /**
- * A cache entry must not outlive the integration state it was computed from,
- * so every metadata request re-runs resolution (project-then-org, shadowing),
- * the enablement check, and the instance verdict BEFORE the cache is
- * consulted: a shadowed org head 404s and a disabled instance 422s even while
- * a hit is warm. The returned token keys the entry on the config version AND
- * `updated_at` — a rename bumps only the head, yet changes the snippet a
- * schema response embeds. Only the upstream catalog traffic is cached.
+ * Resolve shadowing and enablement even on cache hits. A rename changes the
+ * schema snippet and updated_at without creating a new config version.
  */
 async function assertBrowsable(
 	integrations: ProjectIntegrationsService,
@@ -279,16 +274,34 @@ interface BrowseResults {
 }
 type BrowseCache = LazyMap<string, { expiresAt: number; values: Partial<BrowseResults> }>;
 
+interface BrowseCacheOptions<K extends keyof BrowseResults> {
+	operation: K;
+	key: unknown[];
+	page?: Pick<BrowsePage, 'limit' | 'cursor'>;
+	ttlMs: number;
+	fresh?: boolean;
+}
+
+interface BrowseEndpointOptions<K extends keyof BrowseResults> extends BrowseCacheOptions<K> {
+	deps: ApiDeps;
+	pid: ProjectId;
+	iid: IntegrationId;
+	user: AuthUser;
+	stateToken: string;
+	budget?: IntegrationBudgetName;
+	load: () => Promise<BrowseResults[K]>;
+	observation?: { metrics: ApiDeps['metrics']; operation: string };
+	confirmAccess?: () => Promise<unknown>;
+}
+
 async function cachedBrowse<K extends keyof BrowseResults>(
 	cache: BrowseCache,
-	operation: K,
 	key: string,
-	ttlMs: number,
-	fresh: boolean,
+	options: BrowseEndpointOptions<K>,
 	charge: () => void,
-	load: () => Promise<BrowseResults[K]>,
-	observation?: { metrics: ApiDeps['metrics']; operation: string },
+	retireListing: () => void,
 ): Promise<BrowseResults[K]> {
+	const { operation, fresh = false, ttlMs, observation, confirmAccess } = options;
 	const record = (outcome: 'hit' | 'miss' | 'coalesced' | 'refresh') =>
 		observation?.metrics?.increment('object_browser.cache.requests', 1, {
 			operation: observation.operation,
@@ -302,21 +315,29 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 		return value;
 	}
 	if (hit) cache.delete(key);
-	// Every consumer of a miss pays its own budget BEFORE creating or joining
-	// the shared load: an exhausted user 429s alone (never poisoning the shared
-	// promise for others), and piggybacking on someone else's load is not free.
+	// Charge before joining so a rate-limited caller cannot fail the shared load.
 	charge();
 	// A fresh catalog lookup may discover revoked access. Do not fall back to the old entry.
-	if (fresh && (operation === 'namespaces' || operation === 'tables' || operation === 'schema'))
-		cache.delete(key);
+	if (fresh && confirmAccess) cache.delete(key);
 	const coalesced = !fresh && cache.hasPending(key);
 	record(coalesced ? 'coalesced' : fresh ? 'refresh' : 'miss');
-	const loaded = await cache.getOrLoad(
+	const pending = cache.getOrLoad(
 		key,
 		async () => {
 			const expiresAt = Date.now() + ttlMs;
 			const values: Partial<BrowseResults> = {};
-			values[operation] = await load();
+			try {
+				values[operation] = await options.load();
+			} catch (error) {
+				if (
+					(error instanceof ForbiddenError || error instanceof NotFoundError) &&
+					cache.isCurrentLoad(key, pending)
+				) {
+					retireListing();
+				}
+				throw error;
+			}
+			if (confirmAccess) await confirmAccess();
 			return { expiresAt, values };
 		},
 		{
@@ -327,30 +348,16 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 			},
 		},
 	);
+	const loaded = await pending;
+	// Callers sharing a cache key can have different credentials.
+	if (coalesced && confirmAccess) await confirmAccess();
 	const result = loaded.values[operation];
 	if (result === undefined) throw new Error('Mismatched browse cache operation');
 	return result;
 }
 
-interface BrowseCacheOptions<K extends keyof BrowseResults> {
-	operation: K;
-	key: unknown[];
-	page?: Pick<BrowsePage, 'limit' | 'cursor'>;
-	ttlMs: number;
-	fresh?: boolean;
-}
-
 async function browseEndpoint<K extends keyof BrowseResults>(
-	options: BrowseCacheOptions<K> & {
-		deps: ApiDeps;
-		pid: ProjectId;
-		iid: IntegrationId;
-		user: AuthUser;
-		stateToken: string;
-		budget?: IntegrationBudgetName;
-		load: () => Promise<BrowseResults[K]>;
-		observation?: { metrics: ApiDeps['metrics']; operation: string };
-	},
+	options: BrowseEndpointOptions<K>,
 ): Promise<BrowseResults[K]> {
 	const state = integrationBrowseState(options.deps);
 	const scope = JSON.stringify([
@@ -362,35 +369,21 @@ async function browseEndpoint<K extends keyof BrowseResults>(
 		options.operation,
 		...options.key,
 	]);
-	// Retiring the listing ID invalidates all page sizes and cursors at once.
-	// IDs must not be reused when a scope falls out of the bounded index.
-	const page = options.page;
-	const id = page && (state.listings.get(scope) ?? ++state.nextListingId);
-	const key = page ? JSON.stringify([id, page.limit, page.cursor]) : scope;
+	// Reusing an evicted ID could make a revoked result reachable again.
+	const { page } = options;
+	const id = options.confirmAccess
+		? (state.listings.get(scope) ?? ++state.nextListingId)
+		: undefined;
+	const key = id === undefined ? scope : JSON.stringify([id, page?.limit, page?.cursor]);
 	const charge = () => {
 		assertIntegrationBudget(options.deps, options.budget ?? 'browse', options.user.id);
 		if (id !== undefined) state.listings.set(scope, id);
 	};
-	const result = await cachedBrowse(
-		state.cache,
-		options.operation,
-		key,
-		options.ttlMs,
-		options.fresh ?? false,
-		charge,
-		options.load,
-		options.observation,
-	).catch((error: unknown) => {
-		if (
-			id !== undefined &&
-			(error instanceof ForbiddenError || error instanceof NotFoundError) &&
-			state.listings.peek(scope) === id
-		) {
-			state.listings.delete(scope);
-		}
-		throw error;
-	});
-	// A page started before a denial may complete after access has been restored.
+	const retireListing = () => {
+		if (id !== undefined && state.listings.peek(scope) === id) state.listings.delete(scope);
+	};
+	const result = await cachedBrowse(state.cache, key, options, charge, retireListing);
+	// A refresh can revoke access while a coalesced caller is rechecking its credentials.
 	if (id !== undefined && state.listings.peek(scope) !== id) throw new ForbiddenError();
 	return result;
 }
@@ -495,16 +488,10 @@ async function browseCatalogMetadata<K extends 'namespaces' | 'tables' | 'schema
 		stateToken,
 		budget: context.authorizedCatalog?.budget,
 		load: () => options.load(integrations),
+		confirmAccess: () => confirmCatalogAccess({ ...context, signal: undefined }, stateToken),
 	});
+	context.signal?.throwIfAborted();
 	if (result.cacheable !== false) return result;
-	// Recheck each caller after the shared read. Search checks once after traversal.
-	if (!context.authorizedCatalog) {
-		const current = await authorizeCatalogBrowse({
-			...context,
-			deps: withRequestMemo(context.deps),
-		});
-		if (stateToken !== current) throw new ConflictError('The connection changed. Try again.');
-	}
 	const data = { ...result };
 	delete data.cacheable;
 	return data;
@@ -539,7 +526,6 @@ export async function confirmCatalogAccess(
 	stateToken: string,
 	options: { preview?: boolean } = {},
 ) {
-	// Sampling and search can outlive the clearance resolved at dispatch.
 	const deps = withRequestMemo(context.deps);
 	const current = await catalogAccess({ ...context, deps }, options);
 	if (stateToken !== current.stateToken)

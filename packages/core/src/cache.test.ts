@@ -268,6 +268,7 @@ describe('LazyMap', () => {
 		const map = new LazyMap(() => pending.promise, { maxSize: 2 });
 		const loading = map.reload('a');
 		map.set('a', 'newer');
+		expect(map.isCurrentLoad('a', loading)).toBe(false);
 		pending.resolve('older');
 
 		expect(await loading).toBe('newer');
@@ -278,11 +279,15 @@ describe('LazyMap', () => {
 		const old = deferred<string>();
 		const fresh = deferred<string>();
 		const map = new LazyMap(() => old.promise, { maxSize: 2 });
-		const loading = map.get('a');
+		const loading = map.reload('a');
+		expect(map.isCurrentLoad('a', loading)).toBe(true);
 		const refreshing = map.getOrLoad('a', () => fresh.promise, { force: true });
 		expect(map.hasPending('a')).toBe(true);
+		expect(map.isCurrentLoad('a', loading)).toBe(false);
+		expect(map.isCurrentLoad('a', refreshing)).toBe(true);
 		fresh.resolve('fresh');
 		expect(await refreshing).toBe('fresh');
+		expect(map.isCurrentLoad('a', refreshing)).toBe(false);
 		old.resolve('old');
 		expect(await loading).toBe('fresh');
 		expect(map.getIfPresent('a')).toBe('fresh');
@@ -528,13 +533,22 @@ describe('StaleWhileRevalidateCache', () => {
 			ttl: () => ({ freshForMs: 10, staleForMs: 20 }),
 		});
 
-		await cache.get('a');
+		const cold = cache.get('a');
+		expect(cache.hasPending('a')).toBe(true);
+		expect(await cold).toBe('old');
+		const warm = cache.get('a');
+		expect(cache.hasPending('a')).toBe(false);
+		expect(await warm).toBe('old');
+
 		now = 30;
+		expect(cache.hasPending('a')).toBe(false);
 		const first = cache.get('a');
+		expect(cache.hasPending('a')).toBe(true);
 		const second = cache.get('a');
 		pending.resolve('new');
 
 		expect(await Promise.all([first, second])).toEqual(['new', 'new']);
+		expect(cache.hasPending('a')).toBe(false);
 		expect(load).toHaveBeenCalledTimes(2);
 	});
 
