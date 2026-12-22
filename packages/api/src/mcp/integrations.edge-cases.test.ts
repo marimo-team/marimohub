@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { ObjectBrowseError, UnavailableError, UserId } from '@marimo-hub/core';
 import type { BrowsePage, ObjectPreview } from '@marimo-hub/core';
 import { makeTestWif } from '../testing';
@@ -6,6 +7,13 @@ import { discoveryToolNames, setupDiscovery } from '../testing/integrationDiscov
 import { connectMcpClient, mcpPrincipal, mcpRequest } from '../testing/mcp';
 
 afterEach(() => vi.restoreAllMocks());
+
+async function waitForSharedLoad(capability: Mock, provider: Mock) {
+	await vi.waitFor(() => {
+		expect(capability).toHaveBeenCalledTimes(2);
+		expect(provider).toHaveBeenCalledOnce();
+	});
+}
 
 describe('MCP discovery edge cases', () => {
 	it('returns empty terminal pages and empty previews without treating them as errors', async () => {
@@ -461,6 +469,66 @@ describe('MCP discovery edge cases', () => {
 		);
 	});
 
+	it.each([true, false])(
+		'rejects both coalesced namespace reads when a project override shadows the provider (cacheable=%s)',
+		async (cacheable) => {
+			const { call, orgIntegrations, integrations, project, listNamespaces } =
+				await setupDiscovery();
+			const input = { kind: 'test_catalog', name: 'inherited', config: { token: 'fixture' } };
+			const inherited = await orgIntegrations.create(input, mcpPrincipal.id);
+			const capability = vi.spyOn(integrations, 'browseCapability');
+			const page = Promise.withResolvers<BrowsePage<string[]>>();
+			listNamespaces.mockImplementationOnce(() => page.promise);
+			const read = () => call('list_namespaces', { integration: inherited.id });
+			const pending = Promise.all([read(), read()]);
+			await waitForSharedLoad(capability, listNamespaces);
+			const override = await integrations.create(project.id, input, mcpPrincipal.id);
+			page.resolve({
+				items: [['before_override']],
+				next_cursor: null,
+				...(cacheable ? {} : { cacheable: false as const }),
+			});
+			const denied = { isError: true, structuredContent: { code: 'NOT_FOUND' } };
+			expect(await pending).toMatchObject([denied, denied]);
+			expect(await read()).toMatchObject(denied);
+			expect(listNamespaces).toHaveBeenCalledOnce();
+			await integrations.delete(project.id, override.id);
+			expect(await read()).toMatchObject({
+				structuredContent: { items: [['sales', 'eu.central']] },
+			});
+			expect(listNamespaces).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it.each([true, false])(
+		'shares a pending page and reuses only cacheable pages across cursors (cacheable=%s)',
+		async (cacheable) => {
+			const { call, integrations, listTables } = await setupDiscovery();
+			const capability = vi.spyOn(integrations, 'browseCapability');
+			const first = { items: ['orders'], next_cursor: 'next' };
+			const last = { items: ['customers'], next_cursor: null };
+			const page = Promise.withResolvers<BrowsePage<string>>();
+			const policy = cacheable ? {} : { cacheable: false as const };
+			listTables.mockImplementationOnce(() => page.promise);
+			const read = (cursor?: string) =>
+				call('list_tables', { namespace: ['sales'], limit: 1, cursor }).then(
+					(r) => r.structuredContent,
+				);
+			const pending = Promise.all([read(), read()]);
+			await waitForSharedLoad(capability, listTables);
+			page.resolve({ ...first, ...policy });
+			expect(await pending).toEqual([first, first]);
+			expect(capability).toHaveBeenCalledTimes(4);
+			for (const item of [last, first, last])
+				listTables.mockResolvedValueOnce({ ...item, ...policy });
+			expect(await read(first.next_cursor)).toEqual(last);
+			expect(await read()).toEqual(first);
+			expect(await read(first.next_cursor)).toEqual(last);
+			expect(listTables).toHaveBeenCalledTimes(cacheable ? 2 : 4);
+			expect(capability).toHaveBeenCalledTimes(cacheable ? 8 : 10);
+		},
+	);
+
 	it('invalidates warm organization metadata when a disabled project override shadows it', async () => {
 		const { call, orgIntegrations, integrations, project, listNamespaces } = await setupDiscovery();
 		const inherited = await orgIntegrations.create(
@@ -534,10 +602,7 @@ describe('MCP discovery edge cases', () => {
 		});
 		const other = call('list_namespaces');
 		try {
-			await vi.waitFor(() => {
-				expect(capability).toHaveBeenCalledTimes(2);
-				expect(listNamespaces).toHaveBeenCalledOnce();
-			});
+			await waitForSharedLoad(capability, listNamespaces);
 			controller.abort();
 			expect(await cancelled).toMatchObject({
 				isError: true,

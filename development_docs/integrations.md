@@ -348,9 +348,8 @@ browse operations resolve secrets. The adapter permits base-table previews only 
 Google Sheets and BigQuery share the guarded HTTP client and service-account
 authentication in `packages/database-browser-bigquery`, with separate token caches
 and scopes. Sheets maps grid tab titles to tables under `tabs`. Only previews read
-cells, including headers. Sheets metadata bypasses the server cache. Before returning
-it, Hub rechecks project access and the connection revision with a fresh request memo.
-A denied read clears the tab list and all cached starters for that connection.
+cells, including headers. Sheets metadata bypasses the server cache. A denied
+read clears the tab list and all cached starters for that connection.
 
 Databricks uses the guarded probe for OAuth M2M or a configured PAT.
 Connection tests and browsing use only Unity Catalog. After cost approval,
@@ -380,10 +379,22 @@ The API resolves a browse ID in the project tier before the organization tier.
 A project integration shadows an organization integration with the same name.
 Browse operations do not write to the bucket.
 
-Data and MCP share a per-replica catalog cache. A denied namespace or table
-listing invalidates all its page sizes and cursors for that user, project and
-integration version. Late responses cannot restore those pages. The cache holds
-up to 1,024 results and tracks up to 1,024 listing IDs.
+Data and MCP share a per-replica cache of up to 1,024 results and 1,024
+listing or schema IDs. A miss counts against each caller’s rate limit, even
+when callers share a provider read. Before caching or returning metadata,
+Hub rechecks access and the connection revision with a fresh request memo.
+This includes pages fetched during table search.
+
+A provider denial retires the ID for that user, project, and connection
+revision. This invalidates all page sizes and cursors for a listing, or all
+pending replies for a schema. A superseded read cannot evict a newer refresh.
+
+SQL completions and managed AI SQL share a separate five-minute schema cache.
+Each request checks `integration.manage`, SQL availability, and table access.
+A warm hit needs only that initial check. On a miss or expiry, the loader
+rechecks access and revision before storing the snapshot. Callers that join
+the load recheck their own access before using it. The schema endpoint sends
+`Cache-Control: no-store` so browsers cannot bypass these checks.
 
 S3 content routes are the raw-response exception to the JSON envelope on success. They authorize
 and resolve the integration before opening a stream, accept at most one byte range, set no-store and

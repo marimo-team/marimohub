@@ -2312,27 +2312,107 @@ LIMIT
 		expect(error.message).toBe('Catalog unavailable');
 	});
 
-	it('caches and coalesces bounded query-schema traversal', async () => {
+	function pauseSchemaRead(integrations: ProjectIntegrationsStore, cacheable = true) {
+		const gate = Promise.withResolvers<void>();
+		const schemas = vi.spyOn(integrations, 'browseTableSchema').mockImplementationOnce(async () => {
+			await gate.promise;
+			return {
+				columns: [{ name: 'private', type: 'long', nullable: false }],
+				snippet: 'original',
+				...(cacheable ? {} : { cacheable: false as const }),
+			};
+		});
+		return { schemas, release: gate.resolve };
+	}
+
+	it('discards shared SQL metadata shadowed during the last column read', async () => {
 		const pid = await createProject();
-		const created = await createBrowsable(pid);
+		const inherited = await deps.orgIntegrations.create(
+			{ kind: 'browsy', name: 'warehouse', config: { token: 'small-catalog' } },
+			ACTOR,
+		);
 		const generateSql = vi.fn(async () => 'SELECT 1');
 		const { query, integrations } = queryApi({ generateSql });
+		const base = `/projects/${pid}/integrations/${inherited.id}/browse/query`;
+		const read = () => query('GET', `${base}/schema`);
+		const lookup = vi.spyOn(integrations, 'browseCapability');
+		const { schemas, release } = pauseSchemaRead(integrations);
+		const pending = Promise.all([
+			read(),
+			read(),
+			query('POST', `${base}/generate`, { mode: 'generate', instruction: 'Show rows' }),
+		]);
+		await vi.waitFor(() => {
+			expect(lookup).toHaveBeenCalledTimes(3);
+			expect(schemas).toHaveBeenCalledOnce();
+		});
+		const override = await createBrowsable(pid, 'warehouse');
+		release();
+		for (const response of await pending) await expectError(response, 404, 'NOT_FOUND');
+		expect(generateSql).not.toHaveBeenCalled();
+		await expectOk(await request('DELETE', `/projects/${pid}/integrations/${override.id}`));
+		const schema = await expectOk(await read(), 'integrations.project.browse.query-schema');
+		expect(schema.tables[0].columns[0].name).toBe('sales_id');
+		expect(schemas).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		['role', 403, 'FORBIDDEN'],
+		['revision', 409, 'CONFLICT'],
+	] as const)('rejects SQL metadata on an in-flight %s change', async (change, status, code) => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'lake', { token: 'small-catalog' });
+		const manager = uid('sql-manager');
+		const members = `/projects/${pid}/members`;
+		await expectOk(await request('POST', members, { user_id: manager, role: 'manager' }), 201);
+		const { query, integrations } = queryApi({ userId: manager });
+		const base = `/projects/${pid}/integrations/${created.id}`;
+		vi.spyOn(integrations, 'browseTableSchema').mockImplementationOnce(async () => {
+			if (change === 'role') {
+				await expectOk(await request('PUT', `${members}/${manager}`, { role: 'editor' }));
+			} else {
+				await expectOk(await request('PATCH', base, { name: 'renamed' }));
+			}
+			return { columns: [], snippet: '' };
+		});
+		await expectError(await query('GET', `${base}/browse/query/schema`), status, code);
+	});
+
+	it('caches and coalesces bounded query-schema traversal', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'lake', { token: 'small-catalog' });
+		const generateSql = vi.fn(async () => 'SELECT 1');
+		const { query, integrations } = queryApi({ generateSql });
+		const capability = vi.spyOn(integrations, 'browseCapability');
+		const { schemas, release } = pauseSchemaRead(integrations);
 		const browseNamespaces = vi.spyOn(integrations, 'browseNamespaces');
 		const base = `/projects/${pid}/integrations/${created.id}/browse/query`;
 		const url = `${base}/schema`;
 
-		const [first, coalesced] = await Promise.all([query('GET', url), query('GET', url)]);
+		const pending = Promise.all([query('GET', url), query('GET', url)]);
+		await vi.waitFor(() => {
+			expect(capability).toHaveBeenCalledTimes(2);
+			expect(schemas).toHaveBeenCalledOnce();
+		});
+		release();
+		const [first, coalesced] = await pending;
+		expect(capability).toHaveBeenCalledTimes(4);
+		expect(first.headers.get('cache-control')).toBe('no-store');
 		const schema = await expectOk(first, 'integrations.project.browse.query-schema');
 		expect(schema.counts.tables).toBe(schema.tables.length);
 		expect(schema.counts.discovered_tables).toBeGreaterThanOrEqual(schema.tables.length);
 		await expectOk(coalesced);
 		const callsAfterMiss = browseNamespaces.mock.calls.length;
 		expect(callsAfterMiss).toBeGreaterThan(0);
+		capability.mockClear();
 		await expectOk(await query('GET', url));
+		expect(capability).toHaveBeenCalledOnce();
 		await expectOk(
 			await query('POST', `${base}/generate`, { mode: 'generate', instruction: 'Show rows' }),
 		);
 		expect(generateSql).toHaveBeenCalledOnce();
+		expect(capability).toHaveBeenCalledTimes(2);
+		expect(schemas).toHaveBeenCalledOnce();
 		expect(browseNamespaces).toHaveBeenCalledTimes(callsAfterMiss);
 	});
 
@@ -2996,7 +3076,8 @@ LIMIT
 		const asEditor = createTestApi({ bucket, userId: editor, deps }).request;
 		const base = `/projects/${pid}/integrations/${created.id}`;
 		const list = deps.integrations.browseTables.bind(deps.integrations);
-		vi.spyOn(deps.integrations, 'browseTables').mockImplementationOnce(async (...args) => {
+		const tables = vi.spyOn(deps.integrations, 'browseTables');
+		tables.mockImplementationOnce(async (...args) => {
 			const page = await list(...args);
 			if (change === 'role') {
 				await expectOk(
@@ -3010,7 +3091,146 @@ LIMIT
 		});
 		const response = await asEditor('GET', `${base}/browse/tables/search?q=sales&namespace=sales`);
 		await expectError(response, status, code);
+		if (change === 'role') {
+			await expectOk(
+				await request('PUT', `/projects/${pid}/members/${editor}`, { role: 'editor' }),
+			);
+			await expectOk(await asEditor('GET', `${base}/browse/tables?namespace=sales`));
+			expect(tables).toHaveBeenCalledTimes(2);
+		}
 	});
+
+	it('rejects a cacheable schema when the connection changes during the read', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const base = `/projects/${pid}/integrations/${created.id}`;
+		const url = `${base}/browse/schema?namespace=sales&table=orders`;
+		const read = deps.integrations.browseTableSchema.bind(deps.integrations);
+		vi.spyOn(deps.integrations, 'browseTableSchema').mockImplementationOnce(async (...args) => {
+			const schema = await read(...args);
+			await expectOk(await request('PATCH', base, { name: 'renamed' }));
+			return schema;
+		});
+		await expectError(await request('GET', url), 409, 'CONFLICT');
+		expect(await expectOk(await request('GET', url))).toMatchObject({
+			snippet: 'load renamed:sales.orders',
+		});
+	});
+
+	it.each(['provider denial', 'access denial', 'success'])(
+		'keeps a newer table refresh after a late %s',
+		async (outcome) => {
+			const pid = await createProject();
+			const created = await createBrowsable(pid);
+			const url = `/projects/${pid}/integrations/${created.id}/browse/tables?namespace=sales`;
+			const refreshed = { items: ['sales'], next_cursor: null };
+			const refresh = async () => {
+				expect(await expectOk(await request('GET', `${url}&fresh=true`))).toEqual(refreshed);
+			};
+			const tables = vi.spyOn(deps.integrations, 'browseTables');
+			tables.mockImplementationOnce(async () => {
+				if (outcome === 'access denial') {
+					vi.spyOn(deps.integrations, 'browseCapability').mockImplementationOnce(async () => {
+						await refresh();
+						throw new ForbiddenError();
+					});
+				} else {
+					await refresh();
+					if (outcome === 'provider denial') throw new ForbiddenError();
+				}
+				return { items: ['old'], next_cursor: null };
+			});
+			const response = await request('GET', url);
+			if (outcome === 'success') expect(await expectOk(response)).toEqual(refreshed);
+			else await expectError(response, 403, 'FORBIDDEN');
+			expect(await expectOk(await request('GET', url))).toEqual(refreshed);
+			expect(tables).toHaveBeenCalledTimes(2);
+		},
+	);
+
+	it.each([true, false])(
+		'discards a late schema after a denied refresh (cacheable=%s)',
+		async (cacheable) => {
+			const pid = await createProject();
+			const created = await createBrowsable(pid);
+			const url = `/projects/${pid}/integrations/${created.id}/browse/schema?namespace=sales&table=orders`;
+			const schemas = vi.spyOn(deps.integrations, 'browseTableSchema');
+			schemas
+				.mockImplementationOnce(async () => {
+					await expectError(await request('GET', `${url}&fresh=true`), 403, 'FORBIDDEN');
+					return {
+						columns: [],
+						snippet: 'stale',
+						...(cacheable ? {} : { cacheable: false as const }),
+					};
+				})
+				.mockRejectedValueOnce(new ForbiddenError());
+			await expectError(await request('GET', url), 403, 'FORBIDDEN');
+			expect(await expectOk(await request('GET', url))).toMatchObject({
+				snippet: 'load lake:sales.orders',
+			});
+			expect(schemas).toHaveBeenCalledTimes(3);
+		},
+	);
+
+	it.each([true, false])(
+		'rejects a coalesced schema if a refresh denies access during its final check (cacheable=%s)',
+		async (cacheable) => {
+			const pid = await createProject();
+			const created = await createBrowsable(pid);
+			const url = `/projects/${pid}/integrations/${created.id}/browse/schema?namespace=sales&table=orders`;
+			const read = () => request('GET', url);
+			const check = deps.integrations.browseCapability.bind(deps.integrations);
+			const capability = vi.spyOn(deps.integrations, 'browseCapability');
+			const { schemas, release } = pauseSchemaRead(deps.integrations, cacheable);
+			schemas.mockRejectedValueOnce(new ForbiddenError());
+			const pending = Promise.all([read(), read()]);
+			await vi.waitFor(() => {
+				expect(capability).toHaveBeenCalledTimes(2);
+				expect(schemas).toHaveBeenCalledOnce();
+			});
+			capability.mockImplementationOnce(check).mockImplementationOnce(async (...args) => {
+				const allowed = await check(...args);
+				await expectError(await request('GET', `${url}&fresh=true`), 403, 'FORBIDDEN');
+				return allowed;
+			});
+			release();
+			const responses = await pending;
+			const [first, follower] = responses.sort((a, b) => a.status - b.status);
+			await expectOk(first);
+			await expectError(follower, 403, 'FORBIDDEN');
+			expect(await expectOk(await read())).toMatchObject({ snippet: 'load lake:sales.orders' });
+			expect(schemas).toHaveBeenCalledTimes(3);
+		},
+	);
+
+	it.each(['pending', 'uncacheable'])(
+		'allows an authorized schema read during a %s refresh',
+		async (mode) => {
+			const pid = await createProject();
+			const created = await createBrowsable(pid);
+			const url = `/projects/${pid}/integrations/${created.id}/browse/schema?namespace=sales&table=orders`;
+			const { schemas, release } = pauseSchemaRead(deps.integrations);
+			const finishRefresh = Promise.withResolvers<void>();
+			schemas.mockImplementationOnce(async () => {
+				if (mode === 'pending') await finishRefresh.promise;
+				return { columns: [], snippet: 'refreshed', cacheable: false };
+			});
+			const pending = request('GET', url);
+			await vi.waitFor(() => expect(schemas).toHaveBeenCalledOnce());
+			const refresh = request('GET', `${url}&fresh=true`);
+			if (mode === 'uncacheable') await refresh;
+			else await vi.waitFor(() => expect(schemas).toHaveBeenCalledTimes(2));
+			release();
+			try {
+				expect(await expectOk(await pending)).toMatchObject({ snippet: 'original' });
+			} finally {
+				finishRefresh.resolve();
+			}
+			expect(await expectOk(await refresh)).toMatchObject({ snippet: 'refreshed' });
+			expect(schemas).toHaveBeenCalledTimes(2);
+		},
+	);
 
 	it('keeps exact identities through the query limit and omits oversized hits without clipping them', async () => {
 		const pid = await createProject();

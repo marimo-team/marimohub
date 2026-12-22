@@ -313,6 +313,12 @@ export class LazyMap<K, V> {
 		return this.pending.has(key);
 	}
 
+	/** Compare the promise returned by getOrLoad or reload before applying load-specific side effects. */
+	isCurrentLoad(key: K, load: Promise<V>): boolean {
+		const pending = this.pending.get(key);
+		return pending?.promise === load && !pending.state.superseded;
+	}
+
 	set(key: K, value: V): void {
 		const pending = this.pending.get(key);
 		if (pending) pending.state.superseded = true;
@@ -388,6 +394,10 @@ export class StaleWhileRevalidateCache<K, V> {
 			case 'expired':
 				return (await this.entries.reload(key, timed ? { load: timed } : {})).value;
 		}
+	}
+
+	hasPending(key: K): boolean {
+		return this.entries.hasPending(key);
 	}
 
 	getIfPresent(key: K): V | undefined {

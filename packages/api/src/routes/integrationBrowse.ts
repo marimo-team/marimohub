@@ -1,3 +1,4 @@
+import { withRequestMemo } from '../requestMemo';
 import { SearchResponse } from '../search/schema';
 import {
 	findNotebooksUsingTable,
@@ -299,7 +300,7 @@ const browseNamespaces = createRoute({
 			'Namespaces, with upstream pagination passed through',
 		),
 		...commonErrors(),
-		...errorResponses(400, 403, 404, 429),
+		...errorResponses(400, 403, 404, 409, 429),
 	},
 });
 
@@ -319,7 +320,7 @@ const browseTables = createRoute({
 			'Table names, with upstream pagination passed through',
 		),
 		...commonErrors(),
-		...errorResponses(400, 403, 404, 429),
+		...errorResponses(400, 403, 404, 409, 429),
 	},
 });
 
@@ -372,7 +373,7 @@ const browseTableSchema = createRoute({
 			'Column names, types, and partitioning',
 		),
 		...commonErrors(),
-		...errorResponses(403, 404, 429),
+		...errorResponses(403, 404, 409, 429),
 	},
 });
 
@@ -539,7 +540,7 @@ const getDataQuerySchema = createRoute({
 			'Bounded table and column schema for SQL tools',
 		),
 		...commonErrors(),
-		...errorResponses(403, 404, 429),
+		...errorResponses(403, 404, 409, 429),
 	},
 });
 
@@ -1084,11 +1085,12 @@ const querySchemaCache = new StaleWhileRevalidateCache<
 });
 
 async function loadQuerySchema(
-	{ deps, user, pid, iid }: IntegrationBrowseContext,
+	context: IntegrationBrowseContext,
 	integrations: ProjectIntegrationsService,
 	budget: 'browse' | 'aiQuery',
 	focus: QuerySchemaFocus = {},
 ) {
+	const { deps, user, pid, iid } = context;
 	assertIntegrationBudget(deps, budget, user.id);
 	const { capability, dialect } = await requireQueryCapability(integrations, pid, iid);
 	const { tables } = capability.surfaces;
@@ -1106,11 +1108,25 @@ async function loadQuerySchema(
 		focus.focus_namespace ?? null,
 		focus.focus_table ?? null,
 	]);
-	const snapshot = await querySchemaCache.get(schemaKey, () =>
-		collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
+	const confirm = async () => {
+		const authorized = await authorizeDataQuery({ ...context, deps: withRequestMemo(deps) });
+		const { capability: current } = await requireQueryCapability(authorized, pid, iid);
+		if (!current.surfaces.tables?.available) throw new NotFoundError('SQL schema is unavailable');
+		if (
+			current.current_version !== capability.current_version ||
+			current.updated_at !== capability.updated_at
+		)
+			throw new ConflictError('The connection changed. Try again.');
+	};
+	const coalesced = querySchemaCache.hasPending(schemaKey);
+	const snapshot = await querySchemaCache.get(schemaKey, async () => {
+		const collected = await collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
 			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
-		),
-	);
+		);
+		await confirm();
+		return collected;
+	});
+	if (coalesced) await confirm();
 	return { snapshot, dialect, integrationKind: capability.integration_kind };
 }
 
@@ -1502,7 +1518,7 @@ app.openapi(inspectDataFile, async (c) => {
 });
 
 app.openapi(getDataQuerySchema, async (c) => {
-	c.header('Cache-Control', 'private, max-age=300');
+	c.header('Cache-Control', 'no-store');
 	const context = browseContext(c, c.req.valid('param'));
 	const integrations = await authorizeDataQuery(context);
 	if (context.deps.dataBrowser?.query !== true) {
