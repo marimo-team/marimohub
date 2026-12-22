@@ -35,21 +35,13 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` watches the TypeScript server and runs it with the Vite web app in
-parallel. It skips the production server build. The local stack uses:
+Open `http://localhost:5175` to try the sample templates,
+browser editor, and scripted project chat. For live data previews and SQL,
+start `pnpm dev:services` with Docker before running `pnpm dev`.
 
-- `memory` storage, which is non-durable
-- `workspace` capture for local editor files between sessions
-- `local` compute, which starts `uv run marimo edit`
-- `dev` auth, which signs everyone in as a fixed local super admin
-- integrations and metadata browsing, with a welcome notebook and sample environment
-
-Set `MARIMOHUB_DEV_PERSIST=true` to keep local state in the Git-ignored
-`.context/dev-storage` directory. Run `pnpm dev:reset` after stopping the dev
-stack to clear it.
-
-See [Testing locally](./docs/testing-locally.md) for the full local path and the
-production swaps for each backend.
+The dev stack signs you in as a local super admin. Local kernels run on your
+machine. Storage resets on restart unless you set `MARIMOHUB_DEV_PERSIST=true`.
+See [Testing locally](./docs/testing-locally.md) for details.
 
 ## Deploy it
 

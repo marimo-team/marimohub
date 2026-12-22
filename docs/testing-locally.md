@@ -4,173 +4,85 @@ description: Clone and run the full marimohub development stack locally, then ve
 
 # Testing locally
 
-Run marimohub on your machine with no external services. This is the fastest way
-to evaluate the app and test changes before wiring real storage, compute, and
-auth providers.
-
-For container-based evaluation, use the [Docker Compose
-example](https://github.com/marimo-team/marimohub/tree/main/examples/docker-compose/local-compute).
-It uses persistent filesystem storage, kernels inside the hub container, and dev
-authentication. The development stack below defaults to memory storage.
-
-## Prerequisites
-
-- Node >= 24.11
-- pnpm 10.34.5
-- `uv` and Python, required only when you start local kernels
-
-Check the installed versions:
-
-```bash
-node --version
-pnpm --version
-uv --version
-python3 --version
-```
+Run the Hub with Node >= 24.11 and pnpm 10.34.5. Install `uv` and Python
+only if you want local kernels. For a containerized Hub, see the
+[Docker Compose example](https://github.com/marimo-team/marimohub/tree/main/examples/docker-compose/local-compute).
 
 ## Run the dev stack
 
-Clone the repository if you do not already have a checkout, then run from its
-root:
+Run these commands from the repository root.
 
 ```bash
-git clone https://github.com/marimo-team/marimohub.git
-cd marimohub
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` watches the TypeScript server and runs it with the Vite web server in
-parallel. It skips the production server build. The development entrypoint sets:
+Open `http://localhost:5175` and select **My Project**.
+Vite proxies `/api` to the server at `127.0.0.1:3000`. Both watch for changes.
 
-```bash
-MARIMOHUB_STORAGE_BACKEND=memory
-MARIMOHUB_ALLOW_EPHEMERAL_STORAGE=true
-MARIMOHUB_PERSIST_WORKSPACE=workspace
-MARIMOHUB_COMPUTE_BACKEND=local
-MARIMOHUB_AUTH_BACKEND=dev
-MARIMOHUB_SUPER_ADMINS=user@localhost
-MARIMOHUB_INTEGRATIONS=on
-MARIMOHUB_INTEGRATIONS_PROBE=private
-MARIMOHUB_DATA_BROWSER=full
-MARIMOHUB_DATA_PREVIEW_IMAGE=ghcr.io/marimo-team/marimo-sandbox:latest
-```
-
-Local development generates an encryption key for inline secrets. With
-`MARIMOHUB_DEV_PERSIST=true`, it saves the key in `.context/dev-secrets-kek`.
-To supply your own key, set either `MARIMOHUB_SECRETS_KEK` or `MARIMOHUB_SECRETS_KEK_FILE`.
-Keep the same key across restarts to decrypt stored secrets.
-
-Startup is ready when the `server` process is listening on port `3000` and the
-`web` process prints a Vite local URL on port `5175`. The server owns the API;
-the web dev server proxies `/api` requests to it.
-
-The development API binds to `127.0.0.1` because development authentication
-grants every request a fixed super-admin identity. Set `DEV_HOST` only when you
-intend to expose that identity to other clients; a non-loopback value prints a
-warning. For example, `DEV_HOST=0.0.0.0 pnpm dev` accepts connections on every
-interface.
-
-`PORT` overrides the API port and `WEB_PORT` overrides the Vite port. For
-parallel worktrees, set `DEV_PORT_BASE`; the API uses that port and the web app
-uses the next port. Explicit `PORT` and `WEB_PORT` values take precedence:
-
-```bash
-DEV_PORT_BASE=4100 pnpm dev
-```
-
-## What the local backends mean
-
-| Part    | Local backend           | Production swap                                                         |
-| ------- | ----------------------- | ----------------------------------------------------------------------- |
-| Storage | `memory`, volatile      | CAIOS, S3, GCS, Azure, or R2 -> [Storage](./storage.md)                 |
-| Compute | `local`, host process   | CoreWeave, Modal, Kubernetes, Docker, Podman -> [Compute](./compute.md) |
-| Auth    | `dev`, fixed local user | OIDC, trusted SSO proxy, or Cloudflare Access -> [Auth](./auth.md)      |
-
-By default, state is held in memory and disappears on restart. The stack starts
-kernels on your machine, signs every request in as a fixed super admin, enables
-integrations and the full data browser (metadata, file previews, and DuckDB-Wasm
-SQL), and seeds a welcome notebook plus an org-wide `local-development`
-environment. Browsing real data requires a live service; start one with
-`pnpm dev:services` below. None of this changes deployed defaults.
-
-To keep projects and notebooks across restarts, opt into filesystem storage:
-
-```bash
-MARIMOHUB_DEV_PERSIST=true pnpm dev
-```
-
-This stores local state in `.context/dev-storage`, which is ignored by Git. Stop
-the dev stack before clearing it:
-
-```bash
-pnpm dev:reset
-```
+- **New Notebook → From template** offers a regional dashboard, a SQLite sales
+  report, and a JSON Lines event explorer. Each includes its sample data.
+- **Edit in browser** runs Python in the [hosted editor](#test-browser-compute-locally).
+- In **Chat**, try “Explore this project” or “Create a notebook”. Scripted
+  replies use real Hub tools and approvals without an API key. Type `/` to
+  select a skill. The script follows the first selected skill by name.
+- **Integrations** includes the `local-development` environment, custom report
+  typography, and an editable `analytics-playbook` with two project skills.
 
 ## Local data services
 
-Data features need something to browse. With Docker installed, start a local
-S3-compatible object store and an Iceberg REST catalog:
+For live previews and queries in **Data**, start Docker and run
+`pnpm dev:services` before starting or restarting `pnpm dev`. The Hub adds
+each connection that passes its startup check.
 
-```bash
-pnpm dev:services
-```
+| Connection        | Service               | Try it                                                                                     |
+| ----------------- | --------------------- | ------------------------------------------------------------------------------------------ |
+| `sales-warehouse` | PostgreSQL on 15432   | Query `SELECT * FROM monthly_sales ORDER BY month` or ask Chat to “Compare monthly sales”. |
+| `sample-files`    | MinIO on 19000        | Browse `samples/` for CSV, JSON Lines, and Parquet files.                                  |
+| `product-events`  | Iceberg REST on 18181 | Open `demo.events` or ask Chat to “Inspect events”.                                        |
 
-This runs `scripts/dev-services/compose.yaml`:
+The local stack enables plaintext PostgreSQL connections. The
+MinIO console at `http://localhost:19001` uses `minioadmin` for both fields.
+Stop the containers with `pnpm dev:services:down`. MinIO data survives in a
+named volume.
 
-- MinIO on `http://localhost:19000`, with a web console on
-  `http://localhost:19001` (log in with `minioadmin` / `minioadmin`).
-- An Apache Iceberg REST catalog on `http://localhost:18181`, storing table data
-  in the MinIO `warehouse` bucket.
+## Local settings
 
-Seed containers create a `dev-data` bucket with sample files and an empty
-`demo.events` Iceberg table. When these endpoints respond at startup, `pnpm dev`
-seeds two org integrations: `local-minio` (S3) and `local-iceberg`
-(Iceberg REST). Start the services before the dev stack, or restart `pnpm dev`
-after they are up. Set `MARIMOHUB_DEV_SERVICES=off` to skip the probe.
+`pnpm dev` signs every request in as the super admin `user@localhost`.
+Keep the default loopback binding unless you intend to expose that access
+to other clients through `DEV_HOST`.
 
-Stop the services with `pnpm dev:services:down`. Object data survives restarts
-in a named Docker volume; remove it with
-`docker compose -f scripts/dev-services/compose.yaml down -v`.
+Set overrides in `apps/server/.env` or on the command line. Pass port overrides
+on the command line so Vite and the API agree.
 
-## Run the server manually
+| Setting                      | Effect                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `DEV_PORT_BASE=4100`         | Run the API on 4100 and Vite on 4101. Explicit `PORT` and `WEB_PORT` take precedence.                |
+| `MARIMOHUB_DEV_PERSIST=true` | Keep state in `.context/dev-storage` across restarts. The default in-memory store resets on restart. |
+| `MARIMOHUB_DEV_SERVICES=off` | Skip local data service checks.                                                                      |
+| `MARIMOHUB_AI_BACKEND`       | Use a configured AI backend, or set `none` to disable scripted chat.                                 |
+| `MARIMOHUB_SKILLS_DIR`       | Replace the three built-in skills from `scripts/dev-services/skills`.                                |
 
-The root `pnpm dev` script loads `apps/server/.env` when that file exists. Copy
-the example when you want persistent local overrides:
-
-```bash
-cp apps/server/.env.example apps/server/.env
-```
-
-The development entrypoint overrides storage, compute, auth, access, and feature
-values. The file can set other values such as `MARIMOHUB_DEV_PERSIST=true`.
-Set port overrides on the root command so the server and web proxy receive the
-same values.
+Persistent storage uses an encryption key in `.context/dev-secrets-kek` unless
+you supply `MARIMOHUB_SECRETS_KEK` or `MARIMOHUB_SECRETS_KEK_FILE`. Keep the
+same key to read stored secrets. To clear local state, stop the Hub and run
+`pnpm dev:reset`.
 
 ## Validate the local run
-
-In another terminal, check the unauthenticated health endpoint:
 
 ```bash
 curl --fail --silent http://localhost:3000/api/health
 ```
 
-The expected response is `{"status":"ok"}`. Then:
-
-1. Open `http://localhost:5175`.
-2. Open the seeded welcome notebook, or create a project and notebook.
-3. Start a kernel. If `uv` and Python are unavailable, stop after step 2.
-4. Stop and restart `pnpm dev`.
-
-Projects disappear after restart when you use the default memory storage. That
-is expected. Set `MARIMOHUB_DEV_PERSIST=true` for durable local state. Use a
-production storage configuration in a deployed environment.
+Expect `{"status":"ok"}`. Open the welcome notebook and run it in the browser
+or start a local kernel.
 
 ## Test browser compute locally
 
-To try [browser compute](./browser-runtime.md) without wildcard DNS or TLS,
-install `uv` and run the following from the repository root after installing
-the workspace dependencies.
+By default, [browser compute](./browser-runtime.md) loads the hosted editor
+from `https://{id}.wasm.marimo.app/` with a fresh origin per launch.
+Set `MARIMOHUB_BROWSER_RUNTIME_URL=` to disable it. To test your own
+editor build, run these commands with `uv` installed.
 
 ```bash
 pnpm wasm:build

@@ -1,11 +1,22 @@
 name: marimohub-dev-services
 
-# Optional local data services for `pnpm dev`: an S3-compatible object store
-# (MinIO) and an Iceberg REST catalog backed by it. Start with
-# `pnpm dev:services`; the dev server probes these endpoints at startup and
-# seeds matching org integrations when they respond (apps/server/src/devSetup.ts).
-
 services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: analytics
+      POSTGRES_PASSWORD: local-demo
+    ports:
+      - '127.0.0.1:15432:5432'
+    volumes:
+      - ./seed/demo.sql:/docker-entrypoint-initdb.d/demo.sql:ro
+      - ./seed/data:/samples:ro
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   minio:
     # RELEASE.2025-04-22T22-12-26Z retains the dev console used here.
     image: &minio-image ghcr.io/marimo-team/marimohub-minio@sha256:2e0f6a2b25003b5498ee044fe80d95114d3fd4f6da2408f359fc111e901e2470
