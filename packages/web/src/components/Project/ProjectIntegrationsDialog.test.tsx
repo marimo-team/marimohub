@@ -1,11 +1,20 @@
 import type { ReactNode } from 'react';
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom';
+import { ducklake } from '../../../../core/src/services/integrations/kinds/ducklake';
+import { duckdbHttp } from '../../../../core/src/services/integrations/kinds/duckdbHttp';
+import { sqlserver } from '../../../../core/src/services/integrations/kinds/sqlserver';
+import { KEEP_SECRET } from '@/components/form/schema-form';
+import { IntegrationEditor } from './IntegrationEditor';
+import { IntegrationEditorGuard } from './IntegrationEditorGuard';
+import { otlpLogs } from '../../../../core/src/services/integrations/kinds/logging';
+import { snowflake } from '../../../../core/src/services/integrations/kinds/snowflake';
 import { agentContext } from '../../../../core/src/services/integrations/kinds/agentContext';
 import { icebergRest } from '../../../../core/src/services/integrations/kinds/icebergRest';
 import { IntegrationRegistry } from '../../../../core/src/services/integrations/registry';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { Toaster } from 'sonner';
+import { toast, Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
 import { projectKeys } from '@/api/queryKeys';
@@ -186,6 +195,20 @@ function notFound() {
 	);
 }
 
+function staleVersion() {
+	return Response.json(
+		{ success: false, error: { code: 'PRECONDITION_FAILED', message: 'Stale version' } },
+		{ status: 412 },
+	);
+}
+
+function rateLimited(retryAfter?: string) {
+	return Response.json(
+		{ success: false, error: { code: 'RESOURCE_EXHAUSTED', message: 'Too many requests' } },
+		{ status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} },
+	);
+}
+
 function serverError() {
 	return Response.json(
 		{ success: false, error: { code: 'INTERNAL', message: 'boom' } },
@@ -194,12 +217,16 @@ function serverError() {
 }
 
 interface FetchOpts {
+	probe?: () => Response | Promise<Response>;
+	superAdmin?: boolean;
+	dataAvailable?: boolean;
 	versions?: () => Response;
 	inheritedSettings?: () => Promise<Response> | Response;
 	kinds: IntegrationKind[] | null | 'error';
 	entries: IntegrationEntry[] | null | 'error';
 	details?: Record<string, IntegrationDetail>;
 	patchError?: boolean | (() => Response);
+	patch?: () => Promise<Response>;
 	orgEntries?: IntegrationEntry[];
 	/** A second project offered by the copy picker. */
 	sourceProject?: { id: string; name: string; your_role: string; entries: IntegrationEntry[] };
@@ -213,12 +240,16 @@ interface FetchOpts {
 
 /** Routes the dialog's list, detail, and probe requests through one mock. */
 function makeFetch({
+	probe,
+	superAdmin = false,
+	dataAvailable = false,
 	versions,
 	inheritedSettings,
 	kinds,
 	entries,
 	details = {},
 	patchError = false,
+	patch,
 	orgEntries = [],
 	sourceProject,
 	pagedProjects = false,
@@ -241,6 +272,9 @@ function makeFetch({
 		const headers = Object.fromEntries(new Headers(init?.headers).entries());
 		if (method !== 'GET') calls.push({ url, method, body, headers });
 
+		if (url.endsWith('/api/v1/me')) return ok({ is_super_admin: superAdmin });
+		if (url.endsWith('/api/v1/capabilities'))
+			return ok({ data_browser: { available: dataAvailable, query: dataAvailable } });
 		if (url.includes('/versions?include_skills=true')) return versions?.() ?? notFound();
 		if (url.includes('/api/v1/integrations/kinds')) {
 			if (kinds === 'error') return serverError();
@@ -281,7 +315,7 @@ function makeFetch({
 			return inheritedSettings?.() ?? notFound();
 		}
 		if (url.includes(`/projects/${PID}/integrations/test`) && method === 'POST') {
-			return ok({ ok: true, latency_ms: 5 });
+			return probe?.() ?? ok({ ok: true, latency_ms: 5 });
 		}
 		if (url.includes(`/projects/${PID}/integrations/query-readiness`) && method === 'POST') {
 			return ok([
@@ -365,6 +399,7 @@ function makeFetch({
 					: notFound();
 			}
 			if (method === 'PATCH') {
+				if (patch) return patch();
 				if (patchError) return typeof patchError === 'function' ? patchError() : serverError();
 				const enabled = body?.enabled;
 				if (typeof enabled === 'boolean' && Array.isArray(currentEntries)) {
@@ -409,12 +444,13 @@ function makeFetch({
 function setup(
 	overrides: Partial<React.ComponentProps<typeof ProjectIntegrationsPanel>> = {},
 	fetchOpts: FetchOpts = { kinds: [postgresKind, customEnvKind], entries: [] },
+	path = `/projects/${PID}/integrations`,
 ) {
 	const calls = makeFetch(fetchOpts);
 	const client = createTestQueryClient();
 	const wrapper = ({ children }: { children: ReactNode }) => (
 		<QueryClientProvider client={client}>
-			{children}
+			<MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
 			<Toaster />
 		</QueryClientProvider>
 	);
@@ -852,13 +888,101 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		},
 	};
 
-	async function openEditor(options: Partial<Pick<FetchOpts, 'kinds' | 'patchError'>> = {}) {
+	async function openEditor(
+		options: Partial<Pick<FetchOpts, 'kinds' | 'patchError' | 'probe'>> = {},
+	) {
 		const user = setupUser();
 		const details = { i_1: detail };
 		const result = setup({}, { kinds: [secretKind], entries: [entry()], details, ...options });
 		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
 		return { ...result, user, details };
 	}
+
+	it('retains edits and stored secrets after a failed probe and a stale save', async () => {
+		const { user, calls } = await openEditor({
+			kinds: [{ ...secretKind, supports_test: true }],
+			probe: () => ok({ ok: false, details: 'Host unreachable' }),
+			patchError: staleVersion,
+		});
+		const host = await screen.findByLabelText('Host');
+		await user.type(host, '-draft');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByRole('alert')).toHaveTextContent('Host unreachable');
+		expect(host).toHaveValue('db.internal-draft');
+		expect(screen.getByText(/\(set\)/)).toBeVisible();
+		await user.click(screen.getByRole('button', { name: 'Save changes' }));
+		expect(await screen.findByText(/integration changed while/)).toBeVisible();
+		expect(host).toHaveValue('db.internal-draft');
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+		expect(screen.queryByText(/Host unreachable/)).toBeNull();
+		expect(calls).toHaveLength(2);
+		for (const call of calls) {
+			expect(call.headers['if-match']).toBe('"1"');
+			expect(call.body).toMatchObject({ config: { ...detail.config, host: 'db.internal-draft' } });
+		}
+	});
+
+	it('keeps the draft and blocks stale retries when a probe detects a concurrent edit', async () => {
+		const { user, calls } = await openEditor({
+			kinds: [{ ...secretKind, supports_test: true }],
+			probe: staleVersion,
+		});
+		const host = await screen.findByLabelText('Host');
+		await user.type(host, '-edited');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByText(/integration changed while/)).toBeVisible();
+		await user.type(host, 'x');
+		expect(host).toHaveValue('db.internal-editedx');
+		expect(screen.getByText(/\(set\)/)).toBeVisible();
+		expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+		expect(calls[0].headers['if-match']).toBe('"1"');
+	});
+
+	it.each([500, 429])(
+		'ignores a late HTTP %i after editing and retrying successfully',
+		async (status) => {
+			using errorToast = vi.spyOn(toast, 'error');
+			const pending = deferred<Response>();
+			const { user, client, calls } = await openEditor({
+				kinds: [{ ...secretKind, supports_test: true }],
+				probe: () => (calls.length === 1 ? pending.promise : ok({ ok: true })),
+			});
+			const host = await screen.findByLabelText('Host');
+			const test = () => user.click(screen.getByRole('button', { name: 'Test connection' }));
+			await test();
+			await screen.findByText('Testing…');
+			await user.type(host, 'x');
+			await test();
+			await screen.findByText('Connection test passed');
+			pending.resolve(status === 429 ? rateLimited() : serverError());
+			await waitFor(() => expect(client.isMutating()).toBe(0));
+			expect(errorToast).not.toHaveBeenCalled();
+			expect(screen.queryByText('Connection test failed')).toBeNull();
+			expect(screen.getByText('Connection test passed')).toBeVisible();
+		},
+	);
+
+	it('discards late results even after reverting the edit and clears completed tests on rename', async () => {
+		const pending = deferred<Response>();
+		const { user, calls } = await openEditor({
+			kinds: [{ ...secretKind, supports_test: true }],
+			probe: () => (calls.length === 1 ? pending.promise : ok({ ok: true, latency_ms: 12 })),
+		});
+		const host = await screen.findByLabelText('Host');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		await screen.findByText('Testing…');
+		await user.type(host, 'x{Backspace}');
+		await act(async () => pending.resolve(ok({ ok: true, details: 'Stale result' })));
+		expect(screen.queryByText(/Stale result/)).toBeNull();
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByText('Connection test passed')).toBeVisible();
+		expect(screen.getByText(/Hub server/)).toHaveTextContent(
+			/does not verify notebook access or permission to query/,
+		);
+		await user.type(screen.getByLabelText('Name'), '-new');
+		expect(screen.queryByText('Connection test passed')).toBeNull();
+	});
 
 	it('preserves an untouched secret when editing a non-secret field', async () => {
 		const { user, calls } = await openEditor();
@@ -913,10 +1037,14 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	);
 
 	it('saves against the version opened even after a background detail refresh', async () => {
-		const { user, calls, client, details } = await openEditor();
+		const { user, calls, client, details } = await openEditor({
+			kinds: [{ ...secretKind, supports_test: true }],
+		});
 		const host = await screen.findByLabelText('Host');
 		await user.clear(host);
 		await user.type(host, 'my-draft.internal');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByText('Connection test passed')).toBeVisible();
 		details.i_1 = {
 			...detail,
 			current_version: 2,
@@ -924,6 +1052,8 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		};
 		await act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
 		expect(client.getQueryData(projectKeys.integration(PID, 'i_1'))).toMatchObject({ etag: '"2"' });
+		expect(await screen.findByText(/newer version is available/)).toBeVisible();
+		expect(screen.queryByText('Connection test passed')).toBeNull();
 		await user.type(host, '-more');
 		expect(host).toHaveValue('my-draft.internal-more');
 		await user.click(screen.getByRole('button', { name: 'Save changes' }));
@@ -1144,7 +1274,8 @@ const agentKind = {
 };
 
 describe('Agent context skills', () => {
-	const chatOptIn = () => screen.getByRole('checkbox', { name: 'Allow skill updates from chat' });
+	const chatOptInLabel = { name: 'Allow skill updates from chat' };
+	const chatOptIn = () => screen.getByRole('checkbox', chatOptInLabel);
 	const integration = entry({ name: 'team', kind: 'agent_context' });
 	const config = {
 		instructions: 'Shared instructions',
@@ -1160,7 +1291,7 @@ describe('Agent context skills', () => {
 	};
 	const button = (name: string | RegExp) => screen.getByRole('button', { name });
 
-	async function edit(options: Partial<FetchOpts> = {}) {
+	async function openAgentContext(options: Partial<FetchOpts> = {}) {
 		const user = setupUser();
 		const { calls } = setup(
 			{},
@@ -1172,6 +1303,11 @@ describe('Agent context skills', () => {
 			},
 		);
 		await user.click(await screen.findByRole('button', { name: 'Edit team' }));
+		return { user, calls };
+	}
+
+	async function edit(options: Partial<FetchOpts> = {}) {
+		const { user, calls } = await openAgentContext(options);
 		const search = await screen.findByRole(
 			'searchbox',
 			{ name: 'Search skills' },
@@ -1181,10 +1317,12 @@ describe('Agent context skills', () => {
 	}
 
 	it('returns to a clean legacy draft when the chat checkbox is toggled twice', async () => {
-		const { user, calls } = await edit();
-		const checkbox = chatOptIn();
+		const { user, calls } = await openAgentContext();
+		const checkbox = await screen.findByRole('checkbox', chatOptInLabel);
 		await user.click(checkbox);
+		expect(checkbox).toBeChecked();
 		await user.click(checkbox);
+		expect(checkbox).not.toBeChecked();
 		await user.click(button('Back'));
 		expect(screen.queryByText('Discard unsaved changes?')).toBeNull();
 		expect(button('Edit team')).toBeVisible();
@@ -1823,11 +1961,7 @@ describe('Agent context skills', () => {
 
 	it('keeps the draft visible after a stale revision and never retries with the new token', async () => {
 		const { user, search } = await edit({
-			patchError: () =>
-				Response.json(
-					{ success: false, error: { code: 'PRECONDITION_FAILED', message: 'Stale version' } },
-					{ status: 412 },
-				),
+			patchError: staleVersion,
 		});
 		await user.click(chatOptIn());
 		await user.type(search, 'legacy{Enter}');
@@ -1864,7 +1998,7 @@ describe('Agent context skills', () => {
 	});
 });
 
-describe('ProjectIntegrationsPanel — inherited org integrations', () => {
+describe('ProjectIntegrationsPanel — inherited org defaults', () => {
 	const tools = entry({ id: 'org-tools', name: 'tools', kind: 'mcp_server', scope: 'org' });
 	const team = entry({ scope: 'org', kind: 'agent_context', name: 'team' });
 
@@ -1883,6 +2017,7 @@ describe('ProjectIntegrationsPanel — inherited org integrations', () => {
 		const dialog = within(await screen.findByRole('dialog', { name: 'tools' }));
 		expect(await dialog.findByText('search')).toBeInTheDocument();
 		expect(dialog.getByText('Yes')).toBeInTheDocument();
+		expect(dialog.getByText(/Super admins manage this entry in Org defaults/)).toBeVisible();
 		expect(dialog.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
 	});
 
@@ -2006,7 +2141,7 @@ describe('OrgIntegrationsDialog', () => {
 			entries: [],
 			orgEntries: [entry({ id: 'org_1', name: 'warehouse', scope: 'org' })],
 		});
-		expect(await screen.findByRole('heading', { name: 'Org integrations' })).toBeInTheDocument();
+		expect(await screen.findByRole('heading', { name: 'Org defaults' })).toBeInTheDocument();
 		expect(await screen.findByText('warehouse')).toBeInTheDocument();
 		// Org-owned rows are managed here, so they keep their controls.
 		expect(screen.getByRole('button', { name: 'Disable' })).toBeInTheDocument();
@@ -2208,7 +2343,12 @@ describe('integration editing UX', () => {
 		setup({}, { kinds: [postgresKind], entries: [] });
 		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
 		await user.click(await screen.findByTestId('kind-card'));
+		const form = screen.getByRole('textbox', { name: 'Name' }).closest('form')!;
+		const inertOnFocus: boolean[] = [];
+		form.addEventListener('focusin', () => inertOnFocus.push(form.hasAttribute('inert')));
 		await user.click(screen.getByRole('button', { name: 'Add integration' }));
+		expect(screen.getByRole('button', { name: /^host: Required/ })).toHaveFocus();
+		expect(inertOnFocus).not.toContain(true);
 		await user.click(screen.getByRole('button', { name: /^Name: Lowercase/ }));
 		expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus();
 	});
@@ -2256,4 +2396,500 @@ it('keeps remaining errors in the summary as fields are corrected', async () => 
 	expect(screen.getByRole('textbox', { name: 'Host' })).toHaveFocus();
 	await user.type(screen.getByRole('textbox', { name: 'Host' }), 'db.example');
 	expect(screen.queryByText('Fix these fields before continuing:')).not.toBeInTheDocument();
+});
+
+describe('guided connection setup', () => {
+	const registry = new IntegrationRegistry();
+	for (const definition of [snowflake, duckdbHttp, ducklake, sqlserver, otlpLogs])
+		registry.register(definition);
+
+	function snowflakeKind(
+		supportsTest: boolean,
+		references: (typeof awsSecretSource)[] = [],
+	): IntegrationKind {
+		return {
+			...registry.describe('snowflake'),
+			supports_test: supportsTest,
+			secret_sources: { inline: true, references },
+		};
+	}
+
+	async function openCreateForm(kind: IntegrationKind, probe?: FetchOpts['probe']) {
+		const user = setupUser();
+		const { calls } = setup({}, { kinds: [kind], entries: [], probe });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		return { user, calls };
+	}
+
+	const tables: IntegrationKind = {
+		...postgresKind,
+		supports_browse: true,
+		browse_surfaces: ['tables'],
+		data_support: {
+			tables: true,
+			table_preview: true,
+			sql: true,
+			objects: false,
+			notebook: true,
+			personal_sign_in: false,
+		},
+	};
+
+	it('combines capability, category and text filters and clears all three', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [tables, { ...customEnvKind, browse_surfaces: ['objects'] }], entries: [] });
+		await user.click(await screen.findByRole('button', { name: 'Add integration' }));
+		await user.click(screen.getByRole('button', { name: 'Database 1' }));
+		await user.type(screen.getByRole('searchbox'), 'post');
+		await user.click(screen.getByRole('checkbox', { name: 'Run SQL' }));
+		expect(screen.getByText('Postgres')).toBeVisible();
+		await user.click(screen.getByRole('checkbox', { name: 'Browse objects' }));
+		expect(screen.getByText('No matching integration types')).toBeVisible();
+		await user.click(screen.getByRole('button', { name: 'Clear Filters' }));
+		expect(screen.getAllByTestId('kind-card')).toHaveLength(2);
+		expect(screen.getByRole('checkbox', { name: 'Run SQL' })).not.toBeChecked();
+	});
+
+	it.each([
+		{ kind: tables, action: 'Save and explore' },
+		{
+			kind: {
+				...postgresKind,
+				kind: 'pyspark',
+				data_support: tables.data_support,
+				supports_sql: false,
+			},
+			action: 'Save and connect',
+		},
+	])(
+		'supports keyboard $action without testing and returns to Data with the saved ID',
+		async ({ kind, action }) => {
+			const user = setupUser();
+			makeFetch({ kinds: [kind], entries: [], dataAvailable: true });
+			const router = createMemoryRouter(
+				[
+					{
+						path: '/projects/:pid/integrations',
+						element: <ProjectIntegrationsPanel project={project()} modalEditor />,
+					},
+					{ path: '/projects/:pid/data/:iid', element: <p>Saved connection</p> },
+				],
+				{ initialEntries: [`/projects/${PID}/integrations`] },
+			);
+			render(
+				<QueryClientProvider client={createTestQueryClient()}>
+					<RouterProvider router={router} />
+				</QueryClientProvider>,
+			);
+			(await screen.findByRole('button', { name: 'Add integration' })).focus();
+			await user.keyboard('{Enter}');
+			(await screen.findByTestId('kind-card')).focus();
+			await user.keyboard('{Enter}');
+			expect(await screen.findByText(/save without testing/)).toBeVisible();
+			expect(screen.getByText(/Restart running notebook sessions/)).toBeVisible();
+			await waitFor(() => expect(screen.getByLabelText('Name')).toHaveFocus());
+			await user.keyboard('sales');
+			await user.tab();
+			expect(screen.getByLabelText('Host')).toHaveFocus();
+			await user.keyboard('example.org');
+			await user.tab();
+			await user.tab();
+			expect(screen.getByRole('button', { name: action })).toHaveFocus();
+			await user.keyboard('{Enter}');
+			expect(await screen.findByText('Saved connection')).toBeVisible();
+			expect(router.state.location.pathname).toBe(`/projects/${PID}/data/new_1`);
+		},
+	);
+
+	it('locks the form until Save and explore completes', async () => {
+		const user = setupUser();
+		const pending = deferred<Response>();
+		const saved = entry();
+		const { calls } = setup(
+			{},
+			{
+				kinds: [tables],
+				entries: [saved],
+				dataAvailable: true,
+				details: { i_1: { ...saved, config: { host: 'example.org' } } },
+				patch: () => pending.promise,
+			},
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const host = await screen.findByLabelText('Host');
+		await user.type(host, 'x');
+		await user.click(screen.getByRole('button', { name: 'Save and explore' }));
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(host.closest('form')).toHaveAttribute('inert');
+		expect(calls[0].body).toMatchObject({ config: { host: 'example.orgx' } });
+		pending.resolve(ok(saved));
+		await waitFor(() => expect(host).not.toBeInTheDocument());
+	});
+
+	it.each([duckdbHttp, ducklake])(
+		'labels the SQL-only $kind action when Data offers it',
+		async (definition) => {
+			const kind = registry.describe(definition.kind);
+			expect(kind.supports_sql).toBe(true);
+			expect(kind.browse_surfaces).toEqual([]);
+			makeFetch({ kinds: [kind], entries: [], dataAvailable: true });
+			render(
+				<QueryClientProvider client={createTestQueryClient()}>
+					<IntegrationEditorGuard>
+						<IntegrationEditor
+							scope={{ pid: PID }}
+							kind={kind}
+							onDone={vi.fn()}
+							onOpenData={vi.fn()}
+						/>
+					</IntegrationEditorGuard>
+				</QueryClientProvider>,
+			);
+			expect(await screen.findByRole('button', { name: 'Save and explore' })).toBeVisible();
+		},
+	);
+
+	const available = { status: 'available' } as const;
+	const capabilities = {
+		notebook: available,
+		tables: available,
+		objects: available,
+		object_preview: available,
+		object_download: available,
+		object_write: available,
+		table_preview: available,
+		sql: available,
+	};
+	const finance = entry({ kind: 'snowflake', name: 'finance', capabilities });
+	it('offers editors offline notebook help only for active permitted connections', async () => {
+		const user = setupUser();
+		setup(
+			{ project: project({ your_role: 'editor' }) },
+			{
+				kinds: [snowflakeKind(true), registry.describe('sqlserver')],
+				entries: [
+					finance,
+					entry({ kind: 'sqlserver', name: 'warehouse', id: 'org', scope: 'org', capabilities }),
+					{ ...finance, id: 'off', enabled: false },
+					{ ...finance, id: 'hidden', scope: 'org', shadowed: true },
+					{
+						...finance,
+						id: 'denied',
+						capabilities: {
+							...capabilities,
+							notebook: {
+								status: 'unavailable',
+								reason: 'permission_denied',
+								next_action: 'request_access',
+							},
+						},
+					},
+					{ ...finance, id: 'unknown', capabilities: undefined },
+				],
+			},
+		);
+		const open = await screen.findByRole('button', { name: 'Notebook setup for finance' });
+		expect(screen.getAllByRole('button', { name: /Notebook setup/ })).toHaveLength(2);
+		expect(screen.queryByRole('link')).toBeNull();
+		vi.mocked(fetch).mockClear();
+		open.focus();
+		await user.keyboard('{Enter}');
+		const dialog = within(
+			await screen.findByRole('dialog', { name: 'Notebook setup for finance' }),
+		);
+		expect(dialog.getByText(/snowflake-connector-python/)).toBeVisible();
+		await user.click(dialog.getByRole('button', { name: 'Copy Snippet' }));
+		expect(await navigator.clipboard.readText()).toContain('def connect_snowflake_finance():');
+		await user.keyboard('{Escape}');
+		await user.click(screen.getByRole('button', { name: 'Notebook setup for warehouse' }));
+		expect(await screen.findByText(/which SQL Server driver/)).toBeVisible();
+		expect(screen.queryByText(/pyodbc|pymssql|Copy Snippet/)).toBeNull();
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it.each(['viewer', 'editor'] as const)(
+		'hides offline help for a $role without a fallback',
+		async (role) => {
+			setup(
+				{ project: project({ your_role: role }) },
+				{ kinds: [snowflakeKind(true)], entries: [finance], dataAvailable: role === 'editor' },
+			);
+			await screen.findByText('finance');
+			if (role === 'editor') await screen.findByRole('link', { name: 'Open finance in Data' });
+			expect(screen.queryByRole('button', { name: /Notebook setup/ })).toBeNull();
+		},
+	);
+
+	it('reveals the exact inherited settings row and links only active connections back to Data', async () => {
+		const inherited = entry({ scope: 'org', id: 'org_2' });
+		setup(
+			{},
+			{
+				kinds: [tables],
+				entries: [
+					entry({ enabled: false }),
+					entry({ id: 'org_1', shadowed: true, scope: 'org' }),
+					inherited,
+				],
+				dataAvailable: true,
+			},
+			'/projects/p_1/integrations?iid=org_2',
+		);
+		const link = await screen.findByRole('link', { name: 'Open prod-db in Data' });
+		expect(link).toHaveAttribute('href', '/projects/p_1/data/org_2');
+		expect(link.closest('li')).toHaveAttribute('aria-current', 'true');
+		expect(link.closest('li')).toHaveFocus();
+		expect(
+			within(link.closest('li')!).getByText(/Ask a super admin to change this in Org defaults/),
+		).toBeVisible();
+	});
+
+	it('opens the matching org settings for a super admin, falling back safely for a missing project ID', async () => {
+		const user = setupUser();
+		const inherited = entry({ scope: 'org' });
+		setup(
+			{},
+			{ kinds: [tables], entries: [inherited], orgEntries: [inherited], superAdmin: true },
+			'/projects/p_1/integrations?iid=missing',
+		);
+		expect(await screen.findByRole('status')).toHaveTextContent('unavailable');
+		expect(screen.getByTestId('integration-row')).not.toHaveAttribute('aria-current');
+		expect(screen.queryByRole('link')).toBeNull();
+		await user.click(screen.getByRole('button', { name: 'Manage in Org defaults' }));
+		const org = within(await screen.findByRole('dialog', { name: 'Org defaults' }));
+		expect(await org.findByTestId('integration-row')).toHaveAttribute('aria-current', 'true');
+		expect(org.getByRole('button', { name: 'Edit prod-db' })).toBeVisible();
+	});
+
+	it('keeps a draft on HTTP failure and explains the scope of a successful metadata retry', async () => {
+		const probe = vi
+			.fn()
+			.mockImplementationOnce(serverError)
+			.mockImplementationOnce(() => ok({ ok: true, details: 'Metadata access verified.' }));
+		const { user } = await openCreateForm(
+			{ ...tables, kind: 'bigquery', supports_test: true },
+			probe,
+		);
+		await user.type(screen.getByLabelText('Host'), 'example.org');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByText(/could not complete the check/)).toBeVisible();
+		expect(screen.getByLabelText('Host')).toHaveValue('example.org');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByText(/Metadata access verified/)).toBeVisible();
+		expect(screen.getByText(/Hub server/)).toHaveTextContent(
+			/metadata access only.*does not verify.*permission to query/,
+		);
+	});
+
+	it('leaves Snowflake OAuth saveable when the deployment does not offer testing', async () => {
+		const { user } = await openCreateForm(snowflakeKind(false));
+		await user.click(screen.getByRole('button', { name: 'OAuth' }));
+		expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
+		expect(screen.getByText(/save without testing/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Add integration' })).toBeEnabled();
+	});
+
+	it.each([
+		{ retryAfter: undefined, delay: 'a minute' },
+		{ retryAfter: '5', delay: 'a minute' },
+		{ retryAfter: '90', delay: '2 minutes' },
+	])(
+		'shows retry guidance for a rate-limited probe (Retry-After $retryAfter)',
+		async ({ retryAfter, delay }) => {
+			using errorToast = vi.spyOn(toast, 'error');
+			const { user } = await openCreateForm({ ...tables, supports_test: true }, () =>
+				rateLimited(retryAfter),
+			);
+			const host = screen.getByLabelText('Host');
+			await user.type(host, 'example.org');
+			await user.click(screen.getByRole('button', { name: 'Test connection' }));
+			const alert = await screen.findByRole('alert');
+			expect(alert).toHaveTextContent(`Too many connection tests. Try again in ${delay}.`);
+			expect(alert).not.toHaveTextContent(/review the settings/i);
+			expect(errorToast).not.toHaveBeenCalled();
+			expect(host).toHaveValue('example.org');
+			expect(screen.getByRole('button', { name: 'Add integration' })).toBeEnabled();
+			await user.type(host, 'x');
+			expect(screen.queryByRole('alert')).toBeNull();
+		},
+	);
+
+	async function editHeaders() {
+		const user = setupUser();
+		const kind = {
+			...registry.describe('otlp_logs'),
+			supports_test: true,
+			secret_sources: { inline: true, references: [awsSecretSource] },
+		};
+		const saved = entry({ kind: kind.kind });
+		const config = {
+			url: 'https://example.org/v1/logs',
+			auth: {
+				method: 'headers',
+				headers: [
+					{ name: 'X-First', value: KEEP_SECRET },
+					{ name: 'X-Second', value: KEEP_SECRET },
+				],
+			},
+		};
+		const { calls } = setup(
+			{},
+			{ kinds: [kind], entries: [saved], details: { i_1: { ...saved, config } } },
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const first = await screen.findByDisplayValue('X-First');
+		const headers = within(first.closest<HTMLElement>('[data-schema-field="auth.headers"]')!);
+		const switchBack = async () => {
+			await user.click(screen.getByRole('button', { name: 'Bearer' }));
+			await user.click(screen.getByRole('button', { name: 'Headers' }));
+		};
+		return { user, calls, headers, switchBack };
+	}
+
+	it('restores a replaced OTLP header by name after removing a preceding row and switching auth', async () => {
+		const { user, calls, headers, switchBack } = await editHeaders();
+		await user.click(headers.getAllByRole('button', { name: 'Replace' })[1]);
+		await user.type(headers.getByLabelText('Value'), 'replacement');
+		await user.click(headers.getAllByRole('button', { name: 'Remove' })[0]);
+		await switchBack();
+		expect(screen.getByLabelText('Value')).toHaveValue('replacement');
+		await user.click(screen.getByRole('button', { name: 'Restore stored encrypted value' }));
+		await user.click(screen.getByRole('button', { name: 'Save changes' }));
+		await waitFor(() =>
+			expect(calls[0]?.body).toMatchObject({
+				config: {
+					auth: { method: 'headers', headers: [{ name: 'X-Second', value: KEEP_SECRET }] },
+				},
+			}),
+		);
+	});
+
+	it('never transfers a retained OTLP header to a renamed or newly added row', async () => {
+		const { user, headers, switchBack, calls } = await editHeaders();
+		await user.click(headers.getAllByRole('button', { name: 'Remove' })[0]);
+		const second = headers.getByDisplayValue('X-Second');
+		await user.clear(second);
+		await user.type(second, 'X-First');
+		expect(headers.getByLabelText('Value')).toHaveValue('');
+		await user.click(headers.getByRole('button', { name: 'Add' }));
+		await user.type(headers.getAllByLabelText('Name')[1], 'X-Second');
+		await switchBack();
+		expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Restore stored encrypted value' })).toBeNull();
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(calls).toHaveLength(0);
+		expect(screen.getByRole('alert')).toHaveTextContent(/Required/);
+	});
+
+	it('clears cached encrypted values on rename and only restores the exact original OTLP header', async () => {
+		const { user, headers, switchBack } = await editHeaders();
+		await user.click(headers.getAllByRole('button', { name: 'External secret' })[0]);
+		const name = headers.getByDisplayValue('X-First');
+		fireEvent.change(name, { target: { value: 'x-first' } });
+		await user.click(headers.getAllByRole('button', { name: 'Encrypted value' })[0]);
+		expect(headers.getByLabelText('Value')).toHaveValue('');
+		await switchBack();
+		const restore = () => screen.queryByRole('button', { name: 'Restore stored encrypted value' });
+		expect(restore()).toBeNull();
+		fireEvent.change(screen.getByDisplayValue('x-first'), { target: { value: 'X-First' } });
+		expect(restore()).toBeVisible();
+	});
+
+	it('isolates auth drafts and restores the stored marker without sending inactive credentials', async () => {
+		const user = setupUser();
+		const kind = snowflakeKind(true, [awsSecretSource]);
+		const saved = entry({ kind: 'snowflake' });
+		const password = { method: 'password', password: KEEP_SECRET };
+		const config = { account: 'acme', user: 'reader', auth: password };
+		const { calls } = setup(
+			{},
+			{ kinds: [kind], entries: [saved], details: { i_1: { ...saved, config } } },
+		);
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const choose = async (name: string) => user.click(await screen.findByRole('button', { name }));
+		await choose('Password');
+		expect(screen.getByText(/\(set\)/)).toBeVisible();
+		await choose('Replace');
+		await user.type(screen.getByLabelText('Password'), 'replacement');
+		await choose('OAuth');
+		expect(screen.queryByRole('button', { name: 'Restore stored encrypted value' })).toBeNull();
+		expect(screen.getByLabelText('Token')).toHaveValue('');
+		await user.type(screen.getByLabelText('Token'), 'draft-token');
+		await choose('Key pair');
+		expect(screen.getByLabelText('Private key')).toHaveValue('');
+		await user.type(screen.getByLabelText('Private key'), 'private-draft');
+		await choose('OAuth');
+		expect(screen.getByLabelText('Token')).toHaveValue('draft-token');
+		await choose('Test connection');
+		expect(await screen.findByText('Connection test passed')).toBeVisible();
+		expect(calls[0].body).toMatchObject({
+			config: { auth: { method: 'oauth', token: 'draft-token' } },
+		});
+		expect(JSON.stringify(calls)).not.toMatch(/private-draft|password|managed/);
+		await choose('Password');
+		expect(screen.getByLabelText('Password')).toHaveValue('replacement');
+		await choose('Restore stored encrypted value');
+		expect(screen.getByText(/\(set\)/)).toBeVisible();
+		expect(screen.queryByText('Connection test passed')).toBeNull();
+		await choose('Save changes');
+		await waitFor(() => expect(calls[1]?.body).toEqual({ name: saved.name, config }));
+	});
+
+	it.each([
+		{ enabled: false, scope: 'project' as const },
+		{ shadowed: true, scope: 'org' as const },
+	])('highlights an inactive $scope entry without opening it or linking to Data', async (state) => {
+		const user = setupUser();
+		const inactive = entry(state);
+		setup(
+			{},
+			{
+				kinds: [tables],
+				entries: [inactive],
+				dataAvailable: true,
+				details: { i_1: { ...inactive, config: { host: 'db.example' } } },
+			},
+			'/projects/p_1/integrations?iid=i_1',
+		);
+		const row = await screen.findByTestId('integration-row');
+		expect(row).toHaveFocus();
+		expect(row).toHaveAttribute('aria-current', 'true');
+		expect(screen.queryByRole('link')).toBeNull();
+		expect(screen.queryByRole('dialog')).toBeNull();
+		if (state.scope === 'org') {
+			expect(screen.queryByRole('button', { name: 'Edit prod-db' })).toBeNull();
+			expect(
+				within(row).getByText(/Ask a super admin to change this in Org defaults/),
+			).toBeVisible();
+		} else {
+			await user.click(screen.getByRole('button', { name: 'Edit prod-db' }));
+			expect(await screen.findByRole('button', { name: 'Save changes' })).toBeEnabled();
+			expect(screen.queryByRole('button', { name: 'Save and explore' })).toBeNull();
+		}
+	});
+
+	it('only offers the Snowflake probe for OAuth and removes its result on method changes', async () => {
+		const { user, calls } = await openCreateForm(snowflakeKind(true), () =>
+			ok({ ok: true, details: 'OAuth metadata check completed.' }),
+		);
+		expect(screen.getByText(/Snowflake connection tests require OAuth/)).toBeVisible();
+		expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Add integration' })).toBeEnabled();
+		await user.click(screen.getByRole('button', { name: 'OAuth' }));
+		expect(screen.getByText('Authentication')).toAppearBefore(
+			screen.getByText('Required settings'),
+		);
+		expect(screen.getByText('Required settings')).toAppearBefore(screen.getByText('Defaults'));
+		await user.type(screen.getByLabelText('Token'), 'token');
+		await user.type(screen.getByLabelText('Account'), 'acme');
+		await user.type(screen.getByLabelText('User'), 'reader');
+		await user.click(screen.getByRole('button', { name: 'Test connection' }));
+		expect(await screen.findByText(/OAuth metadata check completed/)).toBeVisible();
+		await user.click(screen.getByRole('button', { name: 'Key pair' }));
+		expect(screen.queryByText(/OAuth metadata check completed/)).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
+		expect(screen.getByText(/Snowflake connection tests require OAuth/)).toBeVisible();
+		expect(calls).toHaveLength(1);
+	});
 });

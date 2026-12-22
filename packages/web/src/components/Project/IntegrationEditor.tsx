@@ -10,10 +10,12 @@ import {
 	AMBIENT_ENV_CONFLICT_HELP,
 	INTEGRATION_TEST_HELP,
 } from '@marimo-hub/core/integration-validation';
+import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { FlaskConical } from 'lucide-react';
 import { Button, Skeleton, TextField } from '@/components/ui';
 import {
+	useCapabilitiesQuery,
 	useCreateIntegration,
 	useIntegrationDetailQuery,
 	useSkillOwners,
@@ -24,6 +26,7 @@ import {
 import type { IntegrationsScope } from '@/api/hooks';
 import { isSkillList, compareSkills, MAX_SKILLS, newSkill, nextSkillName } from '@/lib/agentSkills';
 import type { SavedSkills, Skill } from '@/lib/agentSkills';
+import { supportsObjectBrowse, supportsTableBrowse } from '@/lib/integrationBrowse';
 import { skillErrors } from '@/components/Skills/skillValidation';
 import type { HistoryContext } from '@/components/Skills/SkillHistoryDialog';
 import { ApiRequestError } from '@/api/client';
@@ -32,6 +35,7 @@ import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { IntegrationEntry, IntegrationKind } from '@/types';
 import {
 	SchemaForm,
+	SECRET_MARK,
 	buildDefaults,
 	pruneForSubmit,
 	redactSecretsForRequest,
@@ -52,6 +56,7 @@ export type SkillAction =
 	| { action: 'edit'; integrationId: string; skillName: string; revision: string };
 
 interface EditorProps {
+	onOpenData?: (iid: string) => void;
 	scope: IntegrationsScope;
 	onDone: (result?: SavedSkills) => void;
 	skillMode?: SkillAction & {
@@ -68,6 +73,7 @@ export function IntegrationEditor({
 	kind,
 	entry,
 	onDone,
+	onOpenData,
 	skillMode,
 }: EditorProps & {
 	kind: IntegrationKind | undefined;
@@ -126,6 +132,13 @@ export function IntegrationEditor({
 			version={detail?.current_version}
 			etag={opened?.etag ?? (detail && JSON.stringify(detail.updated_at))}
 			onDone={onDone}
+			onOpenData={detail && !detail.enabled ? undefined : onOpenData}
+			stale={
+				!!opened &&
+				!!detailQuery.data &&
+				(opened.etag !== detailQuery.data.etag ||
+					opened.detail.current_version !== detailQuery.data.detail.current_version)
+			}
 		/>
 	);
 }
@@ -141,33 +154,123 @@ function saveErrorMessage(conflict: boolean, accessError: boolean, skillError: E
 		: 'Could not save project skills. Check the integration and try again.';
 }
 
-function EditorForm({
-	scope,
-	kind,
-	initialName,
-	initialConfig,
-	entryId,
-	version,
-	etag,
-	onDone,
-	skillMode,
-}: EditorProps & {
+function setupHints(kind: IntegrationKind, schema: JsonSchemaNode): UiHints {
+	const hints: UiHints = { ...kind.ui_hints };
+	if (kind.kind === 'agent_context') {
+		for (const key of ['opencode_json', 'claude_settings_json']) {
+			hints[key] = { ...hints[key], advanced: true, group: 'Advanced settings' };
+		}
+		return hints;
+	}
+	const requiredFields = new Set(schema.required);
+	const fields = Object.entries(schema.properties ?? {}).map(([key, node], index) => {
+		const hint = hints[key];
+		const auth =
+			key === 'auth' ||
+			(!hint?.advanced && (hint?.group === 'Authentication' || node[SECRET_MARK]));
+		const required = requiredFields.has(key);
+		if (auth || required) {
+			hints[key] = {
+				...hint,
+				group: auth ? 'Authentication' : 'Required settings',
+				advanced: false,
+			};
+		} else if (hint?.advanced && hint.group && hint.group !== 'Advanced') {
+			hints[key] = { ...hint, group: `Advanced · ${hint.group}` };
+		}
+		return { key, priority: auth ? 0 : required ? 1 : 2, order: hint?.order ?? index };
+	});
+	fields.sort((a, b) => a.priority - b.priority || a.order - b.order);
+	fields.forEach(({ key }, order) => {
+		hints[key] = { ...hints[key], order };
+	});
+	return hints;
+}
+
+function focusName(field: HTMLDivElement | null) {
+	field?.querySelector('input')?.focus();
+	field?.scrollIntoView?.({ block: 'nearest' });
+}
+
+interface EditorFormProps extends EditorProps {
 	kind: IntegrationKind;
 	initialName: string;
+	stale: boolean;
 	initialConfig: Record<string, unknown>;
 	entryId?: string;
 	version?: number;
 	etag?: string;
-}) {
+}
+
+function useIntegrationRequests({ scope, skillMode, entryId, etag, kind, stale }: EditorFormProps) {
+	const [accessError, setAccessError] = useState(false);
+	const probe = useTestIntegration(scope);
+	const mutationOptions = skillMode ? { suppressErrorToast: true } : undefined;
+	const createIntegration = useCreateIntegration(scope, mutationOptions);
+	const updateIntegration = useUpdateIntegration(scope, mutationOptions);
+	const saveError = updateIntegration.error ?? createIntegration.error;
+	const conflict = [saveError, probe.error].some(
+		(error) => error instanceof ApiRequestError && error.status === 412,
+	);
+	const message =
+		saveErrorMessage(conflict, accessError, skillMode ? saveError : null) ??
+		(stale && !skillMode
+			? 'A newer version is available. Copy your changes and reopen this integration before testing again.'
+			: undefined);
+	const checkAccess = async () => {
+		if (!skillMode) return;
+		const allowed = await skillMode.checkAccess();
+		setAccessError(!allowed);
+		if (!allowed) throw new Error('Could not verify project management access');
+	};
+	const resetProbe = () => {
+		if (!conflict) probe.reset();
+	};
+	const test = (body: Record<string, unknown> | undefined) => {
+		if (!body) return;
+		probe.mutate({
+			source: 'draft',
+			kind: kind.kind,
+			config: body,
+			...(entryId ? { id: entryId, etag } : {}),
+		});
+	};
+
+	const persist = (name: string, config: Record<string, unknown>) =>
+		entryId !== undefined
+			? updateIntegration.mutateAsync({ id: entryId, etag, name, config })
+			: createIntegration.mutateAsync({ kind: kind.kind, name, config });
+	const handleSaveError = (error: unknown) => {
+		if (
+			skillMode &&
+			error instanceof ApiRequestError &&
+			(error.status === 403 || error.status === 401)
+		)
+			setAccessError(true);
+	};
+	return { probe, test, resetProbe, persist, conflict, message, checkAccess, handleSaveError };
+}
+
+function EditorForm(props: EditorFormProps) {
+	const {
+		scope,
+		kind,
+		initialName,
+		initialConfig,
+		entryId,
+		version,
+		etag,
+		onDone,
+		onOpenData,
+		skillMode,
+		stale,
+	} = props;
+	const { probe, test, resetProbe, persist, conflict, message, checkAccess, handleSaveError } =
+		useIntegrationRequests(props);
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
 	const isAgentContext = kind.kind === 'agent_context';
-	const hints: UiHints = { ...kind.ui_hints };
-	if (isAgentContext) {
-		for (const key of ['opencode_json', 'claude_settings_json']) {
-			hints[key] = { ...hints[key], advanced: true, group: 'Advanced settings' };
-		}
-	}
+	const hints = setupHints(kind, schema);
 	const [name, setName] = useState(initialName);
 	const draft = skillMode?.action === 'new' ? skillMode.draft : undefined;
 	const [reviewed, setReviewed] = useState(false);
@@ -180,7 +283,6 @@ function EditorForm({
 			skills: [...savedSkills, draft?.skill ?? newSkill(nextSkillName(savedSkills))],
 		};
 	});
-	const [accessError, setAccessError] = useState(false);
 	const skillList = config.skills ?? [];
 	const skills =
 		isAgentContext && schema.properties?.skills && isSkillList(skillList) ? skillList : undefined;
@@ -199,12 +301,6 @@ function EditorForm({
 	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
 	const dirty = JSON.stringify({ name, config }) !== baseline;
 	useIntegrationDirty(dirty);
-	const mutationOptions = skillMode ? { suppressErrorToast: true } : undefined;
-	const createIntegration = useCreateIntegration(scope, mutationOptions);
-	const updateIntegration = useUpdateIntegration(scope, mutationOptions);
-	const saveError = updateIntegration.error ?? createIntegration.error;
-	const conflict = saveError instanceof ApiRequestError && saveError.status === 412;
-	const message = saveErrorMessage(conflict, accessError, skillMode ? saveError : null);
 	const candidate = draft && skills?.at(-1);
 	const instructions = candidate && inspectSkill(candidate);
 	const warnings = candidate ? draftWarnings(`${candidate.name}\n${candidate.content}`) : [];
@@ -215,12 +311,6 @@ function EditorForm({
 		conflict ||
 		checking ||
 		(!!skillMode && (!dirty || (!editing && !hasSkills)));
-	const checkAccess = async () => {
-		if (!skillMode) return;
-		const allowed = await skillMode.checkAccess();
-		setAccessError(!allowed);
-		if (!allowed) throw new Error('Could not verify project management access');
-	};
 	const validateDraft = (requireName: boolean, peers?: typeof ownership) => {
 		const nextErrors = {
 			...validateValue(
@@ -243,8 +333,13 @@ function EditorForm({
 	const errors = validationMode ? validateDraft(validationMode === 'save', ownership) : {};
 
 	const prepareConfig = ({ requireName = false } = {}) => {
-		setValidationMode(requireName ? 'save' : 'test');
-		if (Object.keys(validateDraft(requireName)).length > 0) return;
+		const mode = requireName ? 'save' : 'test';
+		if (Object.keys(validateDraft(requireName)).length > 0) {
+			flushSync(() => setValidationMode(mode));
+			form.current?.querySelector<HTMLButtonElement>('[role="alert"] button')?.focus();
+			return;
+		}
+		setValidationMode(mode);
 		if (skillMode && editing) return { ...initialConfig, skills };
 		return asRecord(pruneForSubmit(schema, config));
 	};
@@ -266,13 +361,7 @@ function EditorForm({
 		});
 	};
 
-	const submit = async () => {
-		const body = prepareConfig({ requireName: true });
-		if (!body) return;
-		if (draft) {
-			if (!candidate || !savedSkills || skills?.length !== savedSkills.length + 1) return;
-			body.skills = [...savedSkills, candidate];
-		}
+	const submit = async (body: Record<string, unknown>, openData: boolean) => {
 		try {
 			if (skills && hasSkills) {
 				const peers = await checkOwners();
@@ -280,35 +369,26 @@ function EditorForm({
 			} else {
 				await checkAccess();
 			}
-			const saved =
-				entryId !== undefined
-					? await updateIntegration.mutateAsync({
-							id: entryId,
-							etag,
-							name: name.trim(),
-							config: body,
-						})
-					: await createIntegration.mutateAsync({
-							kind: kind.kind,
-							name: name.trim(),
-							config: body,
-						});
+			const saved = await persist(name.trim(), body);
 			toast.success(editing ? 'Integration updated' : 'Integration added');
-			finishSave(saved, skills ?? []);
+			if (!form.current) return;
+			if (openData && onOpenData && saved.enabled && !saved.shadowed) onOpenData(saved.id);
+			else finishSave(saved, skills ?? []);
 		} catch (error) {
-			if (
-				skillMode &&
-				error instanceof ApiRequestError &&
-				(error.status === 403 || error.status === 401)
-			)
-				setAccessError(true);
+			handleSaveError(error);
 		}
 	};
 
-	const save = () => {
+	const save = (openData = false) => {
 		if (isPending || saveDisabled) return;
+		const body = prepareConfig({ requireName: true });
+		if (!body) return;
+		if (draft) {
+			if (!candidate || !savedSkills || skills?.length !== savedSkills.length + 1) return;
+			body.skills = [...savedSkills, candidate];
+		}
 		setSaving(true);
-		void submit().finally(() => setSaving(false));
+		void submit(body, openData).finally(() => setSaving(false));
 	};
 
 	let initialIndex;
@@ -353,7 +433,7 @@ function EditorForm({
 	return (
 		<form
 			ref={form}
-			inert={isAgentContext && isPending}
+			inert={isPending}
 			className="flex flex-col gap-4"
 			onSubmit={(e) => {
 				e.preventDefault();
@@ -369,12 +449,13 @@ function EditorForm({
 				}}
 			/>
 			{(!skillMode || !editing) && (
-				<div data-schema-field="__name">
+				<div data-schema-field="__name" ref={editing || skillMode ? undefined : focusName}>
 					<TextField
 						label={skillMode ? 'Integration name' : 'Name'}
 						placeholder={skillMode ? 'project-skills' : 'prod'}
 						value={name}
 						onChange={(value) => {
+							resetProbe();
 							setName(value);
 							setReviewed(false);
 						}}
@@ -391,7 +472,10 @@ function EditorForm({
 					initialOptIn={initialConfig.allow_skill_updates_from_chat}
 					skillEditor={skillEditor}
 					config={config}
-					setConfig={setConfig}
+					setConfig={(next) => {
+						resetProbe();
+						setConfig(next);
+					}}
 					hints={hints}
 					errors={errors}
 					editing={editing}
@@ -424,11 +508,14 @@ function EditorForm({
 			)}
 			<IntegrationActions
 				onCancel={skillMode?.onCancel}
-				scope={scope}
+				probe={probe}
+				stale={stale || conflict}
+				authMethod={asRecord(config.auth)?.method}
+				saveAndOpen={onOpenData ? () => save(true) : undefined}
 				kind={kind}
-				entryId={entryId}
-				prepareConfig={prepareConfig}
-				saveDraft={draft ? save : undefined}
+				editing={editing}
+				onTest={() => test(prepareConfig())}
+				saveDraft={draft ? () => save() : undefined}
 				isPending={isPending}
 				saveDisabled={saveDisabled}
 			/>
@@ -438,53 +525,93 @@ function EditorForm({
 
 function IntegrationActions({
 	onCancel,
-	scope,
+	probe,
+	authMethod,
+	stale,
+	saveAndOpen,
 	kind,
-	entryId,
-	prepareConfig,
+	editing,
+	onTest,
 	saveDraft,
 	isPending,
 	saveDisabled,
 }: {
 	onCancel?: () => void;
-	scope: IntegrationsScope;
+	probe: ReturnType<typeof useTestIntegration>;
+	authMethod: unknown;
+	stale: boolean;
+	saveAndOpen?: () => void;
 	kind: IntegrationKind;
-	entryId?: string;
-	prepareConfig: () => Record<string, unknown> | undefined;
+	editing: boolean;
+	onTest: () => void;
 	saveDraft?: () => void;
 	isPending: boolean;
 	saveDisabled: boolean;
 }) {
+	const unsupported = !kind.supports_test
+		? 'Connection testing is unavailable for this integration. You can save without testing.'
+		: kind.kind === 'snowflake' && authMethod !== 'oauth'
+			? 'Snowflake connection tests require OAuth. You can save password and key pair configurations without testing.'
+			: undefined;
+	const capabilities = useCapabilitiesQuery(!!saveAndOpen && !!kind.supports_sql);
+	const sqlAvailable = kind.supports_sql && capabilities.data?.data_browser?.query;
+	const explore =
+		(supportsTableBrowse(kind) || supportsObjectBrowse(kind) || sqlAvailable) &&
+		authMethod !== 'oauth2_device_code';
+
 	return (
-		<div className="flex justify-end gap-2 border-t pt-4">
-			{onCancel && (
-				<Button type="button" onPress={onCancel}>
-					Cancel
+		<div className="flex flex-col gap-3 border-t pt-4">
+			{!onCancel && (
+				<div className="space-y-1 text-xs text-muted-foreground">
+					{!stale &&
+						(unsupported ? <p>{unsupported}</p> : <ProbeStatus kind={kind} probe={probe} />)}
+					<p>Restart running notebook sessions to apply changes.</p>
+				</div>
+			)}
+			<div className="flex flex-wrap justify-end gap-2">
+				{onCancel && (
+					<Button type="button" onPress={onCancel}>
+						Cancel
+					</Button>
+				)}
+				{!unsupported && !stale && (
+					<Button
+						type="button"
+						variant="ghost"
+						isPending={probe.isPending}
+						isDisabled={isPending}
+						onPress={onTest}
+					>
+						<FlaskConical className="size-4" aria-hidden />
+						{probe.isPending ? 'Testing…' : 'Test connection'}
+					</Button>
+				)}
+				<Button
+					type={saveDraft ? 'button' : 'submit'}
+					onPress={saveDraft}
+					variant={saveAndOpen ? 'default' : 'primary'}
+					isPending={isPending}
+					isDisabled={saveDisabled}
+				>
+					{isPending
+						? 'Saving…'
+						: onCancel
+							? 'Save skills'
+							: editing
+								? 'Save changes'
+								: 'Add integration'}
 				</Button>
-			)}
-			{kind.supports_test && (
-				<TestConnectionButton
-					scope={scope}
-					kind={kind.kind}
-					entryId={entryId}
-					prepareConfig={prepareConfig}
-				/>
-			)}
-			<Button
-				type={saveDraft ? 'button' : 'submit'}
-				onPress={saveDraft}
-				variant="primary"
-				isPending={isPending}
-				isDisabled={saveDisabled}
-			>
-				{isPending
-					? 'Saving…'
-					: onCancel
-						? 'Save skills'
-						: entryId !== undefined
-							? 'Save changes'
-							: 'Add integration'}
-			</Button>
+				{saveAndOpen && (
+					<Button
+						type="button"
+						variant="primary"
+						isDisabled={isPending || saveDisabled}
+						onPress={saveAndOpen}
+					>
+						{explore ? 'Save and explore' : 'Save and connect'}
+					</Button>
+				)}
+			</div>
 		</div>
 	);
 }
@@ -656,51 +783,70 @@ function SkillUpdateOptIn({
 	);
 }
 
-function TestConnectionButton({
-	scope,
-	kind,
-	entryId,
-	prepareConfig,
-}: {
-	scope: IntegrationsScope;
-	kind: string;
-	entryId?: string;
-	prepareConfig: () => Record<string, unknown> | undefined;
-}) {
-	const testIntegration = useTestIntegration(scope);
-	const handleTest = async () => {
-		const body = prepareConfig();
-		if (!body) return;
-		try {
-			const result = await testIntegration.mutateAsync({
-				source: 'draft',
-				kind,
-				config: body,
-				...(entryId ? { id: entryId } : {}),
-			});
-			if (result.ok) {
-				toast.success(
-					`Connection OK${result.latency_ms !== undefined ? ` (${result.latency_ms} ms)` : ''}${
-						result.details ? ` — ${result.details}` : ''
-					}`,
-				);
-			} else {
-				toast.error(`Connection failed${result.details ? ` — ${result.details}` : ''}`);
-			}
-		} catch {
-			return;
-		}
-	};
+function probeScope(kind: IntegrationKind) {
+	switch (kind.kind) {
+		case 'postgres':
+			return 'Connects to PostgreSQL and runs SELECT 1.';
+		case 'clickhouse':
+			return 'Requests the ClickHouse version with SELECT version().';
+		case 'trino':
+			return 'Requests Trino server information.';
+		case 'iceberg_rest':
+			return 'Requests the Iceberg catalog configuration.';
+		case 'databricks':
+		case 'bigquery':
+			return 'Checks metadata access only.';
+		case 'pyspark':
+			return 'Checks endpoint reachability without authenticating to Spark.';
+		case 'snowflake':
+			return 'Checks Snowflake OAuth authentication and any configured role and database.';
+		case 'wandb':
+		case 'huggingface':
+			return 'Requests the current user profile.';
+		case 'otlp_logs':
+			return 'Sends an empty log request.';
+	}
+	if (kind.data_support?.objects || supportsObjectBrowse(kind))
+		return 'Lists storage locations or objects in the configured location.';
+	if (kind.category === 'package_registry') return 'Requests the package repository index.';
+	return 'Runs the provider’s connection check.';
+}
 
+function probeErrorMessage(error: Error) {
+	if (error instanceof ApiRequestError && error.status === 429) {
+		// The shared HTTP backoff can be shorter than the one-minute probe budget.
+		const minutes = Math.ceil((error.retryAfterMs ?? 0) / 60_000);
+		return `Too many connection tests. Try again in ${minutes > 1 ? `${minutes} minutes` : 'a minute'}.`;
+	}
+	return 'The server could not complete the check. Review the settings and try again.';
+}
+
+function ProbeStatus({
+	kind,
+	probe,
+}: {
+	kind: IntegrationKind;
+	probe: ReturnType<typeof useTestIntegration>;
+}) {
+	const result = probe.data;
+	const failed = probe.isError || result?.ok === false;
 	return (
-		<Button
-			type="button"
-			variant="ghost"
-			isDisabled={testIntegration.isPending}
-			onPress={() => void handleTest()}
-		>
-			<FlaskConical className="size-4" aria-hidden />
-			{testIntegration.isPending ? 'Testing…' : 'Test connection'}
-		</Button>
+		<>
+			<p>
+				Test connection runs on the Hub server. {probeScope(kind)} It does not verify notebook
+				access or permission to query your data.
+			</p>
+			{(failed || result) && (
+				<p
+					role={failed ? 'alert' : 'status'}
+					className={failed ? 'text-destructive' : 'text-foreground'}
+				>
+					<strong>{failed ? 'Connection test failed' : 'Connection test passed'}</strong>
+					{result?.latency_ms !== undefined && ` (${result.latency_ms} ms)`}
+					{result?.details && ` — ${result.details}`}
+					{probe.isError && ` — ${probeErrorMessage(probe.error)}`}
+				</p>
+			)}
+		</>
 	);
 }

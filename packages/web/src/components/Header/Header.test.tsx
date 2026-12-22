@@ -244,7 +244,7 @@ describe('Header', () => {
 		await user.click(screen.getByRole('menuitem', { name: /Org integrations/ }));
 
 		await waitFor(() =>
-			expect(screen.getByRole('heading', { name: 'Org integrations' })).toBeInTheDocument(),
+			expect(screen.getByRole('heading', { name: 'Org defaults' })).toBeInTheDocument(),
 		);
 		// The list must come from GET /org/integrations, not the project routes.
 		expect(await screen.findByText('warehouse')).toBeInTheDocument();

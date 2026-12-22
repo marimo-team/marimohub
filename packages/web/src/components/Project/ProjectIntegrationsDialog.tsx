@@ -7,6 +7,10 @@ import {
 	useIntegrationDirty,
 } from './IntegrationEditorGuard';
 import { Suspense, useState } from 'react';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { NotebookSnippet } from '@/components/DataBrowser/NotebookActions';
+import { DOCS_BASE } from '@/lib/links';
+import { integrationNotebookInfo, supportsIntegrationDataPage } from '@/lib/integrationNotebook';
 import { validateIntegrations } from '@marimo-hub/core/integration-validation';
 import { toast } from 'sonner';
 import {
@@ -37,6 +41,8 @@ import {
 } from '@/components/ui';
 import { Callout } from '@/components/ui/Callout';
 import {
+	useCapabilitiesQuery,
+	useUserQuery,
 	useDeleteIntegration,
 	useCopyIntegration,
 	useInheritedSettingsQuery,
@@ -48,8 +54,9 @@ import {
 } from '@/api/hooks';
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
+import { useDisclosure } from '@/hooks/useDisclosure';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
-import { canManageProject } from '@/lib/roles';
+import { canEditProject, canManageProject } from '@/lib/roles';
 import { filterBySearch } from '@/lib/search';
 import type { IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
 
@@ -132,10 +139,21 @@ function getKindPresentation(kind: IntegrationKind | undefined) {
 
 type View =
 	| { mode: 'list' }
+	| { mode: 'data'; path: string }
 	| { mode: 'catalog' }
 	| { mode: 'copy' }
 	| { mode: 'create'; kind: IntegrationKind }
 	| { mode: 'edit'; entry: IntegrationEntry };
+
+const ROW_LINK_CLASS = 'w-fit text-xs text-primary underline underline-offset-2';
+
+function canOpenInData(kind: IntegrationKind | undefined, entry?: IntegrationEntry) {
+	return supportsIntegrationDataPage(kind) && (!entry || (entry.enabled && !entry.shadowed));
+}
+
+function dataPath(pid: string, iid: string) {
+	return `/projects/${encodeURIComponent(pid)}/data/${encodeURIComponent(iid)}`;
+}
 
 export function ProjectIntegrationsPanel({
 	project,
@@ -144,33 +162,49 @@ export function ProjectIntegrationsPanel({
 	project: ProjectDetail;
 	modalEditor?: boolean;
 }) {
+	const [params] = useSearchParams();
+	const capabilities = useCapabilitiesQuery();
+	const user = useUserQuery();
+	const orgSettings = useDialogTarget<string>();
+	const dataAvailable = canEditProject(project.your_role)
+		? capabilities.data?.data_browser?.available
+		: undefined;
 	return (
 		<IntegrationEditorGuard>
 			<IntegrationsContent
 				scope={{ pid: project.id }}
 				canManage={canManageProject(project.your_role)}
 				modalEditor={modalEditor}
+				targetId={params.get('iid') ?? undefined}
+				openOrg={user.data?.is_super_admin ? orgSettings.open : undefined}
+				dataAvailable={dataAvailable}
 			/>
+			{orgSettings.isOpen && user.data?.is_super_admin && (
+				<OrgIntegrationsDialog
+					isOpen
+					onClose={orgSettings.close}
+					targetId={orgSettings.target ?? undefined}
+				/>
+			)}
 		</IntegrationEditorGuard>
 	);
 }
 
 export interface OrgIntegrationsDialogProps {
 	isOpen: boolean;
+	targetId?: string;
 	onClose: () => void;
 }
 
-// No client-side gating: only super admins can open this, and the server
-// rejects everyone else anyway.
-export function OrgIntegrationsDialog({ isOpen, onClose }: OrgIntegrationsDialogProps) {
+export function OrgIntegrationsDialog(props: OrgIntegrationsDialogProps) {
 	return (
 		<IntegrationEditorGuard>
-			<IntegrationsDialog isOpen={isOpen} onClose={onClose} />
+			<IntegrationsDialog {...props} />
 		</IntegrationEditorGuard>
 	);
 }
 
-function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+function IntegrationsDialog({ isOpen, onClose, targetId }: OrgIntegrationsDialogProps) {
 	const guard = useIntegrationGuard();
 	return (
 		<DialogModal
@@ -181,20 +215,35 @@ function IntegrationsDialog({ isOpen, onClose }: { isOpen: boolean; onClose: () 
 					onClose();
 				})
 			}
-			title="Org integrations"
+			title="Org defaults"
 			width="xl"
 		>
-			<IntegrationsContent key={String(isOpen)} scope="org" canManage enabled={isOpen} />
+			<IntegrationsContent
+				key={String(isOpen)}
+				scope="org"
+				canManage
+				enabled={isOpen}
+				targetId={targetId}
+			/>
 		</DialogModal>
 	);
 }
 
+interface IntegrationLinks {
+	dataAvailable?: boolean;
+	targetId?: string;
+	openOrg?: (iid: string) => void;
+}
+
 function IntegrationsContent({
+	targetId,
+	openOrg,
+	dataAvailable,
 	scope,
 	canManage,
 	enabled = true,
 	modalEditor = false,
-}: {
+}: IntegrationLinks & {
 	scope: IntegrationsScope;
 	canManage: boolean;
 	enabled?: boolean;
@@ -206,6 +255,8 @@ function IntegrationsContent({
 	const entriesQuery = useIntegrationsQuery(scope, enabled);
 	const kinds = kindsQuery.data;
 	const entries = entriesQuery.data;
+	if (view.mode === 'data') return <Navigate to={view.path} />;
+
 	const closeEditor = () => {
 		guard.reset();
 		setView({ mode: 'list' });
@@ -220,7 +271,7 @@ function IntegrationsContent({
 					: view.mode === 'edit'
 						? `Edit ${view.entry.name}`
 						: scope === 'org'
-							? 'Org integrations'
+							? 'Org defaults'
 							: 'Integrations';
 
 	const header = view.mode !== 'list' &&
@@ -282,6 +333,17 @@ function IntegrationsContent({
 		);
 	}
 
+	const editing = view.mode === 'edit' ? view.entry : undefined;
+	const editorKind =
+		view.mode === 'create' ? view.kind : kinds.find((kind) => kind.kind === editing?.kind);
+	const afterSave =
+		scope !== 'org' && dataAvailable && canOpenInData(editorKind, editing)
+			? (iid: string) => {
+					guard.reset();
+					setView({ mode: 'data', path: dataPath(scope.pid, iid) });
+				}
+			: undefined;
+
 	const editor = canManage && view.mode !== 'list' && (
 		<div className="flex flex-col gap-4 text-sm">
 			{header}
@@ -295,17 +357,16 @@ function IntegrationsContent({
 				scope !== 'org' ? (
 					<CopyView pid={scope.pid} kinds={kinds} onDone={closeEditor} />
 				) : null
-			) : view.mode === 'create' ? (
-				<IntegrationEditor scope={scope} kind={view.kind} onDone={closeEditor} />
-			) : view.mode === 'edit' ? (
+			) : (
 				<IntegrationEditor
-					key={view.entry.id}
+					key={editing?.id ?? editorKind?.kind}
 					scope={scope}
-					kind={kinds.find((k) => k.kind === view.entry.kind)}
-					entry={view.entry}
+					kind={editorKind}
+					entry={editing}
 					onDone={closeEditor}
+					onOpenData={afterSave}
 				/>
-			) : null}
+			)}
 		</div>
 	);
 
@@ -314,6 +375,10 @@ function IntegrationsContent({
 			{!modalEditor && editor}
 			{(modalEditor || !editor) && (
 				<ListView
+					key={targetId}
+					targetId={targetId}
+					openOrg={openOrg}
+					dataAvailable={dataAvailable}
 					scope={scope}
 					entries={entries}
 					kinds={kinds}
@@ -344,8 +409,8 @@ function InheritedSettings({ pid, iid }: { pid: string; iid: string }) {
 	return (
 		<div className="space-y-4 text-sm">
 			<p className="text-muted-foreground">
-				Super admins manage this entry in Org integrations. To override it, add a project
-				integration with the same name.
+				Super admins manage this entry in Org defaults. To override it, add a project integration
+				with the same name.
 			</p>
 			{settings.kind === 'mcp_server' ? (
 				<>
@@ -375,14 +440,99 @@ function InheritedSettings({ pid, iid }: { pid: string; iid: string }) {
 	);
 }
 
+function revealRow(row: HTMLLIElement | null) {
+	row?.focus({ preventScroll: true });
+	row?.scrollIntoView?.({ block: 'nearest' });
+}
+
+function NotebookSetup({ entry, kind }: { entry: IntegrationEntry; kind: IntegrationKind }) {
+	const setup = useDisclosure();
+	const notebook = entry.capabilities?.notebook;
+	if (
+		!entry.enabled ||
+		entry.shadowed ||
+		!notebook ||
+		notebook.status === 'unavailable' ||
+		(notebook.status === 'check_required' && notebook.next_action !== 'open_editor')
+	)
+		return null;
+
+	const title = `Notebook setup for ${entry.name}`;
+	const needsSignInCheck = notebook.status === 'check_required';
+	const needsDriver = kind.kind === 'sqlserver';
+	const info =
+		setup.isOpen && !needsSignInCheck && !needsDriver
+			? integrationNotebookInfo(entry, kind)
+			: undefined;
+	const packages = info?.requirements ?? kind.requirements;
+	return (
+		<>
+			<button
+				type="button"
+				className={ROW_LINK_CLASS}
+				aria-haspopup="dialog"
+				aria-label={title}
+				onClick={setup.open}
+			>
+				Notebook setup
+			</button>
+			{setup.isOpen && (
+				<DialogModal isOpen onClose={setup.close} title={title} width={info ? 'xl' : 'form'}>
+					<div className="flex min-w-0 flex-col gap-4 text-sm">
+						{needsSignInCheck ? (
+							<p>
+								Open an exclusive notebook editor to check whether this connection requires personal
+								sign-in.
+							</p>
+						) : needsDriver ? (
+							<p>
+								Ask the integration owner which SQL Server driver to use. Install SQLAlchemy and the
+								matching driver in your notebook environment.
+							</p>
+						) : (
+							packages.length > 0 && (
+								<div className="space-y-2">
+									<p>
+										Add any missing packages to <code>project.dependencies</code> in{' '}
+										<code>pyproject.toml</code>.
+									</p>
+									<ul className="list-inside list-disc font-mono text-xs wrap-anywhere">
+										{packages.map((pkg) => (
+											<li key={pkg}>{pkg}</li>
+										))}
+									</ul>
+								</div>
+							)
+						)}
+						<p>Restart running notebook sessions to apply changes.</p>
+						{info ? (
+							<>
+								<p>Paste the snippet into a Python cell. {info.description}</p>
+								<NotebookSnippet snippet={info.snippet} />
+							</>
+						) : (
+							<a className={ROW_LINK_CLASS} href={`${DOCS_BASE}/integrations`}>
+								Read the integrations guide
+							</a>
+						)}
+					</div>
+				</DialogModal>
+			)}
+		</>
+	);
+}
+
 function ListView({
+	targetId,
+	openOrg,
+	dataAvailable,
 	scope,
 	entries,
 	kinds,
 	canManage,
 	onAdd,
 	onEdit,
-}: {
+}: IntegrationLinks & {
 	scope: IntegrationsScope;
 	entries: IntegrationEntry[];
 	kinds: IntegrationKind[];
@@ -436,8 +586,7 @@ function ListView({
 							? 'Connections, tools, and shared configuration for new sessions across all projects. ' +
 								'A project overrides (or opts out of) an org integration by creating ' +
 								'one with the same name.'
-							: 'Connections, tools, and shared configuration for this project. Changes apply to new ' +
-								'sessions. Running sessions keep their current configuration.'}
+							: 'Connections, tools, and shared configuration for this project. Restart running sessions to apply changes.'}
 					</p>
 					<Protect can={canManage}>
 						<Button variant="primary" onPress={onAdd} className="shrink-0">
@@ -464,6 +613,9 @@ function ListView({
 				)}
 			</div>
 
+			{targetId && !entries.some((entry) => entry.id === targetId) && (
+				<output>This integration is unavailable. Showing all integrations.</output>
+			)}
 			{validationResults.map((result) => (
 				<Callout
 					key={`${result.ruleId}:${result.integrationIds.join(',')}`}
@@ -506,11 +658,15 @@ function ListView({
 						const kind = kindsByName.get(entry.kind);
 						const presentation = getKindPresentation(kind);
 						const { Icon } = presentation;
+						const current = entry.id === targetId;
 						return (
 							<li
 								key={entry.id}
 								data-testid="integration-row"
-								className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-3.5 shadow-xs sm:flex-row sm:items-center sm:justify-between"
+								ref={current ? revealRow : undefined}
+								tabIndex={current ? -1 : undefined}
+								aria-current={current ? 'true' : undefined}
+								className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-3.5 shadow-xs aria-[current=true]:ring-2 aria-[current=true]:ring-primary sm:flex-row sm:items-center sm:justify-between"
 							>
 								<span className="flex min-w-0 items-center gap-3">
 									<span
@@ -548,6 +704,30 @@ function ListView({
 											<span aria-hidden>·</span>
 											<span className="shrink-0 tabular-nums">v{entry.current_version}</span>
 										</span>
+										{scope !== 'org' && dataAvailable && canOpenInData(kind, entry) && (
+											<Link
+												to={dataPath(scope.pid, entry.id)}
+												className={ROW_LINK_CLASS}
+												aria-label={`Open ${entry.name} in Data`}
+											>
+												Open in Data
+											</Link>
+										)}
+										{dataAvailable === false && kind && <NotebookSetup entry={entry} kind={kind} />}
+										{isInherited(entry) &&
+											(openOrg ? (
+												<button
+													type="button"
+													className={ROW_LINK_CLASS}
+													onClick={() => openOrg(entry.id)}
+												>
+													Manage in Org defaults
+												</button>
+											) : (
+												<span className="text-xs text-muted-foreground">
+													Ask a super admin to change this in Org defaults.
+												</span>
+											))}
 									</span>
 								</span>
 								{canView(entry) && (
@@ -607,6 +787,28 @@ function ListView({
 	);
 }
 
+const CAPABILITY_LABELS = {
+	tables: 'Browse tables',
+	table_preview: 'Preview rows',
+	objects: 'Browse objects',
+	sql: 'Run SQL',
+	notebook: 'Notebook',
+	personal_sign_in: 'Personal sign-in',
+} satisfies Record<keyof NonNullable<IntegrationKind['data_support']>, string>;
+
+type Capability = keyof typeof CAPABILITY_LABELS;
+const CAPABILITIES = Object.keys(CAPABILITY_LABELS).filter((key): key is Capability =>
+	Object.hasOwn(CAPABILITY_LABELS, key),
+);
+
+function supports(kind: IntegrationKind, capability: Capability) {
+	if (kind.data_support) return kind.data_support[capability];
+	if (capability === 'sql') return kind.supports_sql;
+	if (capability === 'objects' || capability === 'tables')
+		return kind.browse_surfaces.includes(capability);
+	return false;
+}
+
 function CatalogView({
 	kinds,
 	onPick,
@@ -618,13 +820,19 @@ function CatalogView({
 }) {
 	const [query, setQuery] = useState('');
 	const [category, setCategory] = useState<'all' | IntegrationCategory>('all');
+	const [filters, setFilters] = useState<Capability[]>([]);
+	const selected = new Set(filters);
+	const capabilities = CAPABILITIES.filter((key) => kinds.some((kind) => supports(kind, key)));
+	const matchingKinds = kinds.filter((kind) => filters.every((filter) => supports(kind, filter)));
 	const categoryCounts = new Map<IntegrationCategory, number>();
-	for (const kind of kinds) {
+	for (const kind of matchingKinds) {
 		categoryCounts.set(kind.category, (categoryCounts.get(kind.category) ?? 0) + 1);
 	}
-	const categories = CATEGORY_ORDER.filter((value) => categoryCounts.has(value));
+	const categories = CATEGORY_ORDER.filter(
+		(value) => categoryCounts.has(value) || category === value,
+	);
 	const searchedKinds = filterBySearch(
-		kinds,
+		matchingKinds,
 		query,
 		(kind) =>
 			`${kind.title} ${kind.kind} ${kind.description} ${kind.category} ${kind.requirements.join(' ')}`,
@@ -659,7 +867,7 @@ function CatalogView({
 						className="rounded-full border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:border-ring hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:border-primary/30 data-[active=true]:bg-primary/10 data-[active=true]:text-primary"
 						data-active={category === 'all'}
 					>
-						All <span className="tabular-nums opacity-70">{kinds.length}</span>
+						All <span className="tabular-nums opacity-70">{matchingKinds.length}</span>
 					</button>
 					{categories.map((value) => {
 						const presentation = CATEGORY_PRESENTATION[value];
@@ -674,11 +882,38 @@ function CatalogView({
 							>
 								<CategoryIcon className="size-3.5" aria-hidden />
 								{presentation.label}{' '}
-								<span className="tabular-nums opacity-70">{categoryCounts.get(value)}</span>
+								<span className="tabular-nums opacity-70">{categoryCounts.get(value) ?? 0}</span>
 							</button>
 						);
 					})}
 				</fieldset>
+				{capabilities.length > 0 && (
+					<fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+						<legend className="mb-2 font-medium">Capabilities</legend>
+						{capabilities.map((key) => (
+							<label key={key} className="flex cursor-pointer items-center gap-1.5">
+								<input
+									type="checkbox"
+									aria-label={CAPABILITY_LABELS[key]}
+									className="accent-primary"
+									checked={selected.has(key)}
+									onChange={(event) =>
+										setFilters(
+											event.target.checked
+												? [...filters, key]
+												: filters.filter((value) => value !== key),
+										)
+									}
+								/>
+								{CAPABILITY_LABELS[key]}
+							</label>
+						))}
+						<p className="w-full text-muted-foreground">
+							Matches all selected capabilities. Availability depends on deployment settings,
+							credentials and permissions.
+						</p>
+					</fieldset>
+				)}
 			</div>
 
 			{visibleKinds.length === 0 ? (
@@ -686,7 +921,9 @@ function CatalogView({
 					<SearchX className="size-5 text-muted-foreground" aria-hidden />
 					<div>
 						<p className="font-medium">No matching integration types</p>
-						<p className="mt-1 text-xs text-muted-foreground">Try another search or category.</p>
+						<p className="mt-1 text-xs text-muted-foreground">
+							Try another search or remove a filter.
+						</p>
 					</div>
 					<Button
 						variant="ghost"
@@ -694,6 +931,7 @@ function CatalogView({
 						onPress={() => {
 							setQuery('');
 							setCategory('all');
+							setFilters([]);
 						}}
 					>
 						Clear Filters

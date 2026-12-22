@@ -4,6 +4,7 @@ import { ValidationError } from '../../errors';
 import type { SecretEnvelope, SecretRef } from '../../ports/secrets';
 import {
 	findStraySecretBoxes,
+	hasKeepMarker,
 	isKeepMarker,
 	openConfig,
 	REDACTED_SECRET,
@@ -81,6 +82,12 @@ describe('secretPaths', () => {
 		expect(JSON.stringify(stored)).not.toContain('t0ken');
 		expect(redactConfig(stored, secretPaths(json)).token).toEqual(REDACTED_SECRET);
 	});
+});
+
+it('recognizes retained secrets only at declared paths, including nested array entries', () => {
+	const marker = { $secret: { set: true } };
+	expect(hasKeepMarker({ secrets: [{ name: 'one', value: marker }] }, paths)).toBe(true);
+	expect(hasKeepMarker({ host: marker, auth: { password: 'replacement' } }, paths)).toBe(false);
 });
 
 describe('sealConfig / openConfig / redactConfig', () => {

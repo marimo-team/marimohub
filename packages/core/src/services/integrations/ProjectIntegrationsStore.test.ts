@@ -1082,20 +1082,34 @@ describe('ProjectIntegrationsStore', () => {
 		expect((await store.test(pid, { source: 'stored', id: created.id })).ok).toBe(true);
 	});
 
-	it('tests edited draft fields while resolving managed keep-markers from storage', async () => {
+	it('resolves retained secrets from the same head that satisfied the draft precondition', async () => {
 		const store = makeStore(bucket);
 		const created = await store.create(
 			pid,
 			{ kind: 'echo', name: 'prod', config: { greeting: 'old', token: 'valid' } },
 			ACTOR,
 		);
-		const result = await store.test(pid, {
-			source: 'draft',
+		const draft = {
+			source: 'draft' as const,
 			id: created.id,
 			kind: 'echo',
 			config: { greeting: 'edited', token: { $secret: { kind: 'managed', set: true } } },
+		};
+		const options = { expectedVersion: created.updated_at };
+		const read = bucket.get.bind(bucket);
+		vi.spyOn(bucket, 'get').mockImplementationOnce(async (key) => {
+			expect(key).toBe(paths.project(pid).integration(created.id).head);
+			const snapshot = await read(key);
+			await store.update(pid, created.id, { config: { token: 'rotated' } }, ACTOR);
+			return snapshot;
 		});
-		expect(result).toEqual({ ok: true, details: 'greeting=edited' });
+		await expect(store.test(pid, draft, undefined, options)).resolves.toEqual({
+			ok: true,
+			details: 'greeting=edited',
+		});
+		await expect(store.test(pid, draft, undefined, options)).rejects.toThrow(
+			PreconditionFailedError,
+		);
 	});
 
 	it('without a probe, testing is disabled and kinds report supports_test: false', async () => {

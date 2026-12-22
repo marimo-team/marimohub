@@ -1,5 +1,5 @@
 import { asRecord, isRecord, isStringRecord } from '@marimo-hub/core/validation';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { TextField as AriaTextField, FieldError, Label, TextArea } from 'react-aria-components';
@@ -40,11 +40,29 @@ function ConfigurationEditorFallback({ label, value, onChange, error }: Configur
 	);
 }
 
-// Stable ids for editable rows (kv pairs, list items): keying by index would
-// remount inputs on removal and lose focus; keying by content remounts per
-// keystroke. Rows live in field-local state with a synthetic id and sync out.
+// Editable rows need stable keys while the user types or removes a sibling.
 let nextRowId = 0;
 const rowId = () => ++nextRowId;
+
+type ListItem = Record<string, unknown>;
+
+// Auth switches remount lists. Keep row identity out of the config and never
+// let a new row inherit a removed row's secret by reusing its name.
+function createRowIdentities() {
+	const rows = new WeakMap<ListItem, { id: number; name: unknown; managed: Set<string> }>();
+	return (item: ListItem, previous?: ListItem) => {
+		const cached = rows.get(item);
+		if (cached) return cached;
+		const identity = (previous && rows.get(previous)) ?? {
+			id: rowId(),
+			name: item.name,
+			managed: new Set(Object.keys(item).filter((key) => isKeepMarker(item[key]))),
+		};
+		rows.set(item, identity);
+		return identity;
+	};
+}
+const RowIdentity = createContext<ReturnType<typeof createRowIdentities> | null>(null);
 
 export interface SchemaFormProps {
 	customFields?: Record<string, ReactNode>;
@@ -72,6 +90,7 @@ export function SchemaForm({
 	editing,
 	secretSources = defaultSecretSources,
 }: SchemaFormProps) {
+	const [identifyRow] = useState(createRowIdentities);
 	const groups = groupFields(schema, hints);
 	const requiredFields = new Set(schema.required);
 	const hasUnavailableSecrets =
@@ -87,28 +106,30 @@ export function SchemaForm({
 					source. Ask an administrator to configure inline encryption or an external secret backend.
 				</p>
 			)}
-			{groups.map((group) => (
-				// Groups partition the fields, so the first field key is unique.
-				<GroupSection key={group.fields[0].key} title={group.title} advanced={group.advanced}>
-					{group.fields.map(
-						({ key, node }) =>
-							customFields?.[key] ?? (
-								<SchemaField
-									key={key}
-									path={key}
-									node={node}
-									required={requiredFields.has(key)}
-									hints={hints}
-									value={value[key]}
-									onChange={(next) => setField(key, next)}
-									errors={errors}
-									editing={editing}
-									secretSources={secretSources}
-								/>
-							),
-					)}
-				</GroupSection>
-			))}
+			<RowIdentity value={identifyRow}>
+				{groups.map((group) => (
+					// Groups partition the fields, so the first field key is unique.
+					<GroupSection key={group.fields[0].key} title={group.title} advanced={group.advanced}>
+						{group.fields.map(
+							({ key, node }) =>
+								customFields?.[key] ?? (
+									<SchemaField
+										key={key}
+										path={key}
+										node={node}
+										required={requiredFields.has(key)}
+										hints={hints}
+										value={value[key]}
+										onChange={(next) => setField(key, next)}
+										errors={errors}
+										editing={editing}
+										secretSources={secretSources}
+									/>
+								),
+						)}
+					</GroupSection>
+				))}
+			</RowIdentity>
 		</div>
 	);
 }
@@ -142,6 +163,7 @@ function GroupSection({
 }
 
 interface SchemaFieldProps {
+	initialValue?: unknown;
 	path: string;
 	node: JsonSchemaNode;
 	required: boolean;
@@ -312,22 +334,35 @@ function UnionField(props: SchemaFieldProps & { label: string }) {
 	const discriminator = branchDiscriminator(active);
 	const record = asRecord(value) ?? {};
 	const selected = discriminator && record[discriminator.key];
+	const [initial] = useState(record);
+	const authDrafts = useRef(new Map<string, unknown>());
 
 	return (
 		<div className="flex flex-col gap-2">
 			<Segmented
 				label={label}
 				description={node.description}
+				optionLabels={{ oauth: 'OAuth' }}
 				options={branches.map((b) => branchDiscriminator(b)?.value ?? '?')}
 				value={typeof selected === 'string' ? selected : (discriminator?.value ?? '')}
-				onChange={(selected) => {
-					const branch = branches.find((b) => branchDiscriminator(b)?.value === selected);
-					// Switching branches resets to that branch's defaults — stale fields
-					// from the previous branch must not linger in the submitted config.
-					if (branch) onChange(buildDefaults(branch));
+				onChange={(method) => {
+					if (method === selected) return;
+					const branch = branches.find((b) => branchDiscriminator(b)?.value === method);
+					if (!branch) return;
+					// Keep inactive credentials out of the submitted config and scoped to this form.
+					if (path === 'auth' && typeof selected === 'string') {
+						authDrafts.current.set(selected, value);
+					}
+					onChange(authDrafts.current.get(method) ?? buildDefaults(branch));
 				}}
 			/>
 			<NestedFields
+				key={discriminator?.value}
+				initialRecord={
+					path === 'auth' && discriminator && initial[discriminator.key] === selected
+						? initial
+						: undefined
+				}
 				path={path}
 				required={active.required}
 				properties={Object.fromEntries(
@@ -366,6 +401,7 @@ function NestedObjectField(props: SchemaFieldProps & { label: string }) {
 }
 
 function NestedFields({
+	initialRecord,
 	path,
 	required,
 	properties,
@@ -381,6 +417,7 @@ function NestedFields({
 	properties: Record<string, JsonSchemaNode>;
 	hints: UiHints;
 	record: Record<string, unknown>;
+	initialRecord?: Record<string, unknown>;
 	onChange: (next: unknown) => void;
 	errors?: Record<string, string>;
 	editing?: boolean;
@@ -399,6 +436,7 @@ function NestedFields({
 				required={requiredFields.has(key)}
 				hints={hints}
 				value={record[key]}
+				initialValue={initialRecord?.[key]}
 				onChange={(next) => onChange({ ...record, [key]: next })}
 				errors={errors}
 				editing={editing}
@@ -425,6 +463,7 @@ function NestedFields({
 function SecretField({
 	node,
 	value,
+	initialValue = value,
 	onChange,
 	hint,
 	error,
@@ -433,7 +472,7 @@ function SecretField({
 	label,
 }: SchemaFieldProps & { hint?: FieldHint; error?: string; label: string }) {
 	const reference = referenceSecret(value);
-	const [initialManaged] = useState(() => isKeepMarker(value));
+	const [initialManaged] = useState(() => isKeepMarker(initialValue));
 	const lastInline = useRef<unknown>(isKeepMarker(value) || typeof value === 'string' ? value : '');
 	const [lastReference, setLastReference] = useState(reference);
 	if (
@@ -680,12 +719,20 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 	const multiline = Object.keys(itemSchema.properties ?? {}).some(
 		(key) => hintFor(hints, `${path}[0].${key}`)?.widget === 'textarea',
 	);
-	const [rows, setRows] = useState<{ id: number; item: Record<string, unknown> }[]>(() =>
-		(Array.isArray(value) ? value.filter(isRecord) : []).map((item) => ({ id: rowId(), item })),
-	);
-	const commit = (next: { id: number; item: Record<string, unknown> }[]) => {
-		setRows(next);
-		onChange(next.map((r) => r.item));
+	const identify = useContext(RowIdentity)!;
+	const items = Array.isArray(value) ? value.filter(isRecord) : [];
+	const rows = items.map((item) => ({ item, ...identify(item) }));
+	const update = (index: number, key: string, next: unknown) => {
+		const previous = items[index];
+		const item = { ...previous, [key]: next };
+		// The server resolves keep markers by exact name, including case.
+		if (key === 'name' && next !== previous.name) {
+			for (const [field, child] of Object.entries(itemSchema.properties ?? {})) {
+				if (isSecretNode(child) && isKeepMarker(item[field])) item[field] = '';
+			}
+		}
+		identify(item, previous);
+		onChange(items.with(index, item));
 	};
 	return (
 		<div className="flex flex-col gap-1.5">
@@ -705,18 +752,20 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 							className={cn('min-w-0', multiline ? 'w-full' : key === 'name' ? 'w-2/5' : 'flex-1')}
 						>
 							<SchemaField
+								key={
+									isSecretNode(child) && typeof row.item.name === 'string'
+										? row.item.name
+										: undefined
+								}
+								initialValue={
+									row.name === row.item.name && row.managed.has(key) ? KEEP_SECRET : undefined
+								}
 								path={`${path}[${i}].${key}`}
 								node={child}
 								required={requiredFields.has(key)}
 								hints={hints}
 								value={row.item[key]}
-								onChange={(next) =>
-									commit(
-										rows.map((r) =>
-											r.id === row.id ? { ...r, item: { ...r.item, [key]: next } } : r,
-										),
-									)
-								}
+								onChange={(next) => update(i, key, next)}
 								errors={errors}
 								editing={editing}
 								secretSources={secretSources}
@@ -727,7 +776,7 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 						label="Remove"
 						tooltip="Remove"
 						tone="danger"
-						onPress={() => commit(rows.filter((r) => r.id !== row.id))}
+						onPress={() => onChange(items.filter((_, index) => index !== i))}
 					>
 						<Trash2 className="size-4" />
 					</IconButton>
@@ -737,9 +786,7 @@ function ObjectListField(props: SchemaFieldProps & { label: string }) {
 				<Button
 					variant="ghost"
 					size="sm"
-					onPress={() =>
-						commit([...rows, { id: rowId(), item: asRecord(buildDefaults(itemSchema)) ?? {} }])
-					}
+					onPress={() => onChange([...items, asRecord(buildDefaults(itemSchema)) ?? {}])}
 				>
 					<Plus className="size-4" />
 					Add

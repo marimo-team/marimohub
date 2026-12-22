@@ -5757,6 +5757,8 @@ components:
             - source
             - id
           additionalProperties: false
+      description: Drafts that retain stored secrets must send the opened integration
+        ETag in If-Match.
     IntegrationQueryReadinessCheck:
       type: object
       properties:
@@ -29013,6 +29015,12 @@ paths:
           required: true
           name: pid
           in: path
+        - schema:
+            type: string
+            example: '"2025-03-05T14:00:00Z"'
+          required: false
+          name: if-match
+          in: header
       requestBody:
         required: true
         content:
@@ -29050,6 +29058,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Precondition failed (If-Match did not match the current version)
           content:
             application/json:
               schema:
@@ -32528,6 +32542,13 @@ paths:
         - Integrations
       summary: Probe connectivity for an unsaved or stored org config (requires
         org-integration.manage)
+      parameters:
+        - schema:
+            type: string
+            example: '"2025-03-05T14:00:00Z"'
+          required: false
+          name: if-match
+          in: header
       requestBody:
         required: true
         content:
@@ -32565,6 +32586,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Precondition failed (If-Match did not match the current version)
           content:
             application/json:
               schema:

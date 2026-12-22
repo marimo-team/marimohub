@@ -140,6 +140,54 @@ describe('SchemaForm', () => {
 		expect(input).toHaveAttribute('type', 'password');
 	});
 
+	it('keeps replacements and restore actions with their original named rows on reorder', async () => {
+		const user = setupUser();
+		const listSchema: JsonSchemaNode = {
+			type: 'object',
+			properties: {
+				headers: {
+					type: 'array',
+					items: {
+						type: 'object',
+						properties: { name: { type: 'string' }, value: schema.properties!.api_key },
+						required: ['name', 'value'],
+					},
+				},
+			},
+		};
+		const original = [
+			{ name: 'first', value: KEEP_SECRET },
+			{ name: 'second', value: 'new' },
+		];
+		const update = vi.fn();
+		function ReorderableList() {
+			const [headers, setHeaders] = useState<unknown[]>(original);
+			return (
+				<>
+					<SchemaForm
+						editing
+						schema={listSchema}
+						hints={{}}
+						value={{ headers }}
+						onChange={(value) => {
+							if (Array.isArray(value.headers)) setHeaders(value.headers);
+							update(value);
+						}}
+					/>
+					<button type="button" onClick={() => setHeaders(headers.toReversed())}>
+						Reverse
+					</button>
+				</>
+			);
+		}
+		render(<ReorderableList />);
+		await user.click(screen.getByRole('button', { name: 'Replace' }));
+		await user.click(screen.getByRole('button', { name: 'Reverse' }));
+		expect(screen.getAllByLabelText('Name')[0]).toHaveValue('second');
+		await user.click(screen.getByRole('button', { name: 'Restore stored encrypted value' }));
+		expect(update).toHaveBeenLastCalledWith({ headers: original.toReversed() });
+	});
+
 	it('switches between encrypted and external secret inputs', async () => {
 		const user = setupUser();
 		render(

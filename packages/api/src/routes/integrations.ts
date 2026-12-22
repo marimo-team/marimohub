@@ -266,7 +266,10 @@ const TestIntegrationBody = z
 			.strict(),
 		z.object({ source: z.literal('stored'), id: IntegrationIdSchema }).strict(),
 	])
-	.openapi('IntegrationTestRequest');
+	.openapi('IntegrationTestRequest', {
+		description:
+			'Drafts that retain stored secrets must send the opened integration ETag in If-Match.',
+	});
 
 const QueryReadinessBody = z
 	.object({ kind: z.string().min(1), config: ConfigSchema })
@@ -480,14 +483,14 @@ const testIntegration = createRoute({
 	operationId: 'integrations.project.test',
 	tags: ['Integrations'],
 	summary: 'Probe connectivity for an unsaved config or a stored instance (manager only)',
-	request: { params: ProjectIdParam, body: jsonBody(TestIntegrationBody) },
+	request: { params: ProjectIdParam, headers: IfMatchHeader, body: jsonBody(TestIntegrationBody) },
 	responses: {
 		200: jsonContent(
 			z.object({ success: z.literal(true), data: TestResultSchema }),
 			'Probe outcome (never secret material)',
 		),
 		...commonErrors(),
-		...errorResponses(403, 404, 429),
+		...errorResponses(403, 404, 412, 429),
 	},
 });
 
@@ -629,14 +632,14 @@ const testOrgIntegration = createRoute({
 	tags: ['Integrations'],
 	summary:
 		'Probe connectivity for an unsaved or stored org config (requires org-integration.manage)',
-	request: { body: jsonBody(TestIntegrationBody) },
+	request: { headers: IfMatchHeader, body: jsonBody(TestIntegrationBody) },
 	responses: {
 		200: jsonContent(
 			z.object({ success: z.literal(true), data: TestResultSchema }),
 			'Probe outcome (never secret material)',
 		),
 		...commonErrors(),
-		...errorResponses(403, 404, 429),
+		...errorResponses(403, 404, 412, 429),
 	},
 });
 
@@ -1030,11 +1033,15 @@ function assertBudget(budget: SlidingWindowBudget<string>, userId: string, messa
 }
 
 const testBudget = createUserBudget(10);
-function startConnectionTest(userId: string, signal: AbortSignal): IntegrationTestOptions {
+function startConnectionTest(
+	userId: string,
+	signal: AbortSignal,
+	expectedVersion: string | undefined,
+): IntegrationTestOptions {
 	const charge = () =>
 		assertBudget(testBudget, userId, 'Too many connection tests — try again in a minute.');
 	charge();
-	return { signal, chargeAdditionalRequest: charge };
+	return { signal, expectedVersion, chargeAdditionalRequest: charge };
 }
 
 export function trackedTestBudgets(): number {
@@ -1109,7 +1116,7 @@ app.openapi(testIntegration, async (c) => {
 		'integration.manage',
 		deps,
 	);
-	const options = startConnectionTest(user.id, c.req.raw.signal);
+	const options = startConnectionTest(user.id, c.req.raw.signal, ifMatchToken(c));
 	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
@@ -1288,7 +1295,7 @@ app.openapi(testOrgIntegration, async (c) => {
 		deps,
 		'Requires org-integration.manage',
 	);
-	const options = startConnectionTest(user.id, c.req.raw.signal);
+	const options = startConnectionTest(user.id, c.req.raw.signal, ifMatchToken(c));
 	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
