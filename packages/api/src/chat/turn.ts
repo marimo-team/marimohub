@@ -1,4 +1,4 @@
-import { draftSkillTool } from '@marimo-hub/core/chat/skill-draft';
+import { draftSkillTool, pinnedFileNames } from '@marimo-hub/core/chat/skill-draft';
 import { MAX_SUPPORT_PATH } from '@marimo-hub/core/skill-bundle';
 import { isRecord } from '@marimo-hub/core/validation';
 import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
@@ -339,9 +339,10 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			turn,
 			emit,
 			signal: runtimeSignal,
-			attachmentNames: history.flatMap(
-				({ metadata }) => metadata.attachments?.map((file) => file.name) ?? [],
-			),
+			fileNames: [
+				...pinnedFileNames(repositories),
+				...history.flatMap(({ metadata }) => metadata.attachments?.map((file) => file.name) ?? []),
+			],
 			skillPins: catalog.pins,
 			async onSkillUpdated(review, revision) {
 				const updated = new Map(skills);

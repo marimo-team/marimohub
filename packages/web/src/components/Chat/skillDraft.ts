@@ -5,7 +5,7 @@ import { isToolPart, readToolPreview } from './toolActivityModel';
 
 export function skillDraftSource(
 	message: ChatUIMessage,
-	attachmentNames: readonly string[] = [],
+	fileNames: readonly string[] = [],
 ): {
 	proposal?: SkillDraft;
 	workflow?: string;
@@ -19,7 +19,7 @@ export function skillDraftSource(
 		if (part.state !== 'output-available') continue;
 		const result = draftResultSchema.safeParse(readToolPreview(part.output));
 		if (!result.success) continue;
-		const proposal = prepareDraft(result.data, attachmentNames);
+		const proposal = prepareDraft(result.data, fileNames);
 		if (proposal.steps.length > 0) return { proposal };
 	}
 	// A failed draft's summary and intermediate tool narration aren't workflow steps.

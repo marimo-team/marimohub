@@ -72,9 +72,6 @@ export function useProjectChatController(pid: string) {
 		setReading(false);
 		setMessage(emptyDraft);
 	};
-	const restoreDraft = (message: ChatDraft) => {
-		if (!fileRead.current) setMessage((current) => (hasDraft(current) ? current : message));
-	};
 	const [error, setMessageError] = useState<{ message: string; assistantId?: string } | null>(null);
 	const setError = (message: string | null, assistantId?: string) =>
 		setMessageError(message ? { message, assistantId } : null);
@@ -112,8 +109,16 @@ export function useProjectChatController(pid: string) {
 		setParams(next, { replace });
 	};
 	const draftOccupied = reading || hasDraft(messageDraft);
+	const occupied = useRef(draftOccupied);
+	useLayoutEffect(() => {
+		occupied.current = draftOccupied;
+	}, [draftOccupied]);
+	const restoreDraft = (message: ChatDraft) => {
+		if (occupied.current || fileRead.current) return false;
+		setMessage(message);
+		return true;
+	};
 	const chat = useProjectChatSession(pid, cid, create.isPending || update.isPending, {
-		draftOccupied,
 		onRestore: restoreDraft,
 		onError: setError,
 		onWorkingNotebook: () => {
@@ -166,7 +171,6 @@ export function useProjectChatController(pid: string) {
 	);
 	const conversations = list.data?.conversations ?? [];
 	const home = !cid || (chat.ready && messages.length === 0 && !busy);
-	// Reselecting a skill replaces its pin, clearing review for that selection only.
 	const review = skills.filter((pin) => messageDraft.review?.has(pin));
 	const canSubmit = review.length === 0 && !reading && (canSend || canQueue);
 	const addFiles = async (files: File[]) => {
@@ -211,6 +215,13 @@ export function useProjectChatController(pid: string) {
 			report(cause, 'Could not stop the response.');
 		}
 	};
+	const enterCreated = (id: string, notebook = false) => {
+		chat.attachDrafts(id);
+		activeCid.current = id;
+		setParams(notebook ? { conversation: id, notebook: '1' } : { conversation: id }, {
+			replace: !notebook,
+		});
+	};
 	const submit = async () => {
 		const message = { text: draft.trim(), attachments, skills };
 		if ((!message.text && attachments.length === 0) || !canSubmit || fileRead.current) return;
@@ -231,11 +242,10 @@ export function useProjectChatController(pid: string) {
 			// The new conversation's session mounts on the next render; the queue
 			// delivers the message once it is ready.
 			chat.enqueue(message, created.conversation.id);
-			activeCid.current = created.conversation.id;
-			setParams({ conversation: created.conversation.id }, { replace: true });
+			enterCreated(created.conversation.id);
 		} catch (cause) {
 			if (mounted.current && activeCid.current === cid) {
-				restoreDraft(message);
+				if (!restoreDraft(message)) chat.enqueue(message, null, 'restore');
 				setError(cause instanceof Error ? cause.message : 'Unable to send your message.');
 			}
 		}
@@ -286,8 +296,7 @@ export function useProjectChatController(pid: string) {
 	) => {
 		const { conversation } = await create.mutateAsync(input);
 		if (!mounted.current || activeCid.current !== cid) return;
-		activeCid.current = conversation.id;
-		setParams({ conversation: conversation.id }, { replace: true });
+		enterCreated(conversation.id);
 	};
 	const addRepository = async (pin: AddRepository) => {
 		if (cid) await update.mutateAsync({ cid, add_repository: pin });
@@ -316,8 +325,7 @@ export function useProjectChatController(pid: string) {
 		try {
 			const created = await create.mutateAsync('Notebook chat');
 			if (!mounted.current || activeCid.current !== cid) return;
-			activeCid.current = created.conversation.id;
-			setParams({ conversation: created.conversation.id, notebook: '1' });
+			enterCreated(created.conversation.id, true);
 		} catch (cause) {
 			report(cause, 'Could not create conversation.');
 		}
@@ -446,10 +454,8 @@ export function useProjectChatController(pid: string) {
 		failed: chat.failed,
 		draftOccupied,
 		restore: (item: (typeof chat.failed)[number]) => {
-			if (item.recovery !== 'restore' || item.cid !== cid || draftOccupied || fileRead.current)
-				return;
+			if (item.recovery !== 'restore' || item.cid !== cid || !restoreDraft(item.draft)) return;
 			chat.removeQueued(item.id);
-			setMessage(item.draft);
 			setError(null);
 			composer.current?.focus();
 		},

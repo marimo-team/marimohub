@@ -44,6 +44,12 @@ If any changed, read the selected instructions again and check the updated
 prompt budget before confirming the load. Reference reads check the current
 revision and read access on every call.
 
+Interactive turns can offer `draft_skill` to project managers even if updates
+are disabled. The tool returns a suggestion for review. Only an explicit save
+in the editor creates a skill. Use `propose_skill_update` for an eligible edit
+and [the skill review endpoint](../docs/ai.md#review-an-assistant-edit) to
+answer it.
+
 ## GitHub context
 
 With a browser session, POST `repository` and a `branches` or `directory`

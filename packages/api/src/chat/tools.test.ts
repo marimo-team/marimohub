@@ -152,6 +152,15 @@ function mockRemote(list: RpcHandler, call: RpcHandler, sessionId?: string) {
 
 const approvedUrl = 'https://approved.example/mcp';
 const queuedUrl = 'https://queued.example/mcp';
+const fullToolList = Array.from({ length: 64 }, (_, i) => `t${i}`);
+
+function remoteTools(names = fullToolList) {
+	return names.map((name) => ({ name, inputSchema: { type: 'object' } }));
+}
+
+function advertisedTools(servers: { name: string; tools: string[] }[]) {
+	return servers.flatMap((server) => server.tools.map((tool) => `mcp__${server.name}__${tool}`));
+}
 
 async function catalogFixture(
 	runtime?: ChatRuntime,
@@ -320,35 +329,65 @@ describe('chat tool session', () => {
 		expect(results).toMatchObject(['Private rules', limit, limit, limit, limit]);
 	});
 
-	it('shows exactly the MCP tools inference can use at the catalog limit with and without a pin', async () => {
+	it('rebalances a full MCP catalog after changing pins, exclusions and skill opt-in', async () => {
 		const { pin, addRepository } = chatRepository();
-		const { request, base, path, model, addServer, create } = await catalogFixture();
-		const tools = Array.from({ length: 64 }, (_, i) => `t${i}`);
-		for (const name of ['a', 'b']) await addServer(name, tools);
+		const { request, base, path, model, addServer, create, pid, integrations } =
+			await catalogFixture();
+		const config = {
+			instructions: 'Keep the shared context.',
+			skills: [{ name: 'metrics', content: 'Use net revenue.' }],
+			allow_skill_updates_from_chat: true,
+		};
+		const guides = await integrations.create(
+			pid,
+			{ name: 'guides', kind: 'agent_context', config },
+			ACTOR,
+		);
+		const first = await addServer('a', fullToolList);
+		for (const name of ['b', 'c']) await addServer(name, fullToolList);
 		mockRemote(
-			() => ({ tools: tools.map((name) => ({ name, inputSchema: { type: 'object' } })) }),
+			({ cursor }) => ({
+				tools: remoteTools(cursor ? fullToolList.slice(32) : fullToolList.slice(0, 32)),
+				nextCursor: cursor ? undefined : 'second',
+			}),
 			vi.fn(),
 		);
 		const cid = await create({ add_repository: addRepository });
 		const conversation = `${base}/conversations/${cid}`;
 		for (const pinned of [true, false]) {
-			if (!pinned)
+			if (!pinned) {
+				await integrations.update(
+					pid,
+					guides.id,
+					{ config: { ...config, allow_skill_updates_from_chat: false } },
+					ACTOR,
+				);
+				await expectOk(
+					await request('PATCH', conversation, { mcp_server: { id: first.id, excluded: true } }),
+					'conversations.update',
+				);
 				await expectOk(
 					await request('PATCH', conversation, { remove_repository: pin }),
 					'conversations.update',
 				);
+			}
 			const { servers } = await expectOk(
 				await request('GET', `${path}?cid=${cid}`),
 				'conversations.listMcpServers',
 			);
-			const advertised = servers.flatMap((server) =>
-				server.tools.map((tool) => `mcp__${server.name}__${tool}`),
-			);
+			const advertised = advertisedTools(servers);
 			const stream = await request('POST', `${conversation}/stream`, { content: 'Help' });
 			expect(stream.status).toBe(200);
 			await stream.text();
 			const names = model.doStreamCalls.at(-1)!.tools!.map((t) => t.name);
 			expect(names).toHaveLength(128);
+			expect(new Set(names).size).toBe(128);
+			expect(names).toEqual(
+				expect.arrayContaining(['load_chat_attachment', 'load_agent_skill', 'draft_skill']),
+			);
+			expect(names.includes('propose_skill_update')).toBe(pinned);
+			expect(names.some((name) => name.startsWith('mcp__a__'))).toBe(pinned);
+			expect(names.some((name) => name.startsWith('mcp__c__'))).toBe(!pinned);
 			expect(names.includes('list_repository_files')).toBe(pinned);
 			expect(names.includes('read_repository_file')).toBe(pinned);
 			expect(advertised.toSorted()).toEqual(
@@ -509,13 +548,9 @@ describe('chat tool session', () => {
 					},
 					ACTOR,
 				);
-			const names = Array.from({ length: 64 }, (_, i) => `t${i}`);
-			for (const name of ['a', 'b']) await addServer(name, names);
-			mockRemote(
-				() => ({ tools: names.map((name) => ({ name, inputSchema: { type: 'object' } })) }),
-				vi.fn(),
-			);
-			const excluded = pinned ? await addServer('hidden', names) : undefined;
+			for (const name of ['a', 'b']) await addServer(name, fullToolList);
+			mockRemote(() => ({ tools: remoteTools() }), vi.fn());
+			const excluded = pinned ? await addServer('hidden', fullToolList) : undefined;
 			const cid = await create(
 				pinned
 					? {
@@ -529,9 +564,7 @@ describe('chat tool session', () => {
 					await request('GET', path + suffix),
 					'conversations.listMcpServers',
 				);
-				return result.servers.flatMap((server) =>
-					server.tools.map((tool) => `mcp__${server.name}__${tool}`),
-				);
+				return advertisedTools(result.servers);
 			};
 			const fresh = await browse('');
 			const saved = await browse(`?cid=${cid}`);
@@ -682,23 +715,20 @@ describe('chat tool session', () => {
 		expect(env.warnings).toEqual([]);
 	});
 
-	it.each([0, 1, 2])(
+	it.each([0, 1, 2, 3])(
 		'caps the combined catalog and reports omitted tools with %i skill tools',
 		async (skillToolCount) => {
 			const url = 'https://tools.example/mcp';
 			const options = { bucket: await createInitializedBucket(), registry: defaultRegistry() };
 			const org = new OrgIntegrationsStore(options);
-			const allowed = Array.from({ length: 64 }, (_, i) => ({ name: `t${i}` }));
+			const allowed = fullToolList.map((name) => ({ name }));
 			for (const name of ['a', 'b']) {
 				await org.create(
 					{ kind: 'mcp_server', name, config: { url, allowed_tools: allowed } },
 					ACTOR,
 				);
 			}
-			mockRemote(
-				() => ({ tools: allowed.map(({ name }) => ({ name, inputSchema: { type: 'object' } })) }),
-				vi.fn(),
-			);
+			mockRemote(() => ({ tools: remoteTools() }), vi.fn());
 			const env = await session(
 				{
 					integrations: new ProjectIntegrationsStore(options),

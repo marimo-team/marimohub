@@ -159,9 +159,9 @@ the conversation when they send. If GitHub access expires, reconnect or
 remove the unavailable pin before retrying.
 
 **Private source can reach the configured model.** Hub rechecks access on each
-read and keeps GitHub credentials on the server. It masks common secrets, but
-you should exclude sensitive files. Removing a pin leaves earlier answers intact,
-including quoted code.
+read and keeps GitHub credentials on the server. It masks common secrets and
+omits indented credential blocks. Exclude sensitive files because these checks
+can miss private data. Removing a pin leaves earlier answers and quoted code intact.
 
 Chat treats source as untrusted. It can list folders and read up to 16 KiB of
 UTF-8 text per file, flagging truncated results. It skips symlinks, submodules,
@@ -184,8 +184,11 @@ Including a server grants no approvals. Consent cards show the server, destinati
 tool and arguments with credentials masked. Read-only tools share approval per
 server. Unannotated tools need per-tool approval and destructive tools ask every
 time. Editing the integration requires fresh consent. Manage approvals under
-**Permissions** or with `project_conversations`. Hub and external tools share
-a limit of 24 calls per turn.
+**Permissions** or with `project_conversations`.
+
+Chat reserves space for Hub tools, including skill and repository reads, before
+adding MCP tools to the 128-tool catalog. The picker flags omitted tools.
+All tools share a limit of 24 calls per turn.
 
 Browsing and changing exclusions require `integration.read` on the project.
 `GET /api/v1/projects/{pid}/chat-mcp-servers?cid={cid}` lists enabled servers
@@ -202,18 +205,17 @@ Select up to 16 skills per message. Click a chip to remove it.
 
 #### Save a workflow as a skill
 
-Project managers can choose **Save as skill** on an answer to draft from its
-final text, or ask “Draft a skill from the steps we used to compare forecasts.”
-Choose **Review draft** to open a suggestion, or **Decline** to set it aside.
-You can reopen a declined draft. Saving adds one skill and leaves existing
-skills, bundled files and shared integration settings unchanged.
+Project managers can choose **Save as skill** on an answer or ask Chat to
+draft a skill. Choose **Review draft** to open a suggestion or **Decline** to
+set it aside for later. Saving adds one skill and preserves existing skills,
+bundled files and shared settings. It does not require opting in to assistant edits.
 
 1. Check similar skills and choose an active project **Agent context** integration
    or create one. Use a unique skill name. A matching name never replaces a skill.
-2. Check the name, description and Markdown. Automatic checks can miss private
-   details or omit useful steps. Remove credentials, personal data and references
-   to specific files or chats. Rewrite missing steps in general terms.
-   Detected credential assignments block saving.
+2. Review the name, description and Markdown. Chat filters attachment and
+   pinned file names, but it can miss private details or omit useful steps.
+   Replace sensitive details with general instructions. Detected credential
+   assignments block saving.
 3. Confirm your review and choose **Save skills** to share with everyone in the
    project. Chat checks manager access again. **Cancel** leaves the project unchanged.
 4. Choose **Use** to add the saved skill to your next message without sending it.
@@ -233,19 +235,17 @@ count as edits. Remove or reselect flagged skills before sending.
 **Requested** shows your selections. **Loaded** includes skills the assistant
 discovered on its own. **Recently used** lists up to three loaded skills.
 
-Queued messages keep their files and selected revisions. If a skill changes
-or disappears, Chat restores the rejected message. If you’ve started another
-draft, clear the composer and choose **Restore draft**. Remove or reselect
-the affected skills. For other rejections before a turn starts, Chat restores
-the message or offers **Retry message** if the composer is occupied.
+Queued messages keep their files and skill revisions. If a skill changes or
+disappears, remove or reselect it before sending again. If the instructions
+exceed the context limit, select fewer skills. Chat keeps rejected requests in
+the transcript and excludes them from unrelated follow-ups.
 
-If Chat can’t confirm delivery, **Restore draft** returns the text, files and
-skills to an empty composer without sending. Check the conversation before
-resending.
-
-If the instructions exceed the context limit, send a new message with fewer
-skills. Chat keeps rejected requests in the transcript and excludes them from
-unrelated follow-ups.
+If Chat can’t create the conversation or rejects a selection, it restores the
+message to an empty composer. If you’ve started another draft, clear it and
+choose **Restore draft** to recover the text, files and skills without sending.
+Check the conversation before resending if delivery is uncertain. For other
+confirmed rejections before a turn starts, **Retry message** resends the
+submission without replacing your newer draft.
 
 #### Skill access and discovery
 

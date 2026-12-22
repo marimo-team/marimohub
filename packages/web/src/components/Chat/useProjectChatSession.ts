@@ -13,7 +13,7 @@ import {
 
 type Submission = { cid: string; draft: ChatDraft; previousUserMessageId?: string };
 type Recovery = 'retry' | 'restore';
-type QueuedMessage = { id: string; cid: string; draft: ChatDraft; recovery?: Recovery };
+type QueuedMessage = { id: string; cid: string | null; draft: ChatDraft; recovery?: Recovery };
 
 /**
  * Joins the saved record and the live AI SDK session for one conversation. The
@@ -26,8 +26,7 @@ export function useProjectChatSession(
 	cid: string | null,
 	contextPending: boolean,
 	callbacks: {
-		draftOccupied: boolean;
-		onRestore: (draft: ChatDraft) => void;
+		onRestore: (draft: ChatDraft) => boolean;
 		onError: (message: string, assistantId?: string) => void;
 		onWorkingNotebook?: (notebookId: string) => void;
 	},
@@ -41,7 +40,7 @@ export function useProjectChatSession(
 	const queued = visible.filter((item) => !item.recovery);
 	const enqueue = useCallback(
 		(draft: ChatDraft, forCid: string | null = cid, recovery?: Recovery) => {
-			if (!forCid) return;
+			if (!forCid && recovery !== 'restore') return;
 			const item = { cid: forCid, draft, id: crypto.randomUUID(), recovery };
 			setQueue((current) => [...current, item]);
 		},
@@ -49,8 +48,7 @@ export function useProjectChatSession(
 	);
 	const recover = useCallback(
 		({ draft, cid }: Submission, recovery: Recovery) => {
-			if (callbacks.draftOccupied) enqueue(draft, cid, recovery);
-			else callbacks.onRestore(draft);
+			if (!callbacks.onRestore(draft)) enqueue(draft, cid, recovery);
 		},
 		[callbacks, enqueue],
 	);
@@ -141,6 +139,7 @@ export function useProjectChatSession(
 	);
 	const dispatch = useCallback(
 		(item: QueuedMessage) => {
+			if (!item.cid || item.recovery === 'restore') return;
 			setQueue((current) => current.filter((entry) => entry.id !== item.id));
 			void send(item.cid, item.draft);
 		},
@@ -163,6 +162,11 @@ export function useProjectChatSession(
 		failed: visible.filter((item) => item.recovery),
 		retry: dispatch,
 		clearQueue: () => setQueue([]),
+		// A failed first send has no conversation yet. Keep it with this composer on creation.
+		attachDrafts: (id: string) =>
+			setQueue((current) =>
+				current.map((item) => (item.cid === null ? { ...item, cid: id } : item)),
+			),
 		enqueue,
 		removeQueued: (id: string) => setQueue((current) => current.filter((item) => item.id !== id)),
 		send,

@@ -1,4 +1,4 @@
-import { prepareDraft } from '@marimo-hub/core/chat/skill-draft';
+import { pinnedFileNames, prepareDraft } from '@marimo-hub/core/chat/skill-draft';
 import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import { useId, useState } from 'react';
 import {
@@ -11,7 +11,7 @@ import {
 	ThumbsUp,
 	ThumbsDown,
 } from 'lucide-react';
-import type { ChatSkillPin, ChatRating, ChatUIMessage } from '@/api/conversations';
+import type { ChatRepository, ChatSkillPin, ChatRating, ChatUIMessage } from '@/api/conversations';
 import { Button } from '@/components/ui';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { formatAbsolute } from '@/lib/time';
@@ -130,7 +130,7 @@ type MessageActions = {
 };
 
 function Message({
-	attachmentNames,
+	fileNames,
 	onSaveSkill,
 	onRate,
 	ratingDisabled,
@@ -141,13 +141,13 @@ function Message({
 }: ActivityProps &
 	MessageActions & {
 		message: ChatUIMessage;
-		attachmentNames: string[];
+		fileNames: string[];
 	}) {
 	const { copied, copy } = useCopyToClipboard();
 	const text = messageText(message);
 	const user = message.role === 'user';
 	const [declined, setDeclined] = useState(false);
-	const { proposal, workflow } = onSaveSkill ? skillDraftSource(message, attachmentNames) : {};
+	const { proposal, workflow } = onSaveSkill ? skillDraftSource(message, fileNames) : {};
 	const createdAt = message.metadata?.created_at;
 	const requested = message.metadata?.requested_skills;
 	const pins = user ? requested : message.metadata?.loaded_skills;
@@ -280,7 +280,7 @@ function Message({
 							aria-label="Save as skill"
 							title="Save as skill"
 							className={actionClass}
-							onClick={() => onSaveSkill(prepareDraft(workflow, attachmentNames))}
+							onClick={() => onSaveSkill(prepareDraft(workflow, fileNames))}
 						>
 							<BookmarkPlus className="size-3.5" aria-hidden />
 						</button>
@@ -305,21 +305,26 @@ function Message({
 
 export function ChatMessages({
 	messages,
+	repositories,
 	onReuse,
 	canReuse = true,
 	...activity
 }: ActivityProps &
 	MessageActions & {
 		messages: readonly ChatUIMessage[];
+		repositories?: readonly ChatRepository[];
 	}) {
-	const attachmentNames = messages.flatMap(({ parts }) =>
-		parts.flatMap((part) => (part.type === 'file' && part.filename ? [part.filename] : [])),
-	);
+	const fileNames = [
+		...pinnedFileNames(repositories),
+		...messages.flatMap(({ parts }) =>
+			parts.flatMap((part) => (part.type === 'file' && part.filename ? [part.filename] : [])),
+		),
+	];
 	return messages.map((message) => (
 		<Message
 			key={message.id}
 			message={message}
-			attachmentNames={attachmentNames}
+			fileNames={fileNames}
 			onReuse={onReuse}
 			canReuse={canReuse}
 			{...activity}

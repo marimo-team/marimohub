@@ -127,7 +127,7 @@ export function setup(
 		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
 		conversations?: { id: string; title: string }[];
-		createResponse?: Promise<Response>;
+		createResponse?: Promise<Response> | (() => Response | Promise<Response>);
 		streamResponse?: Promise<Response> | (() => Response | Promise<Response>);
 		reconnectResponse?: () => Response;
 		patchResponse?: () => Response | Promise<Response>;
@@ -175,8 +175,10 @@ export function setup(
 				if (path.endsWith('/stop')) return jsonOk({ stopped: true });
 				if (path.endsWith('/dismiss')) return jsonOk({ conversation: current });
 				if (path.includes('/permissions/')) return jsonOk({ accepted: true });
-				if (path.endsWith('/conversations'))
+				if (path.endsWith('/conversations')) {
+					if (typeof options.createResponse === 'function') return options.createResponse();
 					return options.createResponse ?? jsonOk({ conversation: current });
+				}
 				if (path.endsWith('/stream')) {
 					if (typeof options.streamResponse === 'function') return options.streamResponse();
 					if (options.streamResponse) return options.streamResponse;

@@ -27,6 +27,9 @@ it.each([
 	'Password:\nLemonPoppy!\nNormalize totals.',
 	'## API key:\n\n  LemonPoppy!\n  MorePrivate!\nNormalize totals.',
 	'Password: |\n  LemonPoppy!\n  MorePrivate!\nNormalize totals.',
+	'password: |-\n  LemonPoppy!\nNormalize totals.',
+	'  "api_key": >+2 # folded\r\n    LemonPoppy!\r\n\r\n    MorePrivate!\r\nNormalize totals.',
+	'  - client_secret: |2-\n      LemonPoppy!\n      MorePrivate!\nNormalize totals.',
 	'**Access token:**\n- LemonPoppy!\n- Normalize totals.',
 ])('removes credential continuations before deriving any draft field', (text) => {
 	const result = prepareDraft(text);
@@ -71,7 +74,7 @@ it('distinguishes credential context from likely secrets in manual edits', () =>
 });
 
 it('retains indentation until the entire labeled tool block has been removed', () => {
-	const steps = ['Password:', '  LemonPoppy!', '  MorePrivate!', 'Normalize totals.  '];
+	const steps = ['Password: >-', '  LemonPoppy!', '  MorePrivate!', 'Normalize totals.  '];
 	const result = prepareDraft(workflowSchema.parse({ ...draft, steps }));
 	expect(result.steps).toEqual(['Normalize totals.']);
 	expect(result.omitted).toContain('possible credentials');
@@ -105,4 +108,46 @@ it('filters attachment names, record headings and credential labels before deriv
 		expect(JSON.stringify(result)).not.toMatch(/raven|alice|york|lemonpoppy/i);
 		expect(result.description).toBe('Compare totals.');
 	}
+});
+
+it('omits credential values repeated outside the block in draft metadata or instructions', () => {
+	const steps = ['password: |-', '  LemonPoppy!', 'Use LemonPoppy!', 'Compare totals.'];
+	for (const source of [
+		['# LemonPoppy!', ...steps].join('\n'),
+		{ name: 'lemonpoppy', description: 'Use LemonPoppy!', steps },
+	]) {
+		const result = prepareDraft(source);
+		expect(result.steps).toEqual(['Compare totals.']);
+		expect(result.omitted).toContain('possible credentials');
+		expect(JSON.stringify(result)).not.toMatch(/lemonpoppy/i);
+	}
+});
+
+it.each([
+	'password: |-\n  LemonPoppy!',
+	'password:\n  |-\n    LemonPoppy!',
+	'password: # credentials\r\n\r\n  >-\r\n    LemonPoppy!',
+	'password=[Redacted]\n  LemonPoppy!',
+	'password: !!str\n  LemonPoppy!',
+])('checks multiline credential values before using draft metadata (%#)', (block) => {
+	for (const source of [
+		`# LemonPoppy!\n${block}\nCompare totals.`,
+		{ name: 'lemonpoppy', description: 'Use LemonPoppy!', steps: [block, 'Compare totals.'] },
+		{ name: 'lemonpoppy', description: block, steps: ['Use LemonPoppy!', 'Compare totals.'] },
+	]) {
+		expect(prepareDraft(source)).toEqual({
+			name: 'compare-totals',
+			description: 'Compare totals.',
+			steps: ['Compare totals.'],
+			omitted: ['possible credentials'],
+		});
+	}
+});
+
+it('filters a filename-derived slug even if the description is safe', () => {
+	const result = prepareDraft(
+		{ name: 'raven-payroll', description: 'Check totals', steps: ['Compare totals.'] },
+		['Raven_Payroll.sql'],
+	);
+	expect(result).toMatchObject({ name: 'check-totals', omitted: ['chat-specific references'] });
 });

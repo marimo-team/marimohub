@@ -99,9 +99,35 @@ const SECRET_ASSIGNMENT =
 const QUOTED_FIELD =
 	/(["'])([\w-]+)\1(\s*:\s*)("(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|[^\s"'{}[\],]+)/g;
 
+// Inline masking can consume just a YAML scalar marker, leaving the indented value exposed.
+function redactCredentialBlocks(text: string) {
+	if (!text.includes(':') || !/[\r\n]/.test(text)) return text;
+	const lines = text.split(/\r?\n|\r/);
+	const output: string[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const field = /^([ \t]*(?:-[ \t]+)?)(["']?)([\w.-]+(?: [\w.-]+)*)\2[ \t]*:/.exec(line);
+		if (field && isPrivateKey(field[3].replaceAll('.', '_'))) {
+			let end = i + 1;
+			while (end < lines.length) {
+				const child = lines[end];
+				if (child.trim() && child.length - child.trimStart().length <= field[1].length) break;
+				end++;
+			}
+			if (end > i + 1) {
+				output.push(`${field[0]} [Redacted]`);
+				i = end - 1;
+				continue;
+			}
+		}
+		output.push(line);
+	}
+	return output.length === lines.length ? text : output.join('\n');
+}
+
 /** Mask inline credentials in free text; links survive so the model can still use them. */
 export function redactSecretText(value: string): string {
-	return value
+	return redactCredentialBlocks(value)
 		.replaceAll(PRIVATE_KEY_BLOCK, '[Redacted]')
 		.replaceAll(QUOTED_FIELD, (field, quote: string, key: string, separator: string) =>
 			isPrivateKey(key) ? `${quote}${key}${quote}${separator}${quote}[Redacted]${quote}` : field,

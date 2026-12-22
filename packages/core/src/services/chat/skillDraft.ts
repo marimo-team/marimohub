@@ -3,9 +3,10 @@ import { z } from 'zod';
 export const draftSkillTool = 'draft_skill';
 
 const credentialReference =
-	/password|passphrase|passwd|secret|(?:access|auth|refresh)[ _-]?token|(?:api|private|access)[ _-]?key|authorization|credential|cookie/i;
+	/password|passphrase|passwd|secret|(?:access|auth|refresh)[ _-]?token|(?:api|private|access)[ _-]?key|authorization|credentials?|cookie/i;
 const credentialField = `(?:${credentialReference.source}|token)`;
 const assignment = new RegExp(credentialField + /["'*` \t]*(?:[:=]|\bis\b)/.source, 'i');
+const lineBreak = /\r?\n|\r/;
 const bullet = /^(?:[-*+] |\d+[.)]\s+)/;
 const standaloneLabel = new RegExp(`^${credentialField}$`, 'i');
 
@@ -17,7 +18,9 @@ function startsCredentialBlock(line: string) {
 		.replaceAll(/[*_`]/g, '');
 	if (standaloneLabel.test(label)) return true;
 	const match = assignment.exec(line);
-	return !!match && /^["'*`\s|>]*$/.test(line.slice(match.index + match[0].length));
+	if (!match) return false;
+	const value = line.slice(match.index + match[0].length);
+	return /^["'*`\s]*$/.test(value) || /^[|>]/.test(value.trimStart());
 }
 
 const checks = {
@@ -49,8 +52,8 @@ export function draftWarnings(text: string) {
 	for (const [label, pattern] of Object.entries(checks)) {
 		if (pattern.test(text)) warnings.add(label);
 	}
-	if (text.includes('\n')) {
-		const lines = text.split('\n');
+	if (lineBreak.test(text)) {
+		const lines = text.split(lineBreak);
 		if (lines.slice(0, -1).some(startsCredentialBlock)) warnings.add('possible credentials');
 		if (recordRows(lines).some(Boolean)) warnings.add('code or sample data');
 	}
@@ -88,13 +91,54 @@ function words(text: string) {
 	return ` ${normalized} `;
 }
 
+export function pinnedFileNames(
+	repositories: readonly { paths?: readonly { path: string; type: string }[] }[] = [],
+) {
+	return repositories
+		.flatMap(({ paths }) => paths ?? [])
+		.filter(({ type }) => type === 'file')
+		.map(({ path }) => path.slice(path.lastIndexOf('/') + 1));
+}
+
+// A credential can span steps or appear again in metadata before its label.
+function credentialScanner(omitted: Set<string>) {
+	const values = new Set<string>();
+	let continuation: 'next' | 'indented' | undefined;
+	function scan(text: string) {
+		let sensitive = false;
+		for (const line of text.split(lineBreak)) {
+			if (!line.trim()) continue;
+			const isValue = continuation === 'next' || (continuation === 'indented' && /^\s/.test(line));
+			if (isValue) {
+				const value = words(line.replace(bullet, ''));
+				if (value.trim()) values.add(value);
+			}
+			if (startsCredentialBlock(line)) continuation = 'next';
+			else if (isValue || assignment.test(line)) continuation = 'indented';
+			else continuation = undefined;
+			if (continuation) sensitive = true;
+		}
+		if (sensitive) omitted.add('possible credentials');
+		return sensitive;
+	}
+	function containsValue(text: string) {
+		const normalized = words(text);
+		for (const value of values) if (normalized.includes(value)) return true;
+		return false;
+	}
+	return { scan, containsValue };
+}
+
 export function prepareDraft(
 	source: string | (z.infer<typeof workflowSchema> & { omitted?: string[] }),
-	attachmentNames: readonly string[] = [],
+	fileNames: readonly string[] = [],
 ): SkillDraft {
 	// A model can turn a filename into prose or a slug without its extension.
-	const stems = attachmentNames
-		.map((name) => words(name.replace(/\.[^.]+$/, '')))
+	const stems = fileNames
+		.map((name) => {
+			const extension = name.lastIndexOf('.');
+			return words(extension > 0 ? name.slice(0, extension) : name);
+		})
 		.filter((stem) => stem.trim());
 	const omitted = new Set<string>();
 	function safe(value: string) {
@@ -109,35 +153,33 @@ export function prepareDraft(
 		typeof source === 'string'
 			? source
 					.replaceAll(/(?:```|~~~)[\s\S]*?(?:```|~~~|$)/g, '`code`')
-					.split(/\r?\n/)
+					.split(lineBreak)
 					.filter((line) => line.trim())
 			: source.steps;
 	const records = recordRows(lines);
-	// A label can precede its value or an entire indented block, including across tool steps.
+	const credentials = credentialScanner(omitted);
+	const privateDescription = typeof source !== 'string' && credentials.scan(source.description);
 	const clean: string[] = [];
-	let continuation = typeof source !== 'string' && startsCredentialBlock(source.description);
-	if (continuation) omitted.add('possible credentials');
 	for (const [i, line] of lines.entries()) {
-		const isValue: boolean = continuation;
-		const label = startsCredentialBlock(line);
-		continuation = label || (isValue && /^\s/.test(lines[i + 1] ?? ''));
-		if (label) omitted.add('possible credentials');
+		const sensitive = credentials.scan(line);
 		if (records[i]) omitted.add('code or sample data');
-		if (!label && !isValue && !records[i] && safe(line)) clean.push(line.trim());
+		if (!sensitive && !records[i] && safe(line)) clean.push(line.trim());
 	}
 	const {
 		name,
 		description,
-		steps,
+		steps: candidates,
 		omitted: previous,
 	} = typeof source === 'string' ? responseSteps(clean) : { ...source, steps: clean };
-	const safeDescription = safe(description) && !startsCredentialBlock(description);
+	const steps = candidates.filter((step) => !credentials.containsValue(step));
+	const safeMetadata = (value: string) => safe(value) && !credentials.containsValue(value);
+	const safeDescription = !privateDescription && safeMetadata(description);
 	const title =
 		description && safeDescription
 			? description
 			: (steps[0] ?? 'Describe when to use the workflow.');
 	const slug =
-		(safe(name) && safeDescription && name) ||
+		(safeMetadata(name) && safeDescription && name) ||
 		title
 			.toLowerCase()
 			.replace(/^[^a-z]+/, '')

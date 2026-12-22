@@ -82,7 +82,7 @@ export interface BuildToolsInput {
 	skillPins?: ReadonlyMap<string, ChatSkillPin>;
 	onSkillUpdated?(review: SkillReview, revision: string): Promise<void>;
 	canDraftSkill?: boolean;
-	attachmentNames?: string[];
+	fileNames?: string[];
 	skillUpdate?: Pick<RuntimeTool, 'description' | 'inputSchema'>;
 	signal: AbortSignal;
 	/** Publishes consent cards into the transcript stream. */
@@ -268,7 +268,7 @@ export async function openToolSession(
 				onSkillUpdated,
 				skillUpdate,
 				canDraftSkill,
-				attachmentNames,
+				fileNames,
 				telemetry,
 				turn,
 				conversationId,
@@ -475,7 +475,7 @@ export async function openToolSession(
 							await authorizeSkillUpdate({ deps, principal, pid: project.id, signal });
 							const parsed = workflowSchema.safeParse(input);
 							if (parsed.success) {
-								const draft = prepareDraft(parsed.data, attachmentNames);
+								const draft = prepareDraft(parsed.data, fileNames);
 								if (
 									draft.steps.length > 0 &&
 									toolPreview(draft).length < CHAT_LIMITS.previewCharacters

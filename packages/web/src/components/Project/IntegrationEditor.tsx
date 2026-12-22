@@ -250,9 +250,9 @@ function EditorForm({
 
 	const prepareConfig = ({ requireName = false } = {}) => {
 		setValidationMode(requireName ? 'save' : 'test');
-		return Object.keys(validateDraft(requireName)).length > 0
-			? undefined
-			: asRecord(pruneForSubmit(schema, config));
+		if (Object.keys(validateDraft(requireName)).length > 0) return;
+		if (skillMode && editing) return { ...initialConfig, skills };
+		return asRecord(pruneForSubmit(schema, config));
 	};
 
 	const checkOwners = async () => {

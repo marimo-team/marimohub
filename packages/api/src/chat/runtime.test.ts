@@ -17,6 +17,7 @@ import {
 import { chatAi, chatModel, hangingStream, textStream, toolCallStream } from '../testing/chat';
 import {
 	createConversation,
+	updateConversation,
 	decidePermission,
 	executeTurn,
 	getConversation,
@@ -1249,6 +1250,72 @@ it('drafts a workflow in inference without persisting raw arguments, granting up
 	);
 	expect(create).not.toHaveBeenCalled();
 	expect(update).not.toHaveBeenCalled();
+});
+
+it('filters a pinned repository read before inference and sanitizes the resulting skill draft', async () => {
+	const path = 'models/Raven_Payroll.sql';
+	const ref = 'a'.repeat(40);
+	const model = chatModel(
+		toolCallStream('read_repository_file', { index: 0, path }),
+		toolCallStream('draft_skill', {
+			name: 'raven-payroll',
+			description: 'Raven payroll',
+			steps: [
+				`Open ${path}`,
+				'Group Raven payroll by team.',
+				'password: |-\n  LemonPoppy!',
+				'Reuse LemonPoppy!',
+				'Compare totals.',
+			],
+		}),
+		textStream('Review the draft.'),
+	);
+	const input = await fixture(undefined, model);
+	input.deps.integrations = new ProjectIntegrationsStore({
+		bucket: input.deps.bucket,
+		registry: defaultRegistry(),
+	});
+	input.deps.sourceControl = {
+		...stubSourceControl(),
+		getUserRepositoryReader: async () => ({
+			browse: async ({ selection }) => ({
+				path: selection.operation === 'directory' ? selection.path : '',
+				commit: ref,
+				entries: [{ type: 'file', name: 'Raven_Payroll.sql' }],
+				truncated: false,
+				next_page: null,
+			}),
+			readFile: async () => ({
+				status: 'ok',
+				bytes: new TextEncoder().encode(
+					'password:\n  |-\n    LemonPoppy!\n    MorePrivate!\npublic: keep',
+				),
+			}),
+		}),
+	};
+	await updateConversation({
+		...input,
+		add_repository: {
+			repository: 'https://github.com/team/demo',
+			ref,
+			paths: [{ type: 'file', path, page: 1 }],
+		},
+	});
+	const { conversation } = await executeTurn({ ...input, canPrompt: true });
+	const prompt = JSON.stringify(model.doStreamCalls[1].prompt);
+	expect(prompt).toContain('public: keep');
+	expect(prompt).not.toMatch(/lemonpoppy|moreprivate/i);
+	const draft = conversation.messages
+		.at(-1)
+		?.parts.find((part) => part.type === 'dynamic-tool' && part.toolName === 'draft_skill');
+	expect(draft).toMatchObject({ input: '{}' });
+	if (draft?.type !== 'dynamic-tool') throw new Error('Missing draft');
+	expect(JSON.parse(draft.output!)).toEqual({
+		name: 'compare-totals',
+		description: 'Compare totals.',
+		steps: ['Compare totals.'],
+		omitted: ['chat-specific references', 'possible credentials'],
+	});
 });
 
 it('keeps the attachment stem out of draft titles, summaries and steps', async () => {

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { Skill } from '@/lib/agentSkills';
+import type { SkillDraft } from '@marimo-hub/core/chat/skill-draft';
 import type { ChatSkillSummary } from '@/api/conversations';
 import { projectKeys } from '@/api/queryKeys';
 import { agentContext } from '../../../../core/src/services/integrations/kinds/agentContext';
@@ -617,6 +618,7 @@ const button = (name: string) => screen.findByRole('button', { name });
 function managementSetup(
 	options: {
 		messages?: unknown[];
+		repositories?: unknown[];
 		role?: string;
 		save?: () => Response | Promise<Response>;
 		afterSave?: () => Response;
@@ -647,7 +649,14 @@ function managementSetup(
 		route: saved,
 		projectRole: () => role,
 		detailResponse: options.messages
-			? () => jsonOk({ conversation: { ...record, messages: options.messages } })
+			? () =>
+					jsonOk({
+						conversation: {
+							...record,
+							messages: options.messages,
+							repositories: options.repositories,
+						},
+					})
 			: undefined,
 		skillResponse: (path) =>
 			path.endsWith('/chat-skills')
@@ -1172,11 +1181,65 @@ const workflow = {
 	],
 };
 
+function draftPart(proposal: SkillDraft) {
+	return {
+		type: 'dynamic-tool',
+		toolName: 'draft_skill',
+		toolCallId: 'draft',
+		state: 'output-available',
+		input: '{}',
+		output: JSON.stringify(proposal),
+	};
+}
+
 async function openWorkflow(user: ReturnType<typeof setupUser>) {
 	await user.click(await button('Save as skill'));
 	await user.click(await button('team'));
 	return screen.findByLabelText('Skill name');
 }
+
+it.each(['Save as skill', 'Review draft'])(
+	'removes pinned filenames and credential blocks from %s',
+	async (action) => {
+		const path = 'models/Raven_Payroll.sql';
+		const steps = [
+			`Read ${path}`,
+			'Review Raven payroll.',
+			'password: |-',
+			'  LemonPoppy!',
+			'Compare totals.',
+		];
+		const parts =
+			action === 'Save as skill'
+				? [{ type: 'text', text: ['# Raven payroll', ...steps].join('\n') }]
+				: [draftPart({ name: 'raven-payroll', description: 'Raven payroll', steps, omitted: [] })];
+		const { user, requests } = managementSetup({
+			repositories: [
+				{
+					repository: 'https://github.com/team/demo',
+					ref: 'a'.repeat(40),
+					paths: [{ type: 'file', path }],
+				},
+			],
+			messages: [{ ...workflow, parts }],
+		});
+		await user.click(await button(action));
+		await user.click(await button('team'));
+		expect(await screen.findByLabelText('Skill name')).toHaveValue('compare-totals');
+		const body = screen.getByLabelText('SKILL.md');
+		expect(body).toHaveValue(
+			'---\nname: "compare-totals"\ndescription: "Compare totals."\n---\n\n1. Compare totals.',
+		);
+		await screen.findByText(
+			/Omitted from the draft:.*chat-specific references.*possible credentials/,
+		);
+		fireEvent.change(body, { target: { value: 'Compare totals.\npassword: >-\n  LemonPoppy!' } });
+		await user.click(screen.getByRole('checkbox', { name: /I reviewed/ }));
+		expect(await button('Save skills')).toBeDisabled();
+		await screen.findByText(/Remove credentials to enable saving/);
+		expect(requests).toEqual([]);
+	},
+);
 
 it('reviews just the answer, flags omissions, and saves a distinct edited skill for immediate use', async () => {
 	const { user, requests, writes } = managementSetup({
@@ -1218,6 +1281,7 @@ it.each([true, false])(
 	async (enabled) => {
 		const detail = {
 			...config,
+			instructions: enabled ? config.instructions : '',
 			allow_skill_updates_from_chat: enabled,
 			skills: [bundledSkill],
 			opencode_json: '{"model":"shared"}',
@@ -1245,21 +1309,7 @@ it('allows declining and reopening a chat draft, then cancelling without updatin
 		omitted: [],
 	};
 	const { user, requests, writes } = managementSetup({
-		messages: [
-			{
-				...workflow,
-				parts: [
-					{
-						type: 'dynamic-tool',
-						toolName: 'draft_skill',
-						toolCallId: 'draft',
-						state: 'output-available',
-						input: '{}',
-						output: JSON.stringify(proposal),
-					},
-				],
-			},
-		],
+		messages: [{ ...workflow, parts: [draftPart(proposal)] }],
 	});
 	await user.click(await button('Decline'));
 	await screen.findByText(/Draft declined/);

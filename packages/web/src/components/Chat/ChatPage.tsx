@@ -284,6 +284,7 @@ function ProjectChat({ pid }: { pid: string }) {
 								>
 									<ChatMessages
 										messages={c.messages}
+										repositories={c.conversation?.repositories}
 										onSaveSkill={
 											!c.busy &&
 											c.capabilities?.integrations.available &&

@@ -137,6 +137,36 @@ describe('ChatPage', () => {
 			await user.keyboard(`${task}{Enter}`);
 		}
 
+		it('keeps a first submission recoverable when creation fails behind a newer draft', async () => {
+			const creation = deferred<Response>();
+			let attempts = 0;
+			const { user, writes } = setup({
+				createResponse: () =>
+					++attempts === 1 ? creation.promise : jsonOk({ conversation: record }),
+				skillResponse,
+			});
+			await screen.findByRole('textbox', { name: 'Message the project assistant' });
+			await attachSales(user);
+			await selectSkill(user, pin.name);
+			await user.keyboard(`${task}{Enter}Newer draft`);
+			await act(async () => creation.resolve(jsonError('UNAVAILABLE', 'Chat unavailable')));
+			await screen.findByText('Chat unavailable');
+			expect(textbox()).toHaveValue('Newer draft');
+			const restore = await screen.findByRole('button', { name: 'Restore draft' });
+			expect(restore).toBeDisabled();
+			await user.click(screen.getByRole('button', { name: 'Add context' }));
+			await user.click(screen.getByRole('menuitem', { name: 'Open notebook beside chat' }));
+			await screen.findByText('Persisted project findings');
+			expect(textbox()).toHaveValue('Newer draft');
+			await user.clear(textbox());
+			await user.click(screen.getByRole('button', { name: 'Restore draft' }));
+			expect(textbox()).toHaveValue(task);
+			expect(screen.getByRole('button', { name: 'Remove sales.csv' })).toBeVisible();
+			expect(screen.getByRole('button', { name: 'Remove skill setup' })).toBeVisible();
+			expect(writes).toHaveLength(2);
+			expect(streamWrites(writes)).toEqual([]);
+		});
+
 		it('waits for a revoked repository pin to be removed before retrying a queued draft', async () => {
 			const { hold, options } = heldTurn();
 			const removal = deferred<Response>();
