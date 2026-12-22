@@ -498,6 +498,7 @@ export {
 export {
 	isPastAuthorizationDeadline,
 	SessionService,
+	validateAnonymousApp,
 	type InitiatorLimits,
 	type SessionStartupStatus,
 	sessionWorkspaceDir,

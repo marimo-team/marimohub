@@ -9205,6 +9205,9 @@ components:
           type: string
         initiator_id:
           type: string
+        anonymous_app:
+          type: boolean
+          const: true
         isolated_editor:
           type: boolean
           const: true

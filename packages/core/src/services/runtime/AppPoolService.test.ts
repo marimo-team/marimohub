@@ -979,12 +979,13 @@ describe('app pool admission and lifecycle', () => {
 			const admission = await admit();
 			await admit('bob');
 			if (state === 'retiring') await pool.invalidate(pid, nid, admission.member.session_id);
-			await pool.releaseReservation(
+			const reusable = await pool.releaseReservation(
 				pid,
 				nid,
 				admission.member.session_id,
 				admission.member.operation_token,
 			);
+			expect(reusable).toBe(state === 'starting');
 			expect((await pool.store.read(pid, nid))?.members).toEqual([]);
 			expect((await pool.store.read(pid, nid))?.assignments).toEqual([]);
 			expect((await admit()).kind).toBe('reserve');
@@ -994,7 +995,9 @@ describe('app pool admission and lifecycle', () => {
 	it('does not release another operation token or a ready sandbox', async () => {
 		const admission = await admit();
 		const put = vi.spyOn(bucket, 'put');
-		await pool.releaseReservation(pid, nid, admission.member.session_id, 'stale-token');
+		expect(
+			await pool.releaseReservation(pid, nid, admission.member.session_id, 'stale-token'),
+		).toBe(false);
 		expect(put).not.toHaveBeenCalled();
 		expect((await pool.store.read(pid, nid))?.members).toHaveLength(1);
 		await ready(admission);

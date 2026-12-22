@@ -16,8 +16,14 @@ can still grant access to a new project.
 ## Embedded notebook sessions
 
 Call `launchNotebookSession` with the authenticated principal and resolved API dependencies.
-For a shared principal, pass `initiatorId` to record who requested a new session.
-A reused session keeps its original initiator.
+Under a shared principal, set `initiatorId` for attribution. Apps and editors share
+that initiator's `initiatorLimits` across projects by default.
+
+For anonymous public apps, keep the owner's `initiatorId`, set `anonymousApp: true`,
+and pass separate `initiatorLimits` with nonnegative integer values for `maxNotebooks`
+and `maxGpuNotebooks`. Each notebook counts once per quota until its last sandbox is
+reclaimed. Anonymous launches can reuse eligible apps even at zero capacity, but
+cannot replace them. Reuse preserves the original attribution and quota.
 
 The call resolves after admission and exposure preparation. A reused session can still be
 starting. Track the returned `completion` promise immediately so you can handle provisioning

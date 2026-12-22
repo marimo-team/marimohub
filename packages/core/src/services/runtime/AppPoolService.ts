@@ -299,23 +299,24 @@ export class AppPoolService {
 		});
 	}
 
-	/** Only before session creation is attempted; ambiguous creation requires reconciliation. */
+	/** Before session publication only. Returns true if the sandbox is safe to reuse. */
 	async releaseReservation(
 		projectId: ProjectId,
 		notebookId: NotebookId,
 		sessionId: SessionId,
 		token: string,
-	): Promise<void> {
-		await this.store.mutate(projectId, notebookId, (pool) => {
+	): Promise<boolean> {
+		return this.store.mutate(projectId, notebookId, (pool) => {
 			const member = pool.members.find((item) => item.session_id === sessionId);
 			if (
-				member?.operation_token === token &&
-				(member.state === 'starting' || member.state === 'retiring')
-			) {
-				pool.members = pool.members.filter((item) => item !== member);
-				pool.assignments = pool.assignments.filter((item) => item.session_id !== sessionId);
-			}
-			return { pool, value: undefined };
+				member?.operation_token !== token ||
+				(member.state !== 'starting' && member.state !== 'retiring')
+			)
+				return { pool, value: false };
+			pool.members = pool.members.filter((item) => item !== member);
+			pool.assignments = pool.assignments.filter((item) => item.session_id !== sessionId);
+			// A sweeper may already be destroying a retiring member.
+			return { pool, value: member.state === 'starting' };
 		});
 	}
 
