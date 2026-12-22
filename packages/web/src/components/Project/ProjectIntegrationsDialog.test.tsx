@@ -3350,6 +3350,42 @@ describe('ProjectIntegrationsPanel — copy from another project', () => {
 		});
 	});
 
+	it('blocks a selected copy after the source project refresh reports a demotion', async () => {
+		const user = setupUser();
+		const sourceProject = { ...SOURCE };
+		const { client, calls } = setup({}, { kinds: [postgresKind], entries: [], sourceProject });
+		await openCopy(user);
+		await user.click(await screen.findByTestId('copy-source-row'));
+		expect(screen.getByRole('button', { name: 'Copy integration' })).toBeEnabled();
+
+		sourceProject.your_role = 'viewer';
+		await act(() => client.invalidateQueries({ queryKey: projectKeys.detail(sourceProject.id) }));
+		expect(await screen.findByText(/on both projects/)).toBeVisible();
+		const submit = screen.queryByRole('button', { name: 'Copy integration' });
+		if (submit) await user.click(submit);
+		expect(calls.filter(({ url }) => url.endsWith('/copy'))).toEqual([]);
+	});
+
+	it('keeps a new integration draft when a previous copy completes after leaving the picker', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [postgresKind], entries: [], sourceProject: SOURCE });
+		await openCopy(user);
+		await user.click(await screen.findByTestId('copy-source-row'));
+		const pending = deferred<Response>();
+		vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+		await user.click(screen.getByRole('button', { name: 'Copy integration' }));
+		await screen.findByRole('button', { name: 'Copying…' });
+		await user.click(screen.getByRole('button', { name: 'Back' }));
+		await user.click(await screen.findByRole('button', { name: 'Discard changes' }));
+		await user.click(await screen.findByTestId('kind-card'));
+		await user.type(screen.getByLabelText('Name'), 'other-db');
+		expect(screen.getByLabelText('Name')).toHaveValue('other-db');
+
+		await act(async () => pending.resolve(ok(entry({ id: 'copied_1' }), 201)));
+		expect(screen.queryByLabelText('Name')).toBeInTheDocument();
+		expect(screen.getByLabelText('Name')).toHaveValue('other-db');
+	});
+
 	it('offers projects from every /projects page, not just the first', async () => {
 		const user = setupUser();
 		setup({}, { kinds: [postgresKind], entries: [], sourceProject: SOURCE, pagedProjects: true });

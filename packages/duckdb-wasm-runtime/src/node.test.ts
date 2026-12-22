@@ -653,6 +653,35 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		expect(new Set(rows.map(([elapsed]) => JSON.stringify(elapsed))).size).toBe(3);
 	}, 15_000);
 
+	it('keeps distinct event timestamps one nanosecond apart', async ({ expect, onTestFinished }) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT ts, epoch_ns(ts) FROM (VALUES
+			(TIMESTAMP_NS '2026-01-01 12:00:00.000000001'),
+			(TIMESTAMP_NS '2026-01-01 12:00:00.000000002')) events(ts) ORDER BY ts`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows.map((row) => row[1])).toEqual(['1767268800000000001', '1767268800000000002']);
+		expect(rows[0][0]).not.toEqual(rows[1][0]);
+	}, 15_000);
+
+	it('returns both expired and open-ended records with an infinite end date', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT version, valid_until FROM (VALUES
+			(1, DATE '2026-01-01'),
+			(2, DATE 'infinity')) history(version, valid_until) ORDER BY version`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows).toEqual([
+			[1, '2026-01-01T00:00:00.000Z'],
+			[2, 'infinity'],
+		]);
+	}, 15_000);
+
 	it('rejects multiple statements and ambient external access', async ({ expect }) => {
 		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(
 			new AbortController().signal,

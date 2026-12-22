@@ -750,6 +750,62 @@ it.each([
 	expect(JSON.stringify(reply)).not.toContain(result);
 });
 
+it('does not flag an uncertain write when consent lookup fails before dispatch', async () => {
+	const model = chatModel(
+		toolCallStream('create_notebook', { title: 'Report', code: 'import marimo' }),
+		textStream('I could not check your permission.'),
+	);
+	const { input } = await contextFixture(model);
+	using find = vi
+		.spyOn(ChatPermissionStore.prototype, 'find')
+		.mockRejectedValueOnce(new Error('Permission store unavailable'));
+	using dispatch = vi.spyOn(Client.prototype, 'callTool');
+
+	await executeTurn(input);
+	expect(find).toHaveBeenCalledOnce();
+	expect(dispatch).not.toHaveBeenCalled();
+	const { conversation } = await getConversation(input);
+	expect(conversation.continuation?.unresolved_calls ?? []).toEqual([]);
+});
+
+it('keeps a task resumable if the only text precedes a tool call and the final step is empty', async () => {
+	const model = chatModel(
+		{
+			stream: new ReadableStream({
+				start(controller) {
+					controller.enqueue({ type: 'text-start', id: 'plan' });
+					controller.enqueue({
+						type: 'text-delta',
+						id: 'plan',
+						delta: 'I will check the catalog.',
+					});
+					controller.enqueue({ type: 'text-end', id: 'plan' });
+					controller.enqueue({
+						type: 'tool-call',
+						toolCallId: 'lookup',
+						toolName: 'list_catalog',
+						input: '{}',
+					});
+					controller.enqueue(finish('tool-calls'));
+					controller.close();
+				},
+			}),
+		},
+		textStream(''),
+	);
+	const { input } = await contextFixture(model);
+	await executeTurn(input).catch((error: unknown) => {
+		expect(error).toBeInstanceOf(UnavailableError);
+	});
+	const result = model.doStreamCalls[1].prompt.find((message) => message.role === 'tool');
+	expect(JSON.stringify(result)).toContain('projects');
+	const { conversation } = await getConversation(input);
+	expect(conversation.continuation).toMatchObject({
+		status: 'paused',
+		observations: [{ name: 'list_catalog' }],
+	});
+});
+
 it('pauses before sending oversized inherited context to the provider', async () => {
 	const { integrations, model, input } = await contextFixture();
 	for (let i = 0; i < 18; i++) {

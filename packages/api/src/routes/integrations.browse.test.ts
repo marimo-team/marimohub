@@ -2313,6 +2313,30 @@ LIMIT
 		);
 	});
 
+	it('matches quoted CSV columns using DuckDB case rules when revising SQL', async () => {
+		const { inspect, describe, query, url, generateSql, executions } = await setupInspection();
+		describe.mockResolvedValueOnce({
+			columns: ['column_name', 'column_type'],
+			rows: [['Amount', 'DOUBLE']],
+			truncated: false,
+		});
+		const { inspection } = await inspect();
+		const sql = executions[0].sql.replace('DESCRIBE SELECT *', 'SELECT "amount"');
+		generateSql.mockResolvedValueOnce('SELECT SUM("column_1") FROM selected_file');
+		const response = await query('POST', `${url}/generate`, {
+			inspection,
+			mode: 'revise',
+			instruction: 'Sum column_1',
+			sql,
+		});
+
+		const revised = await expectOk(response, 'integrations.project.browse.generate-query');
+		expect(revised.sql).toBe(sql.replace('"amount"', 'SUM("Amount")'));
+		expect(generateSql).toHaveBeenCalledWith(
+			expect.objectContaining({ sql: 'SELECT "column_1" FROM selected_file' }),
+		);
+	});
+
 	it('rejects unrelated drafts, forged and stale inspection contexts before AI', async () => {
 		const { url, query, inspect, generateSql, replaceFile } = await setupInspection();
 		const { inspection } = await inspect();

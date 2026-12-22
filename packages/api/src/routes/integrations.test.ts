@@ -2124,6 +2124,36 @@ describe('Integration copy route', () => {
 		expect(JSON.stringify(events)).not.toContain('sup3r-secret');
 	});
 
+	it('keeps destination chat usable when copying a skill with an existing name', async () => {
+		const source = ProjectId.parse(sourcePid);
+		const target = ProjectId.parse(targetPid);
+		const original = { name: 'report', content: 'Target instructions' };
+		const from = await deps.integrations.create(
+			source,
+			{
+				kind: 'agent_context',
+				name: 'team',
+				config: { skills: [{ name: 'report', content: 'Source instructions' }] },
+			},
+			ACTOR,
+		);
+		await deps.integrations.create(
+			target,
+			{ kind: 'agent_context', name: 'local', config: { skills: [original] } },
+			ACTOR,
+		);
+		const response = await asOwner(
+			'POST',
+			`/projects/${targetPid}/integrations/copy`,
+			copyBody({ source_integration_id: from.id }),
+		);
+
+		await expect(deps.integrations.resolveAgentContext(target)).resolves.toMatchObject({
+			skills: [original],
+		});
+		await expectError(response, 422, 'VALIDATION_ERROR');
+	});
+
 	it('requires manager on BOTH projects — destination-only managers are refused', async () => {
 		await expectOk(
 			await asOwner('POST', `/projects/${targetPid}/members`, {
