@@ -26,6 +26,7 @@ import {
 	decidePermission,
 	executeTurn,
 	getConversation,
+	listConversations,
 	reconnectTurn,
 	stopConversation,
 } from './operations';
@@ -382,6 +383,24 @@ it('rejects unsupported repository selections before claiming and stale skills b
 		executeTurn({ ...input, selections: { skills: [{ name: 'analysis', revision: 'old' }] } }),
 	).rejects.toThrow(/selected skill/);
 	expect(model.doStreamCalls).toHaveLength(0);
+});
+
+it('omits the empty reply from history and counts when a stream fails before its first word', async () => {
+	const input = await fixture({
+		capabilities: new Set(),
+		async run(_, host) {
+			host.emit({ type: 'text-start', id: 'reply' });
+			return { type: 'failed' };
+		},
+	});
+	await expect(executeTurn(input)).rejects.toThrow(/could not complete/);
+	const { conversation } = await getConversation(input);
+	const { conversations } = await listConversations(input);
+	expect(conversation.continuation?.reason).toBe('interrupted');
+	expect({
+		messages: conversation.messages.map((message) => message.role),
+		count: conversations[0].message_count,
+	}).toEqual({ messages: ['user'], count: 1 });
 });
 
 it('preserves partial text and records an interruption on runtime failure', async () => {

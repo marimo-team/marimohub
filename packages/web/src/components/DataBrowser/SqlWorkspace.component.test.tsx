@@ -173,6 +173,24 @@ describe('SqlWorkspace', () => {
 		]);
 	});
 
+	it('keeps a newer draft saved by another tab when a pending query finishes', async () => {
+		storeDraft('SELECT 1 AS value;');
+		const pending = deferred<typeof RESULT>();
+		hookMocks.executeQuery.mockReturnValue(pending.promise);
+		const user = setupUser();
+		renderWorkspace();
+		await user.click(await readyEditorAction('Run'));
+		await screen.findByRole('button', { name: 'Cancel' });
+
+		storeDraft('SELECT * FROM orders;');
+		pending.resolve(RESULT);
+		await screen.findByRole('columnheader', { name: 'value' });
+		expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+			draft: 'SELECT * FROM orders;',
+			history: ['SELECT 1 AS value'],
+		});
+	});
+
 	it('cancels an active run and suppresses its late result', async () => {
 		storeDraft('SELECT 1 AS value;');
 		const pending = deferred<typeof RESULT>();

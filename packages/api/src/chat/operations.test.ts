@@ -468,6 +468,28 @@ it('includes up to four images, prioritizing the newest messages', async () => {
 	).toEqual([3, 1]);
 });
 
+it('keeps the original attachment available when resuming past the text history window', async () => {
+	const partial = 'x'.repeat(CHAT_LIMITS.answerCharacters);
+	const model = chatModel(
+		textStream(partial, 'length'),
+		textStream(partial, 'length'),
+		textStream('Done'),
+	);
+	const { input } = await contextFixture(model);
+	const { conversation } = await executeTurn({
+		...input,
+		content: 'Analyze this dataset',
+		attachments: [{ name: 'sales.csv', mediaType: 'text/csv', data: 'YSxi' }],
+	});
+	const file = conversation.messages[0].metadata.attachments![0];
+	await executeTurn({ ...input, resume: true });
+	await executeTurn({ ...input, resume: true });
+	const hasAttachment = model.doStreamCalls.map(({ prompt }) =>
+		JSON.stringify(prompt).includes(file.id),
+	);
+	expect(hasAttachment).toEqual([true, true, true]);
+});
+
 it('releases a stopped turn while an image attachment read is stalled', async () => {
 	const { input, model } = await contextFixture();
 	const reading = Promise.withResolvers<void>();

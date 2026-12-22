@@ -623,6 +623,36 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		}
 	}, 15_000);
 
+	it('preserves signs and scale for decimal values in a map', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const result = await executor.execute(
+			dataQuery("SELECT map(['fee', 'refund'], [1.20::DECIMAL(4,2), -0.01::DECIMAL(4,2)])"),
+			signal,
+		);
+		expect(result.rows).toEqual([[{ fee: '1.20', refund: '-0.01' }]]);
+	}, 15_000);
+
+	it('keeps sub-day and whole-day timestamp differences distinct from zero', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT ts - TIMESTAMP '2026-01-01 12:00:00' AS elapsed FROM (VALUES
+			(TIMESTAMP '2026-01-01 12:00:00'),
+			(TIMESTAMP '2026-01-01 12:30:00'),
+			(TIMESTAMP '2026-01-02 12:00:00')) events(ts) ORDER BY ts`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows).toHaveLength(3);
+		expect(new Set(rows.map(([elapsed]) => JSON.stringify(elapsed))).size).toBe(3);
+	}, 15_000);
+
 	it('rejects multiple statements and ambient external access', async ({ expect }) => {
 		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(
 			new AbortController().signal,
