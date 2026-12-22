@@ -65,6 +65,7 @@ import {
 	workspacePathName,
 } from '../../integrations/workspaceFiles';
 import { paths } from '../../paths';
+import { logOperationalError } from '../../operationalLog';
 import type { Bucket, BucketObject } from '../../ports/bucket';
 import { parseStored, readStoredJson, WorkspaceMutationClaimSchema } from '../../schema';
 import type { Source, WorkspaceMutationClaim } from '../../schema';
@@ -125,6 +126,11 @@ export interface WorkspaceMutationOptions {
 	assertMutable?: () => Promise<void>;
 	/** Session publication can release in the background once its record fences source writes. */
 	deferRelease?: (release: Promise<void>) => void;
+}
+
+export interface BrowserWriteStage {
+	rollback(): Promise<void>;
+	discard(): Promise<void>;
 }
 
 interface MutationLease {
@@ -613,7 +619,7 @@ export class NotebookWorkspaceService {
 			heartbeat: () => Promise<void>,
 			changes: {
 				workspaceSizes: ReadonlyMap<string, number>;
-				beforeSourcePublish?: () => Promise<() => Promise<void>>;
+				beforeSourcePublish?: (versionId: VersionId) => Promise<BrowserWriteStage>;
 				changeFiles?: (files: SupportingFiles) => void;
 			},
 		) => Promise<NotebookDetail['meta']>,
@@ -669,7 +675,15 @@ export class NotebookWorkspaceService {
 				workspaceSizes: sizes,
 				changeFiles: plan.changeFiles,
 				beforeSourcePublish: writeFirst
-					? () => this.stageBrowserWrites(context.prefix, plan, lease, writeFiles)
+					? (versionId) =>
+							this.stageBrowserWrites({
+								prefix: context.prefix,
+								recoveryPrefix: paths.project(projectId).notebook(notebookId).workspaceAt(versionId)
+									.workspacePrefix,
+								plan,
+								lease,
+								writeFiles,
+							})
 					: undefined,
 			});
 			if (!filesWritten) await writeFiles();
@@ -684,13 +698,34 @@ export class NotebookWorkspaceService {
 		});
 	}
 
-	private async stageBrowserWrites(
-		prefix: string,
-		plan: ReturnType<typeof planWorkspaceDelta>,
-		lease: MutationLease,
-		writeFiles: (created: string[]) => Promise<void>,
-	) {
+	private async stageBrowserWrites({
+		prefix,
+		recoveryPrefix,
+		plan,
+		lease,
+		writeFiles,
+	}: {
+		prefix: string;
+		recoveryPrefix: string;
+		plan: ReturnType<typeof planWorkspaceDelta>;
+		lease: MutationLease;
+		writeFiles: (created: string[]) => Promise<void>;
+	}): Promise<BrowserWriteStage> {
 		const replaced = plan.writes.filter((write) => !write.createOnly).map((write) => write.path);
+		// An unselected generation survives a crash or an inconclusive source CAS.
+		const recoveryKeys: string[] = [];
+		const discard = async () => {
+			if (recoveryKeys.length === 0) return;
+			await this.bucket
+				.delete(recoveryKeys)
+				.catch((error: unknown) =>
+					logOperationalError(
+						'notebook.browser_backup_cleanup_failed',
+						{ object: recoveryPrefix },
+						error,
+					),
+				);
+		};
 		const backups = await mapWithConcurrency(
 			[...plan.before, ...replaced],
 			BUCKET_WRITE_CONCURRENCY,
@@ -699,9 +734,20 @@ export class NotebookWorkspaceService {
 				if (!original) throw new ConflictError(`Workspace file ${path} changed`);
 				const bytes = await original.bytes();
 				if (bytes.length !== original.size) throw new Error('Incomplete workspace object');
+				const key = recoveryPrefix + path;
+				await this.bucket.put(key, bytes, {
+					onlyIfNotExists: true,
+					httpMetadata: original.httpMetadata,
+					customMetadata: original.customMetadata,
+				});
+				recoveryKeys.push(key);
 				return { original, bytes };
 			},
-		);
+			{ drainOnError: true },
+		).catch(async (error: unknown) => {
+			await discard();
+			throw error;
+		});
 		const created: string[] = [];
 		const rollback = async () => {
 			// Remove created children before restoring a file that used to occupy their parent.
@@ -717,11 +763,12 @@ export class NotebookWorkspaceService {
 					await this.bucket.put(key, bytes, { httpMetadata, customMetadata });
 				},
 			});
+			await discard();
 		};
 		try {
 			await writeFiles(created);
 			await lease.heartbeat();
-			return rollback;
+			return { rollback, discard };
 		} catch (error) {
 			await rollback();
 			throw error;

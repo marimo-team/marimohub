@@ -17,7 +17,6 @@ import {
 	readLocalPublication,
 	readPublicationSource,
 	prepareLocalPublication,
-	PublicationConflictError,
 	publishLocalSource,
 	publishedVersion,
 	currentPublication,
@@ -157,6 +156,7 @@ import { createListFilter } from './listFilters';
 import type { ListFilters } from './listFilters';
 import type { WorkspaceDelta } from './workspaceDelta';
 import { NotebookWorkspaceService } from './NotebookWorkspaceService';
+import type { BrowserWriteStage } from './NotebookWorkspaceService';
 import { DeepLinkService } from './DeepLinkService';
 import { SessionService } from '../runtime/SessionService';
 import { AppPoolStore } from '../runtime/AppPoolStore';
@@ -1395,7 +1395,7 @@ export class NotebookService {
 			changeFiles,
 		}: {
 			restoreVersionId?: VersionId;
-			beforeSourcePublish?: () => Promise<() => Promise<void>>;
+			beforeSourcePublish?: (versionId: VersionId) => Promise<BrowserWriteStage>;
 			workspaceSizes?: ReadonlyMap<string, number>;
 			changeFiles?: (files: SupportingFiles) => void;
 		} = {},
@@ -1578,19 +1578,17 @@ export class NotebookService {
 			)
 				publication.starter_sha256 = await sha256Hex(code);
 			if (tree) await assertWritable?.();
-			const rollback = await beforeSourcePublish?.();
+			const stage = await beforeSourcePublish?.(versionId);
 			try {
 				await publishLocalSource(this.bucket, token, versionId, [publication, ...token.versions]);
 			} catch (error) {
-				if (!rollback) throw error;
-				if (
-					error instanceof PublicationConflictError ||
-					!(await this.browserMovePublished(token, versionId))
-				) {
-					await rollback();
+				if (!stage) throw error;
+				if (!(await this.browserMovePublished(token, versionId))) {
+					await stage.rollback();
 					throw error;
 				}
 			}
+			await stage?.discard();
 
 			// Prune old versions after the new one is written. This is best-effort
 			// and non-fatal: the save has already committed the new version above,
@@ -1605,22 +1603,44 @@ export class NotebookService {
 	}
 
 	private async browserMovePublished(token: LocalPublicationToken, versionId: VersionId) {
-		// Fence a delayed source CAS before undoing the destination of a mixed browser move.
-		try {
-			await publishLocalSource(this.bucket, token, token.source.current_version_id, token.versions);
-			return false;
-		} catch (error) {
-			const { source, etag } = await readPublicationSource(
-				this.bucket,
-				token.projectId,
-				token.notebookId,
-			);
-			if (etag === token.etag) throw error;
-			return (
-				source.type === 'local' &&
-				source.publication?.versions.some((v) => v.version_id === versionId)
-			);
+		// Even a CAS conflict can be an adapter retry after a lost acknowledgement.
+		let lastError: unknown;
+		for (let remaining = 3; remaining >= 0; remaining--) {
+			try {
+				const { source, etag } = await readPublicationSource(
+					this.bucket,
+					token.projectId,
+					token.notebookId,
+				);
+				if (
+					source.type === 'local' &&
+					source.publication?.versions.some((v) => v.version_id === versionId)
+				)
+					return true;
+				if (etag !== token.etag) return false;
+				if (!remaining) break;
+				// Fence a delayed write before undoing its destination.
+				await publishLocalSource(
+					this.bucket,
+					token,
+					token.source.current_version_id,
+					token.versions,
+				);
+				return false;
+			} catch (error) {
+				lastError = error;
+			}
 		}
+		logOperationalError(
+			'notebook.browser_publication_uncertain',
+			{
+				project_id: token.projectId,
+				notebook_id: token.notebookId,
+				version_id: versionId,
+			},
+			lastError,
+		);
+		throw new ConflictError(`Could not confirm workspace publication. Recovery ID: ${versionId}`);
 	}
 
 	async restoreVersion(

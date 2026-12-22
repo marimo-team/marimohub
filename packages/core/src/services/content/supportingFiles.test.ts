@@ -8,6 +8,7 @@ import { createServices } from '../index';
 import { paths } from '../../paths';
 import { ACTOR, setupTestEnv } from '../../testing';
 import { PreconditionFailedError } from '../../errors';
+import { SourceSchema } from '../../schema';
 import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { makeFsSandbox } from '../../testing/fakes';
 import { captureSupportingFiles } from '../runtime/sandboxFiles';
@@ -270,6 +271,62 @@ describe('versioned supporting files', () => {
 		await expect(read()).rejects.toThrow();
 		expect(await read('backup.toml')).toEqual(encode('A'));
 		expect(await read('assets/data.csv/child')).toEqual(encode('child'));
+	});
+
+	it('recognizes a committed browser move when the adapter retries and reports a conflict', async () => {
+		const saveMove = await browserMove();
+		const nb = paths.project(pid).notebook(nid);
+		loseNextPutResponse(env.bucket, nb.source, new PreconditionFailedError('retry lost CAS'));
+		await saveMove();
+		await expect(read()).rejects.toThrow();
+		expect(await read('backup.toml')).toEqual(encode('A'));
+		expect(await read('assets/data.csv/child')).toEqual(encode('child'));
+		expect(
+			(await env.bucket.list({ prefix: `${nb.base}/workspace-generations/` })).objects,
+		).toEqual([]);
+	});
+
+	it('retries a failed publication fence before restoring a mixed browser move', async () => {
+		const saveMove = await browserMove();
+		const { bucket } = env;
+		const nb = paths.project(pid).notebook(nid);
+		const put = bucket.put.bind(bucket);
+		let attempts = 0;
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+			if (key === nb.source && ++attempts <= 2) throw new Error('publication unavailable');
+			return put(key, bytes, options);
+		});
+		await expect(saveMove()).rejects.toThrow('publication unavailable');
+		expect(attempts).toBe(3);
+		expect(await read()).toEqual(encode('A'));
+		expect(await read('backup.toml')).toEqual(encode('previous'));
+		expect(await read('assets/data.csv')).toEqual(encode('data'));
+		expect((await bucket.list({ prefix: `${nb.base}/workspace-generations/` })).objects).toEqual(
+			[],
+		);
+	});
+
+	it('retains the original files outside the live workspace if publication cannot be confirmed', async () => {
+		const saveMove = await browserMove();
+		const { bucket } = env;
+		const nb = paths.project(pid).notebook(nid);
+		const put = bucket.put.bind(bucket);
+		let attemptedVersion = '';
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+			if (key === nb.source) {
+				attemptedVersion ||= SourceSchema.parse(JSON.parse(String(bytes))).current_version_id ?? '';
+				throw new Error('publication unavailable');
+			}
+			return put(key, bytes, options);
+		});
+		await expect(saveMove()).rejects.toThrow(/Recovery ID/);
+		const recovery = nb.workspaceAt(attemptedVersion);
+		expect(await (await bucket.get(recovery.workspaceFile('assets/data.csv')))?.text()).toBe(
+			'data',
+		);
+		expect(await (await bucket.get(recovery.workspaceFile('backup.toml')))?.text()).toBe(
+			'previous',
+		);
 	});
 
 	it('refuses a corrupt file even if it has the expected length', async () => {
