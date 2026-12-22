@@ -1695,9 +1695,22 @@ Open a project and select **Integrations** in the sidebar.
 Members can view the list and protected configuration. Project managers and
 [super admins](./auth.md#super-admins-marimohub_super_admins) can make changes.
 
-- **Add** selects a kind and opens its schema-based form.
-- **Test connection** runs against the current draft for supported kinds. It
-  includes edited references and unchanged inline values.
+- Select **Add integration** and filter by name, category, or capability.
+  Each match supports all selected capabilities. Access depends on your
+  deployment, permissions, and credentials.
+- **Test connection** checks the draft from the Hub server. The result explains
+  what the provider verified. Metadata access doesn't prove you can query rows.
+  Snowflake tests require OAuth. You can save without testing.
+- Failed tests keep your draft. Edits clear the result. If you reach the test
+  limit, wait for the suggested interval before retrying. If someone else
+  changed the integration, copy your edits and reopen it.
+- To restore a stored header value, keep its original name and capitalization.
+  Enter a value for each new or renamed header.
+- **Save and explore** opens the connection in **Data**. **Save and connect**
+  opens notebook instructions. Select **Open in Data** to return later.
+- When Data browsing is off, editors can select **Notebook setup** on active
+  connections to see packages and code examples without contacting the provider.
+- Ask a super admin to change inherited settings through **Manage in Org defaults**.
 - **Edit** appends an immutable configuration version. `GET …/integrations/{iid}/versions`
   lists metadata. For Agent context, managers can add `?include_skills=true`
   to read up to four skill snapshots per page.
@@ -1708,9 +1721,9 @@ Members can view the list and protected configuration. Project managers and
   You need manager access to both projects. Inline values get new encryption for
   the destination. External references remain unchanged.
 
-Connection tests run from the server. The default egress policy permits only
-public targets. It blocks redirects and private, loopback, link-local, metadata,
-and CGNAT addresses. It also limits response size, duration, and request rate.
+Connection tests allow only public targets by default. The egress policy blocks
+redirects and private, loopback, link-local, metadata, and CGNAT addresses.
+It also limits response size, duration, and request rate.
 
 Set `MARIMOHUB_INTEGRATIONS_PROBE=private` for private targets. Set it to `off`
 to disable connection tests.
@@ -1725,8 +1738,9 @@ New sessions use configuration changes. Restart a running session to apply them.
 The API updates an integration as one resource. Each update submits the complete
 configuration and appends an immutable version.
 
-For automation, read the integration ETag and send it as `If-Match`. If another
-client changed the integration, the server rejects the update.
+Send the integration's ETag as `If-Match` when updating it. Draft tests that
+reuse stored secrets require this header. A stale ETag returns HTTP 412
+before the hub uses the stored credentials.
 
 Managed markers keep unchanged inline values. References include their complete
 backend and locator. See [Integration secret sources](./integration-secrets.md)

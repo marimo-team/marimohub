@@ -810,6 +810,61 @@ describe('Integrations routes', () => {
 		expect(error.message).not.toContain(encodeURIComponent(token));
 	});
 
+	it.each(['project', 'org'] as const)(
+		'rejects a stale %s draft before probing with a rotated credential',
+		async (scope) => {
+			const userId = uid(`probe-${scope}`);
+			const fetch = snowflakeFetch();
+			const wired = createTestApi({
+				bucket,
+				userId,
+				deps: {
+					...integrationsDeps(bucket, { probe: { fetch, connect: vi.fn() } }),
+					policy: { superAdmins: [userId] },
+				},
+			}).request;
+			const path =
+				scope === 'org' ? '/org/integrations' : `/projects/${await createProject()}/integrations`;
+			const created = await expectOk(
+				await wired('POST', path, { kind: 'snowflake', name: 'prod', config: snowflakeConfig }),
+				`integrations.${scope}.create`,
+				201,
+			);
+			const draft = {
+				...snowflakeDraft,
+				id: created.id,
+				config: {
+					...snowflakeDraft.config,
+					auth: { method: 'oauth', token: { $secret: { kind: 'managed', set: true } } },
+				},
+			};
+			const headers = { 'if-match': JSON.stringify(created.updated_at) };
+			await expectError(await wired('POST', `${path}/test`, draft), 412);
+			await expectError(await wired('POST', `${path}/test`, draft, { 'if-match': '*' }), 412);
+			expect(fetch).not.toHaveBeenCalled();
+			await expectOk(await wired('POST', `${path}/test`, draft, headers));
+			expect(fetch).toHaveBeenCalledTimes(3);
+			await expectOk(
+				await wired(
+					'PATCH',
+					`${path}/${created.id}`,
+					{
+						config: {
+							...snowflakeConfig,
+							account: 'new-account',
+							auth: { method: 'oauth', token: 'rotated' },
+						},
+					},
+					headers,
+				),
+			);
+			await expectError(await wired('POST', `${path}/test`, draft, headers), 412);
+			expect(fetch).toHaveBeenCalledTimes(3);
+			await expectOk(await wired('POST', `${path}/test`, { ...draft, config: snowflakeConfig }));
+			expect(fetch).toHaveBeenCalledTimes(4);
+		},
+	);
+
 	it('forwards the request signal to a database connection test', async () => {
 		const pid = await createProject();
 		const testConnection = vi.fn(async () => ({ ok: true, details: 'reachable' }));
@@ -893,20 +948,25 @@ describe('Integrations routes', () => {
 		);
 	});
 
-	it('accepts a stored integration id when testing an edited draft', async () => {
+	it('still checks probe availability after validating the draft revision', async () => {
 		const pid = await createProject();
 		const created = await createPg(pid);
 		await expectError(
-			await request('POST', `/projects/${pid}/integrations/test`, {
-				source: 'draft',
-				id: created.id,
-				kind: 'postgres',
-				config: {
-					...PG_CONFIG,
-					host: 'edited.internal',
-					password: { $secret: { kind: 'managed', set: true } },
+			await request(
+				'POST',
+				`/projects/${pid}/integrations/test`,
+				{
+					source: 'draft',
+					id: created.id,
+					kind: 'postgres',
+					config: {
+						...PG_CONFIG,
+						host: 'edited.internal',
+						password: { $secret: { kind: 'managed', set: true } },
+					},
 				},
-			}),
+				{ 'if-match': JSON.stringify(created.updated_at) },
+			),
 			422,
 		);
 	});

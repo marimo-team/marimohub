@@ -5749,6 +5749,7 @@ export interface components {
 			latency_ms?: number;
 			details?: string;
 		};
+		/** @description Drafts that retain stored secrets must send the opened integration ETag in If-Match. */
 		IntegrationTestRequest:
 			| {
 					/** @enum {string} */
@@ -24859,7 +24860,9 @@ export interface operations {
 	'integrations.project.test': {
 		parameters: {
 			query?: never;
-			header?: never;
+			header?: {
+				'if-match'?: string;
+			};
 			path: {
 				pid: string;
 			};
@@ -24904,6 +24907,15 @@ export interface operations {
 			};
 			/** @description Not found */
 			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Precondition failed (If-Match did not match the current version) */
+			412: {
 				headers: {
 					[name: string]: unknown;
 				};
@@ -27903,7 +27915,9 @@ export interface operations {
 	'integrations.org.test': {
 		parameters: {
 			query?: never;
-			header?: never;
+			header?: {
+				'if-match'?: string;
+			};
 			path?: never;
 			cookie?: never;
 		};
@@ -27946,6 +27960,15 @@ export interface operations {
 			};
 			/** @description Not found */
 			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Precondition failed (If-Match did not match the current version) */
+			412: {
 				headers: {
 					[name: string]: unknown;
 				};

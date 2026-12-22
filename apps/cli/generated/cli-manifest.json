@@ -1285,7 +1285,16 @@
 			"method": "POST",
 			"path": "/api/v1/org/integrations/test",
 			"summary": "Probe connectivity for an unsaved or stored org config (requires org-integration.manage)",
-			"parameters": [],
+			"parameters": [
+				{
+					"name": "if-match",
+					"cli_name": "if-match",
+					"in": "header",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
 			"body": {
 				"required": true,
 				"properties": []
@@ -1293,7 +1302,7 @@
 			"destructive": false,
 			"paginated": false,
 			"response_kind": "json",
-			"accepts_if_match": false,
+			"accepts_if_match": true,
 			"accepts_idempotency_key": false
 		},
 		{
@@ -2681,6 +2690,14 @@
 			"summary": "Probe connectivity for an unsaved config or a stored instance (manager only)",
 			"parameters": [
 				{
+					"name": "if-match",
+					"cli_name": "if-match",
+					"in": "header",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
 					"name": "pid",
 					"cli_name": "pid",
 					"in": "path",
@@ -2696,7 +2713,7 @@
 			"destructive": false,
 			"paginated": false,
 			"response_kind": "json",
-			"accepts_if_match": false,
+			"accepts_if_match": true,
 			"accepts_idempotency_key": false
 		},
 		{

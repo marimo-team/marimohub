@@ -147,6 +147,7 @@ import type { IntegrationRegistry } from './registry';
 import {
 	normalizeStoredConfig,
 	findStraySecretBoxes,
+	hasKeepMarker,
 	configForCopy,
 	openConfig,
 	parseAuthoringWithPlaceholders,
@@ -1268,12 +1269,13 @@ class ScopedIntegrationsStore {
 		scope: IntegrationScope,
 		request: TestIntegrationRequest,
 		objectContext?: ObjectBrowseContext,
-		options: IntegrationTestOptions = {},
+		{ expectedVersion, ...options }: IntegrationTestOptions = {},
 	): Promise<TestResult> {
 		let def: IntegrationDefinition;
 		let resolved: Record<string, unknown>;
 		if (request.source === 'stored') {
 			const head = await this.getHead(scope, request.id);
+			assertVersionMatch(head.updated_at, expectedVersion);
 			const current = await this.loadCurrent(scope, head);
 			def = current.def;
 			resolved = await this.open(scope, head.id, def, current.config);
@@ -1281,11 +1283,21 @@ class ScopedIntegrationsStore {
 			def = this.registry.get(request.kind);
 			if (request.id !== undefined) {
 				const head = await this.getHead(scope, request.id);
+				assertVersionMatch(head.updated_at, expectedVersion);
 				if (head.kind !== request.kind) {
 					throw new ValidationError(
 						'Draft integration kind does not match the stored integration.',
 					);
 				}
+				if (
+					expectedVersion === undefined &&
+					hasKeepMarker(request.config, this.registry.secretPathsOf(head.kind))
+				) {
+					throw new PreconditionFailedError(
+						'Testing a draft with retained secrets requires the integration ETag in If-Match.',
+					);
+				}
+				// Resolve retained credentials from the immutable version named by the checked head.
 				const current = await this.loadCurrent(scope, head);
 				const stored = await this.seal(scope, head.id, def, request.config, current.config);
 				resolved = await this.open(scope, head.id, def, stored);

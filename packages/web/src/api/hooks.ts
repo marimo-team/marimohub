@@ -4,6 +4,7 @@ import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
 import { retrySessionAdmission } from './sessionRetry';
 import { readSessionStart } from './sessionStartupStream';
+import type { components } from '@marimo-hub/client';
 import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
 import type { MemberSelector } from '@marimo-hub/core/identity-match';
 import { MAX_RESOLVED_USERS } from '@marimo-hub/core/constants';
@@ -1108,19 +1109,21 @@ export function useProjectRoleQuery(projectId: string | undefined) {
 /** Tests either an unsaved config or a stored integration by id. */
 export function useTestIntegration(scope: IntegrationsScope) {
 	return useMutation({
-		mutationFn: (
-			body:
-				| { source: 'draft'; kind: string; config: Record<string, unknown>; id?: string }
-				| { source: 'stored'; id: string },
-		) =>
-			apiData(
+		meta: { suppressErrorToast: true },
+		mutationFn: ({
+			etag,
+			...body
+		}: components['schemas']['IntegrationTestRequest'] & { etag?: string }) => {
+			const header = etag ? { 'if-match': etag } : {};
+			return apiData(
 				scope === 'org'
-					? apiClient.POST('/api/v1/org/integrations/test', { body })
+					? apiClient.POST('/api/v1/org/integrations/test', { params: { header }, body })
 					: apiClient.POST('/api/v1/projects/{pid}/integrations/test', {
-							params: { path: { pid: scope.pid } },
+							params: { path: { pid: scope.pid }, header },
 							body,
 						}),
-			),
+			);
+		},
 	});
 }
 

@@ -130,6 +130,12 @@ function expandPath(value: unknown, path: SecretPath): (string | number)[][] {
 	return concrete.map((c) => c.path);
 }
 
+export function hasKeepMarker(config: Record<string, unknown>, paths: SecretPath[]): boolean {
+	return paths.some((path) =>
+		expandPath(config, path).some((field) => isKeepMarker(getAt(config, field))),
+	);
+}
+
 function getAt(value: unknown, path: (string | number)[]): unknown {
 	let cur = value;
 	for (const seg of path) {
