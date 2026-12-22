@@ -193,6 +193,78 @@ fn csv_output_has_no_terminal_decoration() {
     server.join().expect("test server completed");
 }
 
+fn inventory_command(base_url: &str, mode: &str) -> assert_cmd::Command {
+    let mut command = cargo_bin_cmd!("mohub");
+    command.args([
+        "--base-url",
+        base_url,
+        "--token",
+        "mhub_pat_test",
+        "--output",
+        mode,
+        "integrations",
+        "inventory",
+        "list",
+    ]);
+    command
+}
+
+#[test]
+fn inventory_warns_about_partial_coverage_without_changing_output() {
+    for mode in ["table", "csv", "jsonl", "json"] {
+        let (base_url, server) = serve_once(
+            200,
+            r#"{"success":true,"data":{"items":[{"name":"warehouse"}],"coverage":{"partial":true,"projects_scanned":32},"next_cursor":null}}"#,
+        );
+        inventory_command(&base_url, mode)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("warehouse"))
+            .stdout(predicate::str::contains("warning").not())
+            .stderr(predicate::str::contains("partial coverage").count(1));
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn inventory_all_warns_once_even_when_only_later_pages_are_partial() {
+    let (base_url, server) = serve_sequence(vec![
+        StubResponse::json(
+            200,
+            r#"{"success":true,"data":{"items":[{"name":"one"}],"coverage":{"partial":false},"next_cursor":"a"}}"#,
+        ),
+        StubResponse::json(
+            200,
+            r#"{"success":true,"data":{"items":[{"name":"two"}],"coverage":{"partial":true},"next_cursor":"b"}}"#,
+        ),
+        StubResponse::json(
+            200,
+            r#"{"success":true,"data":{"items":[],"coverage":{"partial":true},"next_cursor":null}}"#,
+        ),
+    ]);
+    inventory_command(&base_url, "jsonl")
+        .arg("--all")
+        .assert()
+        .success()
+        .stdout("{\"name\":\"one\"}\n{\"name\":\"two\"}\n")
+        .stderr(predicate::str::contains("partial coverage").count(1));
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+#[test]
+fn inventory_complete_page_is_quiet() {
+    let (base_url, server) = serve_once(
+        200,
+        r#"{"success":true,"data":{"items":[],"coverage":{"partial":false},"next_cursor":null}}"#,
+    );
+    inventory_command(&base_url, "json")
+        .arg("--all")
+        .assert()
+        .success()
+        .stderr("");
+    server.join().unwrap();
+}
+
 #[test]
 fn http_errors_are_diagnostic_and_do_not_echo_the_token() {
     let (base_url, server) = serve_once(

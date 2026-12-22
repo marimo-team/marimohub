@@ -1067,6 +1067,45 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integrations.inventory.list",
+			"command": ["integrations", "inventory", "list"],
+			"method": "GET",
+			"path": "/api/v1/integrations/inventory",
+			"summary": "List connections across accessible projects",
+			"description": "Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals and kind counts span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.",
+			"parameters": [
+				{
+					"name": "cursor",
+					"cli_name": "cursor",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "limit",
+					"cli_name": "limit",
+					"in": "query",
+					"required": false,
+					"value_type": "integer",
+					"repeatable": false
+				},
+				{
+					"name": "project_id",
+					"cli_name": "project-id",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": true,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.kinds.list",
 			"command": ["integrations", "kinds", "list"],
 			"method": "GET",

@@ -2923,6 +2923,26 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/integrations/inventory': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/**
+		 * List connections across accessible projects
+		 * @description Each page rechecks integration.read and token scope. Organization connections count once across authorized projects. Totals and kind counts span all pages of the current scan. If a read limit or deadline makes coverage partial, only fully scanned projects contribute. Use project_id to narrow the scan.
+		 */
+		get: operations['integrations.inventory.list'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/users/search': {
 		parameters: {
 			query?: never;
@@ -5987,6 +6007,37 @@ export interface components {
 					detected_type?: string;
 					total_bytes: number;
 			  };
+		IntegrationInventoryPage: {
+			items: components['schemas']['IntegrationInventoryRow'][];
+			next_cursor: string | null;
+			total: number;
+			coverage: {
+				partial: boolean;
+				projects_scanned: number;
+			};
+			facets: {
+				kinds: {
+					kind: string;
+					count: number;
+				}[];
+			};
+		};
+		IntegrationInventoryRow: {
+			id: string;
+			/** @enum {string} */
+			scope: 'project' | 'org';
+			kind: string;
+			name: string;
+			enabled: boolean;
+			/** Format: date-time */
+			updated_at: string;
+			projects: {
+				project_id: string;
+				/** @description Display name limited to 256 UTF-8 bytes, including a final ellipsis when shortened. Use project_id for navigation. */
+				project_name: string;
+				shadowed: boolean;
+			}[];
+		};
 		User: {
 			id: string;
 			email: string;
@@ -27977,6 +28028,108 @@ export interface operations {
 						success: true;
 						data: components['schemas']['IntegrationQueryReadinessCheck'][];
 					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'integrations.inventory.list': {
+		parameters: {
+			query?: {
+				limit?: number;
+				cursor?: string;
+				project_id?: string;
+			};
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Connection summaries */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: components['schemas']['IntegrationInventoryPage'];
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
 				};
 			};
 			/** @description Authentication required */
