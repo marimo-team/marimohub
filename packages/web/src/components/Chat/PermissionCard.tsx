@@ -115,15 +115,25 @@ function Card({ permission, onDecide }: PermissionProps) {
 						</dl>
 					) : null}
 					<div className="flex flex-wrap gap-2">
-						<Button variant="primary" isDisabled={disabled} onPress={() => void decide('allow')}>
+						<Button
+							variant="primary"
+							isDisabled={disabled}
+							onPress={() => void decide({ type: 'tool', decision: 'allow' })}
+						>
 							Allow once
 						</Button>
 						{permission.can_remember ? (
-							<Button isDisabled={disabled} onPress={() => void decide('always')}>
+							<Button
+								isDisabled={disabled}
+								onPress={() => void decide({ type: 'tool', decision: 'always' })}
+							>
 								Always allow {permission.scope.label}
 							</Button>
 						) : null}
-						<Button isDisabled={disabled} onPress={() => void decide('deny')}>
+						<Button
+							isDisabled={disabled}
+							onPress={() => void decide({ type: 'tool', decision: 'deny' })}
+						>
 							Do not allow
 						</Button>
 					</div>

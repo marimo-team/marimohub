@@ -123,7 +123,7 @@ export function SkillReview({
 				<Button
 					className="mr-auto"
 					isDisabled={disabled}
-					onPress={() => void decide({ action: 'reject', review_id })}
+					onPress={() => void decide({ type: 'skill_update', decision: 'reject', review_id })}
 				>
 					Reject
 				</Button>
@@ -136,7 +136,7 @@ export function SkillReview({
 						<Button
 							variant="primary"
 							isDisabled={disabled}
-							onPress={() => void decide({ action: 'approve', review_id })}
+							onPress={() => void decide({ type: 'skill_update', decision: 'approve', review_id })}
 						>
 							Approve update
 						</Button>
@@ -151,7 +151,9 @@ export function SkillReview({
 							isDisabled={
 								disabled || invalid || draft === review.content || draft === review.previous_content
 							}
-							onPress={() => void decide({ action: 'edit', review_id, content: draft })}
+							onPress={() =>
+								void decide({ type: 'skill_update', decision: 'edit', review_id, content: draft })
+							}
 						>
 							Review changes
 						</Button>

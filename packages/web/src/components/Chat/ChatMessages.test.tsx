@@ -123,7 +123,7 @@ describe('ChatMessages', () => {
 			'true',
 		);
 		await user.click(screen.getByRole('button', { name: 'Allow once' }));
-		expect(onDecide).toHaveBeenCalledWith('permission-1', 'allow');
+		expect(onDecide).toHaveBeenCalledWith('permission-1', { type: 'tool', decision: 'allow' });
 	});
 
 	it('copies message text and reuses a user message without changing history', async () => {

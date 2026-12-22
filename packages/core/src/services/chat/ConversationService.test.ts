@@ -9,7 +9,7 @@ import {
 	ResourceExhaustedError,
 	ValidationError,
 } from '../../errors';
-import { ChatTurnStoppedError, ConversationService } from './ConversationService';
+import { contextVersion, ChatTurnStoppedError, ConversationService } from './ConversationService';
 import type { CompleteTurn, TurnContext } from './ConversationService';
 import { CHAT_LIMITS, messageText } from './schema';
 import type { ChatRepository, ConversationMessagePart, ConversationPermission } from './schema';
@@ -53,28 +53,27 @@ function heldTurn() {
 }
 
 describe('ConversationService', () => {
-	it('merges concurrent MCP exclusions and preserves the working notebook', async () => {
+	it('fences concurrent collection replacements inside the CAS retry', async () => {
 		const service = new ConversationService(new MemoryBucket());
-		const { id } = await service.create(pid, alice);
-		const first = 'intg-0000000000000001';
-		const second = 'intg-0000000000000002';
 		const notebook = NotebookId.create();
-		await Promise.all([
-			service.setMcpServerExcluded(pid, alice, id, first, true),
-			service.setMcpServerExcluded(pid, alice, id, second, true),
-			service.setWorkingNotebook(pid, alice, id, notebook),
+		const initial = await service.create(pid, alice, undefined, { working_notebook: notebook });
+		const version = await contextVersion(initial);
+		const replace = (id: string) =>
+			service.updateContext(pid, alice, initial.id, { excluded_mcp_servers: [id] }, version);
+		const results = await Promise.allSettled([
+			replace('intg-0000000000000001'),
+			replace('intg-0000000000000002'),
 		]);
-		expect((await service.get(pid, alice, id)).excluded_mcp_servers?.sort()).toEqual([
-			first,
-			second,
-		]);
-		expect(await service.setMcpServerExcluded(pid, alice, id, first, false)).toMatchObject({
-			working_notebook: notebook,
-			excluded_mcp_servers: [second],
-		});
-		await expect(service.setMcpServerExcluded(pid, bob, id, second, false)).rejects.toThrow(
-			NotFoundError,
+		expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+		expect(results.find((result) => result.status === 'rejected')?.reason).toBeInstanceOf(
+			ConflictError,
 		);
+		const saved = await service.get(pid, alice, initial.id);
+		expect(saved.working_notebook).toBe(notebook);
+		expect(saved.excluded_mcp_servers).toHaveLength(1);
+		await expect(
+			service.updateContext(pid, bob, initial.id, { excluded_mcp_servers: [] }, version),
+		).rejects.toThrow(NotFoundError);
 	});
 	it.each(['before write', 'after write'])(
 		'cleans staged files after a storage error %s and allows a retry',
@@ -1220,7 +1219,15 @@ it('keeps pins private across reload and never restores a removed selection on r
 	const service = new ConversationService(bucket);
 	const pin = { repository: 'https://github.com/team/repo', ref: 'a'.repeat(40), paths: [] };
 	const { id } = await service.create(pid, alice);
-	await service.setRepository(pid, alice, id, pin, false);
+	const replace = async (repositories: ChatRepository[]) =>
+		service.updateContext(
+			pid,
+			alice,
+			id,
+			{ repositories },
+			await contextVersion(await service.get(pid, alice, id)),
+		);
+	await replace([pin]);
 	const replica = new ConversationService(bucket);
 	expect((await replica.get(pid, alice, id)).repositories).toEqual([pin]);
 	expect(await replica.list(pid, alice)).not.toContainEqual(
@@ -1229,23 +1236,22 @@ it('keeps pins private across reload and never restores a removed selection on r
 	await expect(replica.get(pid, bob, id)).rejects.toBeInstanceOf(NotFoundError);
 	await replica.send(pid, alice, id, 'Read', async (_, turn) => {
 		expect(turn.selections?.repositories).toEqual([pin]);
-		await expect(service.setRepository(pid, alice, id, pin, true)).rejects.toBeInstanceOf(
-			ConflictError,
-		);
+		await expect(replace([])).rejects.toBeInstanceOf(ConflictError);
 		await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
 		return [text('Paused')];
 	});
-	await service.setRepository(pid, alice, id, pin, true);
-	await service.setRepository(pid, alice, id, { ...pin, ref: 'b'.repeat(40) }, false);
+	await replace([]);
+	await replace([{ ...pin, ref: 'b'.repeat(40) }]);
 	await replica.resume(pid, alice, id, async (_, turn) => {
 		expect(turn.selections?.repositories).toBeUndefined();
 		return [text('Done')];
 	});
-	for (let index = 0; index < CHAT_LIMITS.repositories - 1; index++)
-		await service.setRepository(pid, alice, id, { ...pin, ref: String(index).repeat(40) }, false);
-	await expect(service.setRepository(pid, alice, id, pin, false)).rejects.toBeInstanceOf(
-		ValidationError,
-	);
+	const full = Array.from({ length: CHAT_LIMITS.repositories }, (_, i) => ({
+		...pin,
+		ref: String(i).repeat(40),
+	}));
+	await replace(full);
+	await expect(replace([...full, pin])).rejects.toBeInstanceOf(ValidationError);
 });
 
 describe('saved repository selections', () => {
@@ -1266,7 +1272,7 @@ describe('saved repository selections', () => {
 		const service = new ConversationService(bucket);
 		const { id } = await service.create(pid, alice);
 		const pins = [whole, scoped];
-		for (const pin of pins) await service.setRepository(pid, alice, id, pin, false);
+		await service.updateContext(pid, alice, id, { repositories: pins }, await contextVersion({}));
 		const repositories = [legacy, ...pins];
 		await service.send(
 			pid,

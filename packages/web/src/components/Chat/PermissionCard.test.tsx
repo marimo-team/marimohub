@@ -27,7 +27,10 @@ describe('PermissionCard', () => {
 		expect(screen.queryByRole('button', { name: /Always allow/ })).not.toBeInTheDocument();
 		fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
 		fireEvent.click(screen.getByRole('button', { name: 'Do not allow' }));
-		expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', 'allow');
+		expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
+			type: 'tool',
+			decision: 'allow',
+		});
 		for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled();
 		expect(screen.getByRole('status')).toHaveTextContent('Sending…');
 	});
@@ -115,7 +118,8 @@ it('shows both complete untrusted files as text and only approves the reviewed p
 	expect(screen.queryByText(/always allow/i)).toBeNull();
 	fireEvent.click(screen.getByRole('button', { name: 'Approve update' }));
 	expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
-		action: 'approve',
+		type: 'skill_update',
+		decision: 'approve',
 		review_id: 'v1',
 	});
 });
@@ -129,7 +133,8 @@ it('submits an edit for a new review and requires a separate approval', async ()
 	fireEvent.change(screen.getByRole('textbox'), { target: { value: content } });
 	fireEvent.click(screen.getByRole('button', { name: 'Review changes' }));
 	expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
-		action: 'edit',
+		type: 'skill_update',
+		decision: 'edit',
 		review_id: 'v1',
 		content,
 	});
@@ -141,7 +146,11 @@ it('submits an edit for a new review and requires a separate approval', async ()
 	);
 	expect(screen.getByRole('region', { name: 'Skill diff' }).textContent).toContain(content);
 	fireEvent.click(screen.getByRole('button', { name: 'Approve update' }));
-	expect(onDecide).toHaveBeenLastCalledWith('request', { action: 'approve', review_id: 'v2' });
+	expect(onDecide).toHaveBeenLastCalledWith('request', {
+		type: 'skill_update',
+		decision: 'approve',
+		review_id: 'v2',
+	});
 });
 
 it('distinguishes literal escapes from bidi controls and retains CRLF during edits', () => {
@@ -164,7 +173,8 @@ it('distinguishes literal escapes from bidi controls and retains CRLF during edi
 	fireEvent.change(edit, { target: { value: 'first\nsecond\n' } });
 	fireEvent.click(submit);
 	expect(onDecide).toHaveBeenCalledExactlyOnceWith('request', {
-		action: 'edit',
+		type: 'skill_update',
+		decision: 'edit',
 		review_id: 'v1',
 		content: 'first\r\nsecond\r\n',
 	});

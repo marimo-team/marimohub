@@ -807,7 +807,7 @@ describe('admin diagnostic mutation toast suppression', () => {
 	});
 });
 
-it('sends only reviewed changes to the skill review endpoint', async () => {
+it('sends discriminated decisions to the permission endpoint', async () => {
 	const fetchMock = stubFetch(async () => jsonOk({ accepted: true }));
 	const { result } = renderHookWithClient(() =>
 		useDecidePermission(conversationKeys('alice', PID)),
@@ -815,18 +815,18 @@ it('sends only reviewed changes to the skill review endpoint', async () => {
 	const path = `/api/v1/projects/${PID}/conversations/chat/permissions/request`;
 	const review_id = crypto.randomUUID();
 	const decisions = [
-		'allow',
-		{ action: 'edit', review_id, content: '  New guide\r\n' },
-		{ action: 'approve', review_id },
-		{ action: 'reject', review_id },
+		{ type: 'tool', decision: 'allow' },
+		{ type: 'skill_update', decision: 'edit', review_id, content: '  New guide\r\n' },
+		{ type: 'skill_update', decision: 'approve', review_id },
+		{ type: 'skill_update', decision: 'reject', review_id },
 	] as const;
 	for (const [index, decision] of decisions.entries()) {
 		await act(async () => {
 			await result.current.mutateAsync({ cid: 'chat', rid: 'request', decision });
 		});
 		const request = requestOf(fetchMock, index);
-		expect(requestUrl(request)).toBe(index === 0 ? path : `${path}/skill-review`);
-		expect(await request.json()).toEqual(index === 0 ? { decision } : decision);
+		expect(requestUrl(request)).toBe(path);
+		expect(await request.json()).toEqual(decision);
 	}
 });
 

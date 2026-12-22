@@ -565,17 +565,10 @@
 				"required": true,
 				"properties": [
 					{
-						"name": "add_repository",
-						"cli_name": "add-repository",
+						"name": "context",
+						"cli_name": "context",
 						"required": false,
 						"value_type": "object",
-						"repeatable": false
-					},
-					{
-						"name": "exclude_mcp_server",
-						"cli_name": "exclude-mcp-server",
-						"required": false,
-						"value_type": "string",
 						"repeatable": false
 					},
 					{
@@ -804,11 +797,11 @@
 						"repeatable": false
 					},
 					{
-						"name": "selections",
-						"cli_name": "selections",
+						"name": "skills",
+						"cli_name": "skills",
 						"required": false,
 						"value_type": "object",
-						"repeatable": false
+						"repeatable": true
 					}
 				]
 			},

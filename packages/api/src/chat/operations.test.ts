@@ -1,5 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { CHAT_LIMITS, ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
+import {
+	contextVersion,
+	CHAT_LIMITS,
+	ChatPermissionStore,
+	ConversationService,
+} from '@marimo-hub/core/chat';
 import {
 	IdentityService,
 	ProjectId,
@@ -1145,12 +1150,12 @@ it('keeps pinned files, selected skills and references out of previews and conte
 	);
 	const { pin, sourceControl } = chatRepository();
 	input.deps.sourceControl = sourceControl;
-	await new ConversationService(input.deps.bucket).setRepository(
+	await new ConversationService(input.deps.bucket).updateContext(
 		input.pid,
 		ACTOR,
 		input.cid,
-		pin,
-		false,
+		{ repositories: [pin] },
+		await contextVersion({}),
 	);
 	const chunks: unknown[] = [];
 	const { conversation } = await executeTurn({

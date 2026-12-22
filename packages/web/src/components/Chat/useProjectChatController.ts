@@ -18,6 +18,8 @@ import {
 import type {
 	AddRepository,
 	ChatRepository,
+	ContextInput,
+	CreateContext,
 	ChatSkillPin,
 	ConversationKeys,
 	ConversationSummary,
@@ -149,7 +151,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 	const paneOpen =
 		Boolean(cid) &&
 		(params.get('notebook') === '1' ||
-			(params.get('notebook') !== '0' && Boolean(conversation?.working_notebook)));
+			(params.get('notebook') !== '0' && Boolean(conversation?.context.working_notebook)));
 	const setPaneOpen = (open: boolean) => setParam('notebook', open ? '1' : '0');
 	const scroll = useTranscriptScroll(cid, params.get('message'));
 	const alignTranscript = scroll.align;
@@ -282,12 +284,20 @@ export function useProjectChatController(keys: ConversationKeys) {
 			report(cause, 'Could not dismiss the task.');
 		}
 	};
+	const setWorkingNotebook = async (notebookId: string | null) => {
+		if (!cid) return;
+		try {
+			await update.mutateAsync({ cid, context: { working_notebook: notebookId } });
+		} catch (cause) {
+			report(cause, 'Could not open the notebook.');
+			throw cause;
+		}
+	};
 	const showNotebook = async (notebookId: string) => {
 		if (!cid) return;
 		try {
-			await update.mutateAsync({ cid, working_notebook: notebookId });
-		} catch (cause) {
-			report(cause, 'Could not open the notebook.');
+			await setWorkingNotebook(notebookId);
+		} catch {
 			return;
 		}
 		if (!mounted.current || activeCid.current !== cid) return;
@@ -296,37 +306,40 @@ export function useProjectChatController(keys: ConversationKeys) {
 		next.delete('inspect');
 		setParams(next);
 	};
-	const setWorkingNotebook = async (notebookId: string | null) => {
-		if (!cid) return;
-		try {
-			await update.mutateAsync({ cid, working_notebook: notebookId });
-		} catch (cause) {
-			report(cause, 'Could not open the notebook.');
-			throw cause;
-		}
+	const replaceContext = async (context: ContextInput) => {
+		if (!cid || !conversation || conversation.id !== cid)
+			throw new Error('Conversation is still loading');
+		await update.mutateAsync({ cid, context, context_version: conversation.context_version });
 	};
-	const createWithContext = async (
-		input: { add_repository: AddRepository } | { exclude_mcp_server: string },
-	) => {
-		const { conversation } = await create.mutateAsync(input);
+	const createWithContext = async (context: CreateContext) => {
+		const created = await create.mutateAsync({ context });
 		if (!mounted.current || activeCid.current !== cid) return;
-		enterCreated(conversation.id);
+		enterCreated(created.conversation.id);
 	};
-	const addRepository = async (pin: AddRepository) => {
-		if (cid) await update.mutateAsync({ cid, add_repository: pin });
-		else await createWithContext({ add_repository: pin });
-	};
+	const repositories = conversation?.context.repositories ?? [];
+	const addRepository = (pin: AddRepository) =>
+		cid
+			? replaceContext({ repositories: [...repositories, pin] })
+			: createWithContext({ repositories: [pin] });
 	const removeRepository = async (pin: ChatRepository) => {
 		if (!cid) return;
 		try {
-			await update.mutateAsync({ cid, remove_repository: pin });
+			await replaceContext({ repositories: repositories.filter((item) => item !== pin) });
 		} catch {
 			report(undefined, 'Could not remove the repository.');
 		}
 	};
 	const setMcpExcluded = async (id: string, excluded: boolean) => {
-		if (cid) await update.mutateAsync({ cid, mcp_server: { id, excluded } });
-		else if (excluded) await createWithContext({ exclude_mcp_server: id });
+		if (!cid) return excluded ? createWithContext({ excluded_mcp_servers: [id] }) : undefined;
+		const exclusions = conversation?.context.excluded_mcp_servers;
+		if (exclusions === undefined) {
+			await client.invalidateQueries({ queryKey: keys.detail(cid) });
+			throw new Error('Reload the conversation before changing MCP exclusions');
+		}
+		const ids = new Set(exclusions);
+		if (excluded) ids.add(id);
+		else ids.delete(id);
+		await replaceContext({ excluded_mcp_servers: [...ids] });
 	};
 	const openPane = async () => {
 		if (cid) {

@@ -20,7 +20,7 @@ import {
 import { expect, it, vi } from 'vitest';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
-import { ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
+import { contextVersion, ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
 import { chatAi, chatModel, chatRepository, toolCallStream, textStream } from '../testing/chat';
 import { connectMcpClient, mcpRequest } from '../testing/mcp';
 import { registerConversationTools } from '../mcp/conversations';
@@ -489,12 +489,15 @@ async function interactiveReview({
 	}));
 	if (pinned)
 		await expectOk(
-			await request('PATCH', path, { add_repository: repository.addRepository }),
+			await request('PATCH', path, {
+				context_version: await contextVersion({}),
+				context: { repositories: [repository.addRepository] },
+			}),
 			'conversations.update',
 		);
 	const stream = request('POST', `${path}/stream`, {
 		content: 'Update review',
-		selections: select ? { skills: pins } : undefined,
+		skills: select ? pins.map(({ ref, revision }) => ({ ref, revision })) : undefined,
 	});
 	async function card(previous?: string) {
 		return vi.waitFor(
@@ -523,19 +526,14 @@ async function interactiveReview({
 	});
 	const permission = `${path}/permissions/${first.id}`;
 	const post = (body: unknown, token?: string) =>
-		request(
-			'POST',
-			`${permission}/skill-review`,
-			body,
-			token ? { authorization: `Bearer ${token}` } : undefined,
-		);
+		request('POST', permission, body, token ? { authorization: `Bearer ${token}` } : undefined);
 	const issueToken = (...actions: AuthorizationAction[]) =>
 		tokens.create(
 			{ name: 'answer', grant: { actions: ['project.read', ...actions], projects: [pid] } },
 			principal.id,
 		);
 	const answer = async (body: unknown, token?: string) =>
-		expectOk(await post(body, token), 'conversations.permissions.reviewSkill');
+		expectOk(await post(body, token), 'conversations.permissions.decide');
 	return {
 		...setup,
 		pins,
@@ -543,7 +541,12 @@ async function interactiveReview({
 		get: (token: string, suffix = '') =>
 			request('GET', path + suffix, undefined, { authorization: `Bearer ${token}` }),
 		clearNotebook: (token: string) =>
-			request('PATCH', path, { working_notebook: null }, { authorization: `Bearer ${token}` }),
+			request(
+				'PATCH',
+				path,
+				{ context: { working_notebook: null } },
+				{ authorization: `Bearer ${token}` },
+			),
 		resume: () => request('POST', `${path}/resume`, {}),
 		followUp: () => request('POST', `${path}/messages`, { content: 'Continue' }),
 		model,
@@ -553,11 +556,17 @@ async function interactiveReview({
 		first,
 		post,
 		issueToken,
-		ordinary: (body: unknown) => request('POST', permission, body),
+
 		stop: () => request('POST', `${path}/stop`),
 		conversation: () => new ConversationService(bucket).get(pid, principal.id, context.cid),
 		async approve() {
-			expect(await answer({ action: 'approve', review_id: first.skill_review.review_id })).toEqual({
+			expect(
+				await answer({
+					type: 'skill_update',
+					decision: 'approve',
+					review_id: first.skill_review.review_id,
+				}),
+			).toEqual({
 				accepted: true,
 			});
 			return (await stream).text();
@@ -579,9 +588,9 @@ it.each(limitedGrants)(
 		const { token } = await issueToken(...actions);
 		const review_id = first.skill_review.review_id;
 		for (const decision of [
-			{ action: 'approve', review_id },
-			{ action: 'edit', review_id, content: 'Unapproved replacement' },
-			{ action: 'reject', review_id },
+			{ type: 'skill_update', decision: 'approve', review_id },
+			{ type: 'skill_update', decision: 'edit', review_id, content: 'Unapproved replacement' },
+			{ type: 'skill_update', decision: 'reject', review_id },
 		])
 			await expectError(await post(decision, token), 403);
 		expect(await card()).toEqual(first);
@@ -605,9 +614,18 @@ it.each(limitedGrants)(
 		const replay = await get(token, '/stream');
 		expect(replay.status).toBe(200);
 		const review_id = first.skill_review.review_id;
-		await answer({ action: 'edit', review_id, content: 'Private replacement' });
+		await answer({
+			type: 'skill_update',
+			decision: 'edit',
+			review_id,
+			content: 'Private replacement',
+		});
 		const edited = await card(review_id);
-		await answer({ action: 'reject', review_id: edited.skill_review.review_id });
+		await answer({
+			type: 'skill_update',
+			decision: 'reject',
+			review_id: edited.skill_review.review_id,
+		});
 		const authorized = await (await stream).text();
 		expect(authorized).toContain('Private replacement');
 		const closed = await expectOk(await get(token), 'conversations.get');
@@ -662,7 +680,11 @@ it('keeps review details out of project_conversations tool previews for read-onl
 it('requires the conversation owner even for an answering token with both grants', async () => {
 	const { context, get, post, issueToken, first, answer, stream } = await interactiveReview();
 	const { token } = await context.deps.services.tokens.create({ name: 'project owner' }, ACTOR);
-	const decision = { action: 'approve', review_id: first.skill_review.review_id };
+	const decision = {
+		type: 'skill_update',
+		decision: 'approve',
+		review_id: first.skill_review.review_id,
+	};
 	await expectError(await get(token), 404);
 	await expectError(await get(token, '/stream'), 404);
 	await expectError(await post(decision, token), 404);
@@ -682,9 +704,15 @@ it('checks each credential again after an authorized token edits the proposal', 
 	);
 	const content = 'Include the currency code.';
 	const review_id = first.skill_review.review_id;
-	expect(await answer({ action: 'edit', review_id, content }, token)).toEqual({ accepted: true });
+	expect(
+		await answer({ type: 'skill_update', decision: 'edit', review_id, content }, token),
+	).toEqual({ accepted: true });
 	const edited = await card(review_id);
-	const approval = { action: 'approve', review_id: edited.skill_review.review_id };
+	const approval = {
+		type: 'skill_update',
+		decision: 'approve',
+		review_id: edited.skill_review.review_id,
+	};
 	await context.deps.services.tokens.revoke(principal.id, record.id);
 	await expectError(await get(token), 401);
 	await expectError(await get(token, '/stream'), 401);
@@ -722,9 +750,14 @@ it.each(['before answering', 'on decision retry'])(
 			});
 		}
 		const review_id = first.skill_review.review_id;
-		await expectError(await post({ action: 'approve', review_id }), 403);
+		await expectError(await post({ type: 'skill_update', decision: 'approve', review_id }), 403);
 		await expectError(
-			await post({ action: 'edit', review_id, content: 'No longer authorized' }),
+			await post({
+				type: 'skill_update',
+				decision: 'edit',
+				review_id,
+				content: 'No longer authorized',
+			}),
 			403,
 		);
 		const stored = (await review.conversation()).messages
@@ -743,21 +776,22 @@ it.each(['before answering', 'on decision retry'])(
 );
 
 it('keeps ordinary and mixed permission payloads out of a skill review', async () => {
-	const { ordinary, post, answer, first, stream, read, detail } = await interactiveReview();
+	const { post, answer, first, stream, read, detail } = await interactiveReview();
 	const review_id = first.skill_review.review_id;
-	const approval = { action: 'approve', review_id };
+	const approval = { type: 'skill_update', decision: 'approve', review_id };
 	for (const decision of ['allow', 'always', 'deny']) {
-		expect(await expectOk(await ordinary({ decision }))).toEqual({
+		expect(await expectOk(await post({ type: 'tool', decision }))).toEqual({
 			accepted: false,
 			reason: 'closed',
 		});
 		expect((await post({ decision })).status).toBe(422);
 	}
-	for (const mixed of [{ decision: approval }, { decision: 'allow', ...approval }]) {
-		expect((await ordinary(mixed)).status).toBe(422);
+	for (const mixed of [{ decision: approval }, { ...approval, type: 'tool', decision: 'allow' }]) {
 		expect((await post(mixed)).status).toBe(422);
 	}
-	expect(await answer({ action: 'reject', review_id })).toEqual({ accepted: true });
+	expect(await answer({ type: 'skill_update', decision: 'reject', review_id })).toEqual({
+		accepted: true,
+	});
 	await (await stream).text();
 	expect(await read()).toEqual(detail);
 });
@@ -766,14 +800,20 @@ it('requires a fresh full diff after edits and applies a remote approval once', 
 	const { model, stream, card, answer, first, bucket, pid, context, read, auditUpdates } =
 		await interactiveReview();
 	const review_id = first.skill_review.review_id;
-	expect(await answer({ action: 'approve', review_id: crypto.randomUUID() })).toMatchObject({
+	expect(
+		await answer({ type: 'skill_update', decision: 'approve', review_id: crypto.randomUUID() }),
+	).toMatchObject({
 		accepted: false,
 	});
 	const content = `<script>alert(1)</script>\n${'é'.repeat(32000)}\n`;
-	expect(await answer({ action: 'edit', review_id, content })).toEqual({ accepted: true });
+	expect(await answer({ type: 'skill_update', decision: 'edit', review_id, content })).toEqual({
+		accepted: true,
+	});
 	const edited = await card(review_id);
 	expect(edited.skill_review.content).toBe(content);
-	expect(await answer({ action: 'approve', review_id })).toMatchObject({ accepted: false });
+	expect(await answer({ type: 'skill_update', decision: 'approve', review_id })).toMatchObject({
+		accepted: false,
+	});
 	expect((await read()).current_version).toBe(1);
 	const replica = new ConversationService(bucket);
 	const approval = { action: 'approve', review_id: edited.skill_review.review_id } as const;
@@ -802,7 +842,8 @@ it.each(['reject', 'stop', 'conflict'])('does not apply the proposal on %s', asy
 			);
 		expect(
 			await answer({
-				action: action === 'reject' ? 'reject' : 'approve',
+				type: 'skill_update',
+				decision: action === 'reject' ? 'reject' : 'approve',
 				review_id: first.skill_review.review_id,
 			}),
 		).toEqual({ accepted: true });
@@ -818,7 +859,11 @@ it('expires unanswered skill cards without writing a version', async () => {
 	});
 	expect(await (await stream).text()).toContain('"status":"expired"');
 	expect(
-		await answer({ action: 'approve', review_id: first.skill_review.review_id }),
+		await answer({
+			type: 'skill_update',
+			decision: 'approve',
+			review_id: first.skill_review.review_id,
+		}),
 	).toMatchObject({ accepted: false });
 	expect((await read()).current_version).toBe(1);
 });
@@ -890,23 +935,27 @@ it('refuses approval payloads that change fields and malformed edits without con
 	const { stream, post, first, answer, detail, read } = await interactiveReview();
 	const review_id = first.skill_review.review_id;
 	for (const decision of [
-		{ action: 'approve' },
-		{ action: 'always', review_id },
-		{ action: 'approve', review_id: 'invalid' },
-		{ action: 'edit', review_id },
-		{ action: 'reject', review_id, content: 'substituted' },
-		{ action: 'approve', review_id, content: 'substituted' },
-		{ action: 'approve', review_id, integration_id: detail.id },
-		{ action: 'edit', review_id, content: 'é'.repeat(32769) },
-		{ action: 'edit', review_id, content: '\0' },
-		{ action: 'edit', review_id, content: '  ' },
+		{ type: 'skill_update', decision: 'approve' },
+		{ type: 'skill_update', decision: 'always', review_id },
+		{ type: 'skill_update', decision: 'approve', review_id: 'invalid' },
+		{ type: 'skill_update', decision: 'edit', review_id },
+		{ type: 'skill_update', decision: 'reject', review_id, content: 'substituted' },
+		{ type: 'skill_update', decision: 'approve', review_id, content: 'substituted' },
+		{ type: 'skill_update', decision: 'approve', review_id, integration_id: detail.id },
+		{ type: 'skill_update', decision: 'edit', review_id, content: 'é'.repeat(32769) },
+		{ type: 'skill_update', decision: 'edit', review_id, content: '\0' },
+		{ type: 'skill_update', decision: 'edit', review_id, content: '  ' },
 	]) {
 		expect((await post(decision)).status).toBe(422);
 	}
 	for (const content of [target.content, first.skill_review.content]) {
-		expect(await answer({ action: 'edit', review_id, content })).toMatchObject({ accepted: false });
+		expect(
+			await answer({ type: 'skill_update', decision: 'edit', review_id, content }),
+		).toMatchObject({ accepted: false });
 	}
-	expect(await answer({ action: 'reject', review_id })).toEqual({ accepted: true });
+	expect(await answer({ type: 'skill_update', decision: 'reject', review_id })).toEqual({
+		accepted: true,
+	});
 	await (await stream).text();
 	expect(await read()).toEqual(detail);
 });
@@ -959,9 +1008,13 @@ it.each(['approve', 'reject'] as const)(
 			await interactiveReview({ select: true });
 		const content = 'Reviewed instructions';
 		const review_id = first.skill_review.review_id;
-		await answer({ action: 'edit', review_id, content });
+		await answer({ type: 'skill_update', decision: 'edit', review_id, content });
 		const edited = await card(review_id);
-		await answer({ action, review_id: edited.skill_review.review_id });
+		await answer({
+			type: 'skill_update',
+			decision: action,
+			review_id: edited.skill_review.review_id,
+		});
 		const approved = action === 'approve';
 		expect(await (await stream).text()).toContain(
 			approved ? '"saved_revision":"2"' : '"status":"denied"',
@@ -1040,10 +1093,11 @@ it.each(['approve', 'reject', 'external change'] as const)(
 		const approved = outcome !== 'reject';
 		const content = 'Exact reviewed text';
 		const review_id = first.skill_review.review_id;
-		await answer({ action: 'edit', review_id, content });
+		await answer({ type: 'skill_update', decision: 'edit', review_id, content });
 		const edited = await card(review_id);
 		await answer({
-			action: approved ? 'approve' : 'reject',
+			type: 'skill_update',
+			decision: approved ? 'approve' : 'reject',
 			review_id: edited.skill_review.review_id,
 		});
 		await (await stream).text();
@@ -1094,9 +1148,13 @@ it('pauses before sending a reviewed replacement that exceeds the remaining prom
 	});
 	const review_id = first.skill_review.review_id;
 	const content = `line${'\n'.repeat(65_000)}`;
-	await answer({ action: 'edit', review_id, content });
+	await answer({ type: 'skill_update', decision: 'edit', review_id, content });
 	const edited = await card(review_id);
-	await answer({ action: 'approve', review_id: edited.skill_review.review_id });
+	await answer({
+		type: 'skill_update',
+		decision: 'approve',
+		review_id: edited.skill_review.review_id,
+	});
 	expect(await (await stream).text()).toContain('"saved_revision":"2"');
 	expect(model.doStreamCalls).toHaveLength(1);
 	const saved = await conversation();
@@ -1136,9 +1194,13 @@ it('loads the approved edit and refreshes sibling revisions in the same turn', a
 	const { first, card, answer, stream, model } = await interactiveReview({ reload: true });
 	const review_id = first.skill_review.review_id;
 	const content = 'Report quarterly instead of monthly';
-	await answer({ action: 'edit', review_id, content });
+	await answer({ type: 'skill_update', decision: 'edit', review_id, content });
 	const edited = await card(review_id);
-	await answer({ action: 'approve', review_id: edited.skill_review.review_id });
+	await answer({
+		type: 'skill_update',
+		decision: 'approve',
+		review_id: edited.skill_review.review_id,
+	});
 	expect(await (await stream).text()).toContain('"saved_revision":"2"');
 	expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain(content);
 	expect(JSON.stringify(model.doStreamCalls[2].prompt)).toContain(content);

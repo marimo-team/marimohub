@@ -140,7 +140,7 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 				onOpenPicker={setPicker}
 				pid={pid}
 				skills={c.skills}
-				repositories={c.conversation?.repositories ?? []}
+				repositories={c.conversation?.context.repositories ?? []}
 				repositoryBusy={c.repositoryBusy}
 				removeRepository={c.removeRepository}
 				unavailableSkills={[...(invalid ?? []), ...c.review]}
@@ -154,9 +154,10 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 				notebookOpen={c.paneOpen && !c.inspect}
 				notebookDisabled={c.creating || Boolean(c.cid && (c.detail.isPending || c.detail.isError))}
 				notebookTitle={
-					c.conversation?.working_notebook
-						? (c.notebooks.find((notebook) => notebook.id === c.conversation?.working_notebook)
-								?.title ?? 'Notebook')
+					c.conversation?.context.working_notebook
+						? (c.notebooks.find(
+								(notebook) => notebook.id === c.conversation?.context.working_notebook,
+							)?.title ?? 'Notebook')
 						: undefined
 				}
 				error={c.error}
@@ -317,7 +318,7 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 								>
 									<ChatMessages
 										messages={c.messages}
-										repositories={c.conversation?.repositories}
+										repositories={c.conversation?.context.repositories}
 										onSaveSkill={
 											!c.busy &&
 											c.capabilities?.integrations.available &&
@@ -380,7 +381,7 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 						<NotebookPane
 							key={c.cid}
 							pid={pid}
-							workingNotebook={c.conversation?.working_notebook}
+							workingNotebook={c.conversation?.context.working_notebook ?? undefined}
 							notebooks={c.notebooks}
 							busy={c.busy}
 							width={c.paneWidth}

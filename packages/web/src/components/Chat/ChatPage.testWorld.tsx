@@ -31,6 +31,8 @@ export function textMessage(id: string, role: 'user' | 'assistant', text: string
 }
 
 export const record = {
+	context_version: 'version',
+	context: { repositories: [], excluded_mcp_servers: [], working_notebook: null as string | null },
 	schema_version: 1,
 	id: 'conversation-1',
 	title: 'Saved investigation',
@@ -132,7 +134,7 @@ export function setup(
 		projectRole?: () => string;
 		githubResponse?: () => Response;
 		repositoryResponse?: (body: unknown) => Response;
-		mcpResponse?: () => Response;
+		mcpResponse?: () => Response | Promise<Response>;
 		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
 		conversations?: { id: string; title: string }[];
@@ -145,9 +147,9 @@ export function setup(
 ) {
 	const writes: Write[] = [];
 	let listRequests = 0;
-	let current: typeof record & { working_notebook?: string } = {
+	let current = {
 		...record,
-		...(options.workingNotebook ? { working_notebook: options.workingNotebook } : {}),
+		context: { ...record.context, working_notebook: options.workingNotebook ?? null },
 	};
 	let deleted = false;
 	vi.stubGlobal(
@@ -174,10 +176,13 @@ export function setup(
 				}
 				if (request.method === 'PATCH') {
 					if (options.patchResponse) return options.patchResponse();
-					const notebook = asRecord(writes.at(-1)?.body)?.working_notebook;
+					const notebook = asRecord(asRecord(writes.at(-1)?.body)?.context)?.working_notebook;
 					current = {
 						...current,
-						working_notebook: typeof notebook === 'string' ? notebook : undefined,
+						context: {
+							...current.context,
+							working_notebook: typeof notebook === 'string' ? notebook : null,
+						},
 					};
 					return jsonOk({ conversation: current });
 				}

@@ -6,6 +6,7 @@ import type { ProjectIntegrationsService } from '../integrations/contracts';
 import type { Bucket } from '../../ports/bucket';
 import type { NotebookId, ProjectId, UserId } from '../../ids';
 import { paths } from '../../paths';
+import { sha256Hex } from '../../internal/sha256';
 import { canonicalJson } from '../../internal/canonicalJson';
 import { readStored } from '../../schema';
 import { deleteByPrefix } from '../catalog/storage';
@@ -20,8 +21,6 @@ import {
 import {
 	CHAT_LIMITS,
 	ConversationContinuationSchema,
-	ChatRepositorySchema,
-	McpServerIdSchema,
 	MAX_EXCLUDED_MCP_SERVERS,
 	ConversationIdSchema,
 	ConversationIndexSchema,
@@ -131,7 +130,56 @@ interface ResumeOptions {
 	readOnlyToolNames?: ReadonlySet<string>;
 }
 
-function sameRepositoryPin(a: ChatRepository, b: ChatRepository) {
+export interface ConversationContext {
+	repositories?: ChatRepository[];
+	excluded_mcp_servers?: string[];
+	working_notebook?: NotebookId | null;
+}
+
+export function contextVersion(context: ConversationContext) {
+	return sha256Hex(
+		canonicalJson({
+			repositories: context.repositories ?? [],
+			excluded_mcp_servers: context.excluded_mcp_servers ?? [],
+			working_notebook: context.working_notebook ?? null,
+		}),
+	);
+}
+
+export async function assertContextVersion(
+	current: ConversationContext,
+	changes: ConversationContext,
+	version?: string,
+) {
+	if (!changes.repositories && !changes.excluded_mcp_servers && version === undefined) return;
+	if (version !== (await contextVersion(current)))
+		throw new ConflictError('Conversation context changed. Refresh and try again.');
+}
+
+function applyContext(head: Conversation, context: ConversationContext) {
+	const { repositories, excluded_mcp_servers, working_notebook } = context;
+	if (repositories) {
+		if (
+			repositories.length > CHAT_LIMITS.repositories ||
+			repositories.some((pin, i) =>
+				repositories.slice(0, i).some((other) => sameRepositoryPin(pin, other)),
+			)
+		)
+			throw new ValidationError('Too many or duplicate repository pins');
+		head.repositories = repositories.length > 0 ? repositories : undefined;
+	}
+	if (excluded_mcp_servers) {
+		if (
+			excluded_mcp_servers.length > MAX_EXCLUDED_MCP_SERVERS ||
+			new Set(excluded_mcp_servers).size !== excluded_mcp_servers.length
+		)
+			throw new ValidationError('Too many or duplicate excluded MCP servers');
+		head.excluded_mcp_servers = excluded_mcp_servers.length > 0 ? excluded_mcp_servers : undefined;
+	}
+	if (working_notebook !== undefined) head.working_notebook = working_notebook ?? undefined;
+}
+
+export function sameRepositoryPin(a: ChatRepository, b: ChatRepository) {
 	return (
 		a.repository === b.repository &&
 		a.ref === b.ref &&
@@ -303,8 +351,7 @@ export class ConversationService {
 		pid: ProjectId,
 		owner: UserId,
 		title?: string,
-		excludedServer?: string,
-		repository?: ChatRepository,
+		context: ConversationContext = {},
 	): Promise<Conversation> {
 		const trimmed = (title ?? DEFAULT_TITLE).trim();
 		if (trimmed.length === 0 || trimmed.length > 120)
@@ -314,12 +361,12 @@ export class ConversationService {
 			schema_version: 1,
 			id: ulid(),
 			title: trimmed,
-			...(repository && { repositories: [ChatRepositorySchema.parse(repository)] }),
-			...(excludedServer && { excluded_mcp_servers: [McpServerIdSchema.parse(excludedServer)] }),
 			created_at: timestamp,
 			updated_at: timestamp,
 			messages: [],
 		};
+		applyContext(conversation, context);
+		ConversationSchema.parse(conversation);
 		const key = this.key(pid, owner, conversation.id);
 		const indexKey = this.indexKey(pid, owner);
 		try {
@@ -471,76 +518,39 @@ export class ConversationService {
 		});
 	}
 
-	async setRepository(
+	async updateContext(
 		pid: ProjectId,
 		owner: UserId,
 		id: string,
-		pin: ChatRepository,
-		remove: boolean,
-	) {
-		const selection = ChatRepositorySchema.parse(pin);
-		return ConversationSchema.parse(
-			await this.mutate(pid, owner, id, (head) => {
-				if (this.live(head.pending))
-					throw new ConflictError(
-						'Wait for the response to finish before changing repository context',
-					);
-				const pins = head.repositories ?? [];
-				const index = pins.findIndex((item) => sameRepositoryPin(item, selection));
-				if (remove) {
-					if (index === -1) return false;
-					pins.splice(index, 1);
-				} else {
-					if (index !== -1) return false;
-					if (pins.length >= CHAT_LIMITS.repositories)
-						throw new ValidationError('Too many pinned repositories');
-					pins.push(selection);
-				}
-				head.repositories = pins.length > 0 ? pins : undefined;
-				head.updated_at = new Date(this.now()).toISOString();
-			}),
-		);
-	}
-
-	async setMcpServerExcluded(
-		pid: ProjectId,
-		owner: UserId,
-		id: string,
-		serverId: string,
-		excluded: boolean,
+		context: ConversationContext,
+		version?: string,
 		integrations?: Pick<ProjectIntegrationsService, 'list'>,
 	): Promise<Conversation> {
 		return ConversationSchema.parse(
 			await this.mutate(pid, owner, id, async (head) => {
-				const ids = new Set(head.excluded_mcp_servers);
-				if (excluded === ids.has(serverId)) return false;
-				if (excluded) ids.add(serverId);
-				else ids.delete(serverId);
-				if (ids.size > MAX_EXCLUDED_MCP_SERVERS) {
+				await assertContextVersion(head, context, version);
+				if (context.repositories && this.live(head.pending))
+					throw new ConflictError(
+						'Wait for the response to finish before changing repository context',
+					);
+				let exclusions = context.excluded_mcp_servers;
+				if (exclusions && exclusions.length > MAX_EXCLUDED_MCP_SERVERS) {
 					// The active catalog omits disabled and shadowed servers whose exclusions must survive.
 					if (!integrations) throw new ValidationError('Too many excluded MCP servers');
 					const existing = new Set<string>((await integrations.list(pid)).map((entry) => entry.id));
-					if (!existing.has(serverId)) throw new NotFoundError('MCP server not found');
-					for (const id of ids) if (!existing.has(id)) ids.delete(id);
+					const previous = new Set(head.excluded_mcp_servers);
+					if (exclusions.some((id) => !previous.has(id) && !existing.has(id)))
+						throw new NotFoundError('MCP server not found');
+					exclusions = exclusions.filter((id) => existing.has(id));
 				}
-				head.excluded_mcp_servers = ids.size > 0 ? [...ids] : undefined;
+				applyContext(head, { ...context, excluded_mcp_servers: exclusions });
 				head.updated_at = new Date(this.now()).toISOString();
 			}),
 		);
 	}
 
-	async setWorkingNotebook(
-		pid: ProjectId,
-		owner: UserId,
-		id: string,
-		notebook: NotebookId | null,
-	): Promise<Conversation> {
-		return ConversationSchema.parse(
-			await this.mutate(pid, owner, id, (head) => {
-				head.working_notebook = notebook ?? undefined;
-				head.updated_at = new Date(this.now()).toISOString();
-			}),
-		);
+	async setWorkingNotebook(pid: ProjectId, owner: UserId, id: string, notebook: NotebookId | null) {
+		return this.updateContext(pid, owner, id, { working_notebook: notebook });
 	}
 
 	/** Drop the saved task without resuming it. Refused while a turn is running. */

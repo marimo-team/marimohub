@@ -1,8 +1,15 @@
 export * from './schema';
 export * from './ChatPermissionStore';
-export { ChatTurnStoppedError, ConversationService } from './ConversationService';
+export {
+	assertContextVersion,
+	contextVersion,
+	sameRepositoryPin,
+	ChatTurnStoppedError,
+	ConversationService,
+} from './ConversationService';
 export type {
 	CompleteTurn,
+	ConversationContext,
 	ConversationServiceOptions,
 	TurnCheckpoint,
 	TurnContext,

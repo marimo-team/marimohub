@@ -13,7 +13,12 @@ import {
 	ProjectIntegrationsStore,
 } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal } from '@marimo-hub/core';
-import { CHAT_LIMITS, ConversationService, ChatPermissionStore } from '@marimo-hub/core/chat';
+import {
+	contextVersion,
+	CHAT_LIMITS,
+	ConversationService,
+	ChatPermissionStore,
+} from '@marimo-hub/core/chat';
 import type { PermissionDecision, TurnCheckpoint, TurnContext } from '@marimo-hub/core/chat';
 import type { SearchIndexer, SearchService } from '@marimo-hub/core/search';
 import type { ApiDeps, ResolvedApiDeps } from '../context';
@@ -240,7 +245,7 @@ describe('chat tool session', () => {
 			}),
 			vi.fn(),
 		);
-		const cid = await create({ exclude_mcp_server: server.id });
+		const cid = await create({ context: { excluded_mcp_servers: [server.id] } });
 		const other = await create();
 		const list = async (id: string) =>
 			expectOk(await request('GET', `${path}?cid=${id}`), 'conversations.listMcpServers');
@@ -272,7 +277,8 @@ describe('chat tool session', () => {
 		).toEqual([[], ['mcp__research__lookup']]);
 		await expectOk(
 			await request('PATCH', `${base}/conversations/${cid}`, {
-				mcp_server: { id: server.id, excluded: false },
+				context_version: await contextVersion({ excluded_mcp_servers: [server.id] }),
+				context: { excluded_mcp_servers: [] },
 			}),
 			'conversations.update',
 		);
@@ -304,7 +310,7 @@ describe('chat tool session', () => {
 			},
 			ACTOR,
 		);
-		const cid = await create({ add_repository: chatRepository().addRepository });
+		const cid = await create({ context: { repositories: [chatRepository().addRepository] } });
 		const results: unknown[] = [];
 		run.mockImplementation(async ({ tools, budgets }, host) => {
 			for (let i = 0; i < budgets.maxToolCalls - 1; i++)
@@ -352,7 +358,7 @@ describe('chat tool session', () => {
 			}),
 			vi.fn(),
 		);
-		const cid = await create({ add_repository: addRepository });
+		const cid = await create({ context: { repositories: [addRepository] } });
 		const conversation = `${base}/conversations/${cid}`;
 		for (const pinned of [true, false]) {
 			if (!pinned) {
@@ -363,11 +369,20 @@ describe('chat tool session', () => {
 					ACTOR,
 				);
 				await expectOk(
-					await request('PATCH', conversation, { mcp_server: { id: first.id, excluded: true } }),
+					await request('PATCH', conversation, {
+						context_version: await contextVersion({ repositories: [pin] }),
+						context: { excluded_mcp_servers: [first.id] },
+					}),
 					'conversations.update',
 				);
 				await expectOk(
-					await request('PATCH', conversation, { remove_repository: pin }),
+					await request('PATCH', conversation, {
+						context_version: await contextVersion({
+							repositories: [pin],
+							excluded_mcp_servers: [first.id],
+						}),
+						context: { repositories: [] },
+					}),
 					'conversations.update',
 				);
 			}
@@ -394,6 +409,44 @@ describe('chat tool session', () => {
 				names.filter((name) => name.startsWith('mcp__')).toSorted(),
 			);
 		}
+	});
+
+	it('redacts exclusions across reads and writes without changing the authoritative context version', async () => {
+		const { request, tokenApi, tokens, pid, base, addServer, create } = await catalogFixture();
+		const server = await addServer('research');
+		const excluded_mcp_servers = [server.id];
+		const cid = await create({ context: { excluded_mcp_servers } });
+		const url = `${base}/conversations/${cid}`;
+		const { token } = await tokens.create(
+			{ name: 'limited', grant: { actions: ['project.read'], projects: [pid] } },
+			ACTOR,
+		);
+		const headers = { authorization: `Bearer ${token}` };
+		const limited = tokenApi();
+		const original = await expectOk(await request('GET', url), 'conversations.get');
+		expect(original.conversation.context.excluded_mcp_servers).toEqual(excluded_mcp_servers);
+		for (const response of [
+			await limited.request('GET', url, undefined, headers),
+			await limited.request('PATCH', url, { context: { working_notebook: null } }, headers),
+			await limited.request('POST', `${url}/messages`, { content: 'Hello' }, headers),
+			await limited.request('POST', `${url}/continuation/dismiss`, undefined, headers),
+		]) {
+			const { conversation } = await expectOk(response, 'conversations.get');
+			expect(conversation.context).not.toHaveProperty('excluded_mcp_servers');
+			expect(JSON.stringify(conversation)).not.toContain(server.id);
+			expect(conversation.context_version).toBe(original.conversation.context_version);
+		}
+		const saved = await expectOk(await request('GET', url), 'conversations.get');
+		expect(saved.conversation.context).toEqual(original.conversation.context);
+		await expectError(
+			await limited.request(
+				'POST',
+				`${base}/conversations`,
+				{ context: { excluded_mcp_servers } },
+				headers,
+			),
+			403,
+		);
 	});
 
 	it('requires current integration read access and hides management actions from readers', async () => {
@@ -423,7 +476,10 @@ describe('chat tool session', () => {
 					await limited.request(
 						'PATCH',
 						`${base}/conversations/${cid}`,
-						{ mcp_server: { id: server.id, excluded: true } },
+						{
+							context_version: await contextVersion({}),
+							context: { excluded_mcp_servers: [server.id] },
+						},
 						{ authorization: `Bearer ${token}` },
 					),
 					403,
@@ -478,7 +534,8 @@ describe('chat tool session', () => {
 			try {
 				await expectOk(
 					await request('PATCH', `${base}/conversations/${cid}`, {
-						mcp_server: { id: last.id, excluded: true },
+						context_version: await contextVersion({}),
+						context: { excluded_mcp_servers: [last.id] },
 					}),
 					'conversations.update',
 				);
@@ -554,8 +611,10 @@ describe('chat tool session', () => {
 			const cid = await create(
 				pinned
 					? {
-							add_repository: chatRepository().addRepository,
-							exclude_mcp_server: excluded?.id,
+							context: {
+								repositories: [chatRepository().addRepository],
+								excluded_mcp_servers: [excluded!.id],
+							},
 						}
 					: {},
 			);
@@ -619,19 +678,32 @@ describe('chat tool session', () => {
 		const ids: string[] = [inherited.id, disabled.id, deleted.id];
 		while (ids.length < 2 * MAX_INTEGRATIONS_PER_SCOPE)
 			ids.push(`intg-${String(ids.length).padStart(16, '0')}`);
-		for (const id of ids) await service.setMcpServerExcluded(pid, ACTOR, cid, id, true);
+		await expectError(
+			await request('POST', `${base}/conversations`, {
+				context: { excluded_mcp_servers: [...ids, next.id] },
+			}),
+			422,
+		);
+		await service.updateContext(
+			pid,
+			ACTOR,
+			cid,
+			{ excluded_mcp_servers: ids },
+			await contextVersion({}),
+		);
 		expect((await service.get(pid, ACTOR, cid)).excluded_mcp_servers).toEqual(ids);
 		await integrations.delete(pid, deleted.id);
 		await integrations.update(pid, disabled.id, { enabled: false }, ACTOR);
-		const exclude = () =>
+		const exclude = async () =>
 			request('PATCH', `${base}/conversations/${cid}`, {
-				mcp_server: { id: next.id, excluded: true },
+				context_version: await contextVersion({ excluded_mcp_servers: ids }),
+				context: { excluded_mcp_servers: [...ids, next.id] },
 			});
 		vi.spyOn(integrations, 'list').mockRejectedValueOnce(new Error('scan failed'));
 		await expectError(await exclude(), 500);
 		expect((await service.get(pid, ACTOR, cid)).excluded_mcp_servers).toEqual(ids);
 		const { conversation } = await expectOk(await exclude(), 'conversations.update');
-		expect(conversation.excluded_mcp_servers).toEqual([inherited.id, disabled.id, next.id]);
+		expect(conversation.context.excluded_mcp_servers).toEqual([inherited.id, disabled.id, next.id]);
 	});
 
 	it('applies the server cap after exclusions and hides private lookup failures', async () => {
@@ -644,7 +716,7 @@ describe('chat tool session', () => {
 		const { servers } = await expectOk(response, 'conversations.listMcpServers');
 		expect(list).toHaveBeenCalledTimes(16);
 		expect(servers.at(-1)).toMatchObject({ tools: [], issue: 'Server limit reached.' });
-		const cid = await create({ exclude_mcp_server: servers[0].id });
+		const cid = await create({ context: { excluded_mcp_servers: [servers[0].id] } });
 		const scoped = await expectOk(
 			await request('GET', `${path}?cid=${cid}`),
 			'conversations.listMcpServers',
@@ -681,7 +753,10 @@ describe('chat tool session', () => {
 			const list = vi.fn(async () => {
 				if (change === 'exclude')
 					await expectOk(
-						await request('PATCH', path, { mcp_server: { id: server.id, excluded: true } }),
+						await request('PATCH', path, {
+							context_version: await contextVersion({}),
+							context: { excluded_mcp_servers: [server.id] },
+						}),
 						'conversations.update',
 					);
 				if (change === 'disable')
@@ -842,11 +917,23 @@ describe('chat tool session', () => {
 			},
 		});
 		await env.grant(scope);
-		await env.conversations.setMcpServerExcluded(env.project.id, ACTOR, env.cid, created.id, true);
+		await env.conversations.updateContext(
+			env.project.id,
+			ACTOR,
+			env.cid,
+			{ excluded_mcp_servers: [created.id] },
+			await contextVersion({}),
+		);
 		await expect(env.call(name, args)).rejects.toThrow('Nothing changed');
 		expect(mint).not.toHaveBeenCalled();
 		expect(dispatched).not.toHaveBeenCalled();
-		await env.conversations.setMcpServerExcluded(env.project.id, ACTOR, env.cid, created.id, false);
+		await env.conversations.updateContext(
+			env.project.id,
+			ACTOR,
+			env.cid,
+			{ excluded_mcp_servers: [] },
+			await contextVersion({ excluded_mcp_servers: [created.id] }),
+		);
 		expect(await env.call(name, args)).toEqual({ content: ['found'] });
 		expect(env.tools.state.calls).toBe(2);
 		expect(mint).toHaveBeenCalledWith(
@@ -936,8 +1023,14 @@ describe('chat tool session', () => {
 			}
 			return {
 				...env,
-				exclude: () =>
-					env.conversations.setMcpServerExcluded(env.project.id, ACTOR, env.cid, server.id, true),
+				exclude: async () =>
+					env.conversations.updateContext(
+						env.project.id,
+						ACTOR,
+						env.cid,
+						{ excluded_mcp_servers: [server.id] },
+						await contextVersion({}),
+					),
 				callWithDecision,
 				remote,
 				setEnabled: (enabled: boolean) => org.update(server.id, { enabled }, ACTOR),

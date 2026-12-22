@@ -2,7 +2,12 @@ import { sha256Hex } from '@marimo-hub/core/sha256';
 import { defaultRegistry, ProjectId, ProjectIntegrationsStore, UserId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, DeploymentSkill } from '@marimo-hub/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { CHAT_LIMITS, ChatPermissionStore, messageText } from '@marimo-hub/core/chat';
+import {
+	contextVersion,
+	CHAT_LIMITS,
+	ChatPermissionStore,
+	messageText,
+} from '@marimo-hub/core/chat';
 import { ACTOR } from '@marimo-hub/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { registerConversationTools } from '../mcp/conversations';
@@ -581,7 +586,7 @@ it('continues a pinned task from a saved write after the provider fails', async 
 	const path = `/projects/${input.pid}/conversations/${input.cid}/stream`;
 	const create = await input.request('POST', path, {
 		content: 'Create my report',
-		selections: { skills },
+		skills: skills.map(({ ref, revision }) => ({ ref, revision })),
 	});
 	expect(create.status).toBe(200);
 	expect(await create.text()).toContain('"type":"error"');
@@ -1011,7 +1016,7 @@ it.each(['stale', 'overflow'])(
 		const rejected = await input.request('POST', path, {
 			content: 'Never execute this request',
 			attachments: [{ name: 'forbidden.csv', mediaType: 'text/csv', data: 'YSxi' }],
-			selections: { skills },
+			skills: skills.map(({ ref, revision }) => ({ ref, revision })),
 		});
 		await rejected.text();
 		expect(model.doStreamCalls).toHaveLength(0);
@@ -1295,10 +1300,15 @@ it('filters a pinned repository read before inference and sanitizes the resultin
 	};
 	await updateConversation({
 		...input,
-		add_repository: {
-			repository: 'https://github.com/team/demo',
-			ref,
-			paths: [{ type: 'file', path, page: 1 }],
+		context_version: await contextVersion({}),
+		context: {
+			repositories: [
+				{
+					repository: 'https://github.com/team/demo',
+					ref,
+					paths: [{ type: 'file', path, page: 1 }],
+				},
+			],
 		},
 	});
 	const { conversation } = await executeTurn({ ...input, canPrompt: true });

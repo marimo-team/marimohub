@@ -30,7 +30,7 @@ export function McpPicker({ keys, cid, creating, onClose, onChange }: McpPickerP
 	const [save, setSave] = useState<'idle' | 'saving' | 'failed'>('idle');
 	const saving = save === 'saving';
 	const disabled = saving || !keys.verified;
-	const servers = catalog.data?.servers ?? [];
+	const servers = catalog.isError ? [] : (catalog.data?.servers ?? []);
 	const toggle = async (server: ChatMcpServer) => {
 		setSave('saving');
 		try {

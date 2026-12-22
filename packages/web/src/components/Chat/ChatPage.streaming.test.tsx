@@ -101,7 +101,10 @@ describe('ChatPage', () => {
 			expect(within(queued).getByText('/audit /quality')).toBeVisible();
 			await act(async () => hold.resolve());
 			await screen.findByText('Another response is running');
-			const expected = { content: 'Review this', selections: { skills: pins } };
+			const expected = {
+				content: 'Review this',
+				skills: pins.map(({ ref, revision }) => ({ ref, revision })),
+			};
 			expect(streamWrites(writes)[1]?.body).toEqual(expected);
 			expect(textbox()).toHaveValue('Newer draft');
 			await user.click(await screen.findByRole('button', { name: 'Retry message' }));
@@ -183,7 +186,7 @@ describe('ChatPage', () => {
 					jsonOk({
 						conversation: {
 							...(attempts > 1 ? completed : record),
-							repositories: [repository],
+							context: { ...record.context, repositories: [repository] },
 						},
 					}),
 				patchResponse: () => removal.promise,
@@ -202,7 +205,12 @@ describe('ChatPage', () => {
 			await screen.findByText('A pinned GitHub repository is unavailable.');
 			const retry = await screen.findByRole('button', { name: 'Retry message' });
 			await user.click(remove);
-			await waitFor(() => expect(writes.at(-1)?.body).toEqual({ remove_repository: repository }));
+			await waitFor(() =>
+				expect(writes.at(-1)?.body).toEqual({
+					context_version: record.context_version,
+					context: { repositories: [] },
+				}),
+			);
 			expect(retry).toBeDisabled();
 			expect(streamWrites(writes)).toHaveLength(2);
 			await act(async () => removal.resolve(jsonOk({ conversation: completed })));
@@ -213,7 +221,7 @@ describe('ChatPage', () => {
 				expect(write.body).toEqual({
 					content: task,
 					attachments: [salesFile],
-					selections: { skills: [pin] },
+					skills: [{ ref: pin.ref, revision: pin.revision }],
 				});
 			expect(textbox()).toHaveValue('Newer draft');
 		});
@@ -277,7 +285,7 @@ describe('ChatPage', () => {
 				await waitFor(() =>
 					expect(streamWrites(writes)[2]?.body).toEqual({
 						content: task,
-						selections: { skills: [pin] },
+						skills: [{ ref: pin.ref, revision: pin.revision }],
 						attachments: [salesFile],
 					}),
 				);
@@ -398,8 +406,8 @@ describe('ChatPage', () => {
 			await waitFor(() =>
 				expect(writes.at(-1)).toEqual({
 					method: 'POST',
-					path: '/api/v1/projects/sales/conversations/conversation-1/permissions/permission/skill-review',
-					body: { action: 'approve', review_id: 'proposal' },
+					path: '/api/v1/projects/sales/conversations/conversation-1/permissions/permission',
+					body: { type: 'skill_update', decision: 'approve', review_id: 'proposal' },
 				}),
 			);
 			await act(async () => hold.resolve());
@@ -426,8 +434,8 @@ describe('ChatPage', () => {
 			await waitFor(() =>
 				expect(streamWrites(writes).map((w) => w.body)).toEqual([
 					{ content: 'First question' },
-					{ ...body, selections: { skills: [sibling] } },
-					{ ...body, selections: { skills: [{ ...sibling, revision: '3' }] } },
+					{ ...body, skills: [{ ref: sibling.ref, revision: sibling.revision }] },
+					{ ...body, skills: [{ ref: sibling.ref, revision: '3' }] },
 				]),
 			);
 		});
@@ -549,7 +557,7 @@ describe('ChatPage', () => {
 				expect(screen.queryByRole('button', { name: 'Retry message' })).not.toBeInTheDocument();
 				expect(screen.queryByRole('button', { name: 'Restore draft' })).not.toBeInTheDocument();
 				expect(streamWrites(writes).map((w) => w.body)).toEqual([
-					{ content: task, selections: { skills: [pin] } },
+					{ content: task, skills: [{ ref: pin.ref, revision: pin.revision }] },
 				]);
 				await user.click(action);
 				if (review) {
@@ -649,7 +657,10 @@ describe('ChatPage', () => {
 				await user.type(textbox(), 'Newer draft');
 				await user.click(decide);
 				await waitFor(() =>
-					expect(writes.at(-1)?.body).toEqual({ decision: denied ? 'deny' : 'allow' }),
+					expect(writes.at(-1)?.body).toEqual({
+						type: 'tool',
+						decision: denied ? 'deny' : 'allow',
+					}),
 				);
 				await act(async () => finish.resolve());
 				if (denied) {
@@ -945,7 +956,7 @@ describe('ChatPage', () => {
 			await waitFor(() => expect(writes).toHaveLength(1));
 			expect(writes[0]).toMatchObject({
 				method: 'PATCH',
-				body: { working_notebook: 'notebook-1' },
+				body: { context: { working_notebook: 'notebook-1' } },
 			});
 		});
 
@@ -1041,7 +1052,7 @@ describe('ChatPage', () => {
 				expect(writes).toContainEqual({
 					method: 'PATCH',
 					path: '/api/v1/projects/sales/conversations/conversation-1',
-					body: { working_notebook: 'notebook-2' },
+					body: { context: { working_notebook: 'notebook-2' } },
 				}),
 			);
 			expect(await screen.findByTitle('Notebook Costs')).toBeInTheDocument();

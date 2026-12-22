@@ -55,7 +55,10 @@ describe('project_conversations MCP tool', () => {
 		const bucket = new MemoryBucket();
 		const api = createTestApi({
 			bucket,
-			deps: chatAi(chatModel(textStream('Three notebooks.'))),
+			deps: {
+				...chatAi(chatModel(textStream('Three notebooks.'))),
+				deploymentSkills: [{ name: 'guide', content: 'Guide', directory: '/guide' }],
+			},
 		});
 		const project = await expectOk(
 			await api.request('POST', '/projects', { name: 'Sales', description: 'd' }),
@@ -73,10 +76,45 @@ describe('project_conversations MCP tool', () => {
 			});
 			return reply.structuredContent as Record<string, unknown>;
 		};
-		const created = await call({ action: 'create', title: 'From MCP' });
+		const exclusions = ['intg-0000000000000001', 'intg-0000000000000002'];
+		const created = await call({
+			action: 'create',
+			title: 'From MCP',
+			context: { excluded_mcp_servers: exclusions },
+		});
 		const conversation = created.conversation as { id: string; title: string };
 		expect(conversation.title).toBe('From MCP');
-		const sent = await call({ action: 'send', conversation: conversation.id, content: 'count' });
+		for (const request of [
+			{ action: 'create', context: { repositories: [] } },
+			{ action: 'create', exclude_mcp_server: exclusions[0] },
+			{ action: 'send', conversation: conversation.id, content: 'count', attachments: [] },
+			{ action: 'send', conversation: conversation.id, content: '   ' },
+			{
+				action: 'decide_permission',
+				conversation: conversation.id,
+				request_id: crypto.randomUUID(),
+				type: 'skill_update',
+				decision: 'approve',
+				review_id: crypto.randomUUID(),
+			},
+		]) {
+			const rejected = await client.callTool({
+				name: 'project_conversations',
+				arguments: { project: project.id, request },
+			});
+			expect(rejected.isError).toBe(true);
+		}
+		const catalog = await expectOk(
+			await api.request('GET', `/projects/${project.id}/chat-skills`),
+			'conversations.listSkills',
+		);
+		const { ref, revision } = catalog.skills[0];
+		const sent = await call({
+			action: 'send',
+			conversation: conversation.id,
+			content: 'count',
+			skills: [{ ref, revision }],
+		});
 		expect(sent.message).toMatchObject({ role: 'assistant', text: 'Three notebooks.' });
 		const read = await call({ action: 'get', conversation: conversation.id });
 		expect(read.messages).toHaveLength(2);
@@ -88,6 +126,10 @@ describe('project_conversations MCP tool', () => {
 			'conversations.get',
 		);
 		expect(viaHttp.conversation.messages).toHaveLength(2);
+		expect(viaHttp.conversation.messages[0].metadata.requested_skills).toEqual([
+			{ name: 'guide', ref, revision },
+		]);
+		expect(viaHttp.conversation.context.excluded_mcp_servers).toEqual(exclusions);
 		expect(await call({ action: 'permissions' })).toEqual({ grants: [], has_more: false });
 		// Nothing runs and nothing is paused, so both controls are no-ops that still answer.
 		expect(await call({ action: 'stop', conversation: conversation.id })).toEqual({
