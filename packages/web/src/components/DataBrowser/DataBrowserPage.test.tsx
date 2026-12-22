@@ -1,4 +1,6 @@
 import {
+	createdNotebook,
+	notebookPost,
 	lakeEntry,
 	objectKind,
 	IID,
@@ -27,20 +29,6 @@ function setupSqlServer(options: Parameters<typeof setup>[1]) {
 		entry: sqlServerEntry,
 		...options,
 	});
-}
-
-function notebookPost(fetchImpl: ReturnType<typeof setup>) {
-	return fetchImpl.mock.calls.find(
-		([url, init]) => String(url).endsWith('/notebooks') && init?.method === 'POST',
-	);
-}
-
-async function createdNotebook(fetchImpl: ReturnType<typeof setup>) {
-	await waitFor(() =>
-		expect(screen.getByTestId('location')).toHaveTextContent(`/projects/${PID}/notebooks/nb_1`),
-	);
-	const post = notebookPost(fetchImpl);
-	return JSON.parse(String(post?.[1]?.body)) as { title: string; code: string };
 }
 
 describe('DataBrowserPage catalog', () => {
@@ -221,7 +209,7 @@ describe('DataBrowserPage catalog', () => {
 		expect(screen.getByText('Broker unavailable.')).toBeInTheDocument();
 		expect(screen.getByRole('link', { name: 'Open integration settings' })).toHaveAttribute(
 			'href',
-			`/projects/${PID}/integrations`,
+			`/projects/${PID}/integrations?iid=${IID}`,
 		);
 	});
 

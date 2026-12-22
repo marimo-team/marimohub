@@ -59,11 +59,54 @@ describe('integrationNotebookInfo', () => {
 			integrationNotebookInfo({ ...entry, kind: 'custom_env' }, { ...kind, kind: 'custom_env' }),
 		).toBeUndefined();
 	});
+});
 
-	it('includes PySpark and browsable kinds on the project Data page', () => {
-		expect(supportsIntegrationDataPage(kind)).toBe(true);
-		expect(supportsIntegrationDataPage({ ...kind, kind: 's3', browse_surfaces: ['objects'] })).toBe(
-			true,
+describe('supportsIntegrationDataPage', () => {
+	it('uses declared data support even without a browser or recipe', () => {
+		const data_support = {
+			notebook: false,
+			personal_sign_in: false,
+			tables: false,
+			table_preview: false,
+			objects: false,
+			sql: false,
+		};
+		expect(
+			supportsIntegrationDataPage({
+				...kind,
+				browse_surfaces: ['tables', 'objects'],
+				supports_sql: true,
+				data_support,
+			}),
+		).toBe(false);
+		expect(
+			supportsIntegrationDataPage({
+				...kind,
+				kind: 'ducklake',
+				data_support: { ...data_support, sql: true },
+			}),
+		).toBe(true);
+		expect(supportsIntegrationDataPage({ ...kind, kind: 'custom_env', category: 'other' })).toBe(
+			false,
+		);
+	});
+
+	it.each([
+		{ kind: 'iceberg_rest', browse_surfaces: ['tables'] },
+		{ kind: 's3', browse_surfaces: ['objects'] },
+		{ kind: 'pyspark' },
+		{ kind: 'snowflake' },
+		{ kind: 'duckdb_http', supports_sql: true },
+	] satisfies Partial<IntegrationKind>[])(
+		'recognizes a legacy $kind descriptor without a category',
+		(legacy) => {
+			expect(supportsIntegrationDataPage(legacy)).toBe(true);
+		},
+	);
+
+	it('rejects unknown surfaces and missing descriptors', () => {
+		expect(supportsIntegrationDataPage({ kind: 'other', browse_surfaces: ['unknown'] })).toBe(
+			false,
 		);
 		expect(supportsIntegrationDataPage(undefined)).toBe(false);
 	});

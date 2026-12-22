@@ -281,7 +281,7 @@ describe('S3 file queries', () => {
 
 	it('keeps both paths and URI copying when one selected file is denied at Run', async () => {
 		const user = setupUser();
-		const fetch = setup(base, {
+		const fetch = setup(`${base}?surface=objects`, {
 			...s3,
 			objectEntries: [object('a.csv'), object('b.csv')],
 			queryFailure: 'Access denied to second file',
@@ -368,7 +368,7 @@ describe('S3 file queries', () => {
 		['photo.png', 'file.csv'],
 	])('preserves media browsing without query requests in %s and %s', async (...keys) => {
 		const user = setupUser();
-		const fetch = setup(base, { ...s3, objectEntries: keys.map(object) });
+		const fetch = setup(`${base}?surface=objects`, { ...s3, objectEntries: keys.map(object) });
 		for (const key of keys) {
 			await user.click(await screen.findByText(key));
 			await screen.findByText(`s3://lake/${key}`);
@@ -412,7 +412,7 @@ describe('S3 file queries', () => {
 
 	it('copies just the focused file as SQL and retains the full URI selection', async () => {
 		const user = setupUser();
-		const fetch = setup(base, {
+		const fetch = setup(`${base}?surface=objects`, {
 			...s3,
 			objectEntries: [object('part[1].csv'), object('report.tsv')],
 		});
@@ -578,7 +578,7 @@ describe('S3 file queries', () => {
 		expect(screen.queryByText('Query an S3 file')).not.toBeInTheDocument();
 		expect(screen.getByRole('link', { name: 'Open integration settings' })).toHaveAttribute(
 			'href',
-			`/projects/${PID}/integrations`,
+			`/projects/${PID}/integrations?iid=${IID}`,
 		);
 		await user.click(await button('Objects'));
 		await user.click(await screen.findByRole('tab', { name: 'Preview' }));

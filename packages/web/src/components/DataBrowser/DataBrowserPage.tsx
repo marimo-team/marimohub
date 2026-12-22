@@ -1,6 +1,7 @@
+import { connectionAccess, connectionOperations, operationHint } from './connectionAccess';
 import { S3FilePicker } from './S3FilePicker';
 import { formatBytes } from '@/lib/formatBytes';
-import { canEditProject, canManageProject } from '@/lib/roles';
+import { canReadProjectSource, canManageProject } from '@/lib/roles';
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- output cannot contain this status's paragraphs */
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -38,19 +39,31 @@ import type { IntegrationEntry, IntegrationKind } from '@/types';
 import { NotebookSnippet, OpenInNotebookButton } from './NotebookActions';
 import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
 import type { S3SqlFile } from './s3Sql';
+import { ConnectionOverview } from './ConnectionOverview';
 import { ObjectBrowser } from './ObjectBrowser';
 import { TabularPreviewGrid } from './TabularPreviewGrid';
 
 const SqlWorkspace = lazy(() => import('./SqlWorkspace'));
 const loadingPanel = <Skeleton className="h-full min-h-96 w-full" />;
 
-const surfaceLabels = { tables: 'Tables', objects: 'Objects', query: 'Query' };
+const surfaceLabels = {
+	overview: 'Overview',
+	tables: 'Tables',
+	objects: 'Objects',
+	query: 'Query',
+};
 type BrowseSurface = keyof typeof surfaceLabels;
 
 /** Namespace parts join with U+001F in the `ns` query param, so dots round-trip. */
 const NS_JOIN = '\u001f';
+const MAX_NAMESPACE_DEPTH = 64;
 
-const splitNs = (value: string | null): string[] => (value ? value.split(NS_JOIN) : []);
+function splitNs(value: string | null): string[] {
+	if (!value) return [];
+	// Expanding every ancestor uses quadratic space for a deeply nested URL.
+	const parts = value.split(NS_JOIN, MAX_NAMESPACE_DEPTH + 1);
+	return parts.length > MAX_NAMESPACE_DEPTH || parts.includes('') ? [] : parts;
+}
 
 const countFormatter = new Intl.NumberFormat();
 
@@ -59,7 +72,6 @@ interface Selection {
 	table: string;
 }
 
-/** The set plus every ancestor of `ns`; returns `prev` unchanged when there is nothing to add. */
 function expandedWithAncestry(
 	prev: Set<string>,
 	iid: string | undefined,
@@ -74,11 +86,6 @@ function expandedWithAncestry(
 	return next;
 }
 
-/**
- * Full-page, deep-linkable browser over the project's integrations:
- * `/projects/:pid/data/:iid?ns=…&table=…&q=…`. The tree is lazy and paged;
- * selection and search live in the URL so a view can be shared or restored.
- */
 function useDataBrowserPageState() {
 	const { pid, iid } = useParams<{ pid: string; iid?: string }>();
 	const navigate = useNavigate();
@@ -86,39 +93,44 @@ function useDataBrowserPageState() {
 	const [searchParams, setSearchParams] = useSearchParams();
 	const [refreshing, setRefreshing] = useState(false);
 
-	const { data: project } = useProjectQuery(pid!);
-	const { data: capabilities } = useCapabilitiesQuery();
+	const { data: project, error: projectError, refetch: refetchProject } = useProjectQuery(pid!);
+	const deployment = useCapabilitiesQuery();
+	const capabilities = deployment.data;
 	const available =
-		(capabilities?.data_browser?.available ?? false) && canEditProject(project.your_role);
-	const { data: kinds } = useIntegrationKindsQuery(available);
-	const { data: entries } = useIntegrationsQuery({ pid: pid! }, available);
-
-	const kindsByName = useMemo(() => new Map((kinds ?? []).map((k) => [k.kind, k])), [kinds]);
-	const dataIntegrations = useMemo(
-		() =>
-			(entries ?? []).filter(
-				(entry) =>
-					entry.enabled &&
-					!entry.shadowed &&
-					supportsIntegrationDataPage(kindsByName.get(entry.kind)),
-			),
-		[entries, kindsByName],
+		!!capabilities?.data_browser?.available &&
+		canReadProjectSource(project.your_role) &&
+		!projectError &&
+		!deployment.error;
+	const kinds = useIntegrationKindsQuery(available);
+	const entries = useIntegrationsQuery({ pid: pid! }, available);
+	const listError =
+		projectError ?? deployment.error ?? (available ? (kinds.error ?? entries.error) : null);
+	const loading = deployment.isPending || (available && (entries.isPending || kinds.isPending));
+	const kindsByName = useMemo(
+		() => new Map((kinds.data ?? []).map((k) => [k.kind, k])),
+		[kinds.data],
+	);
+	const dataIntegrations = (entries.data ?? []).filter((entry) =>
+		supportsIntegrationDataPage(kindsByName.get(entry.kind)),
 	);
 
+	const selected =
+		available && !listError ? dataIntegrations.find((entry) => entry.id === iid) : undefined;
+	const selectedKind = selected ? kindsByName.get(selected.kind) : undefined;
+	const requestedSurface = searchParams.get('surface');
+	const tableLink =
+		supportsTableBrowse(selectedKind) &&
+		(!requestedSurface || requestedSurface === 'tables' || requestedSurface === 'query');
+	const nsParam = tableLink ? searchParams.get('ns') : null;
 	const query = searchParams.get('q') ?? '';
 	const selection: Selection | null = useMemo(() => {
 		const table = searchParams.get('table');
-		const ns = splitNs(searchParams.get('ns'));
+		const ns = splitNs(nsParam);
 		return table && ns.length > 0 ? { namespace: ns, table } : null;
-	}, [searchParams]);
+	}, [nsParam, searchParams]);
 
-	// Deep links auto-expand the selected namespace's ancestry; everything else
-	// starts collapsed. Keys are iid-scoped so two integrations sharing names
-	// cannot cross-expand. The initializer covers the first mount; the effect
-	// re-applies the same walk when in-app deep links or back/forward
-	// navigation change `ns` while the page stays mounted. Additive — a user's
-	// own collapses elsewhere in the tree are kept.
-	const nsParam = searchParams.get('ns');
+	// Restore deep links on back/forward without collapsing other branches or expanding
+	// identically named namespaces in another connection.
 	const [expanded, setExpanded] = useState<Set<string>>(() =>
 		expandedWithAncestry(new Set(), iid, nsParam),
 	);
@@ -152,6 +164,7 @@ function useDataBrowserPageState() {
 	const selectTable = (namespace: string[], table: string) => {
 		setSearchParams((prev) => {
 			const next = new URLSearchParams(prev);
+			if (!tableLink) next.set('surface', 'tables');
 			next.set('ns', namespace.join(NS_JOIN));
 			next.set('table', table);
 			return next;
@@ -159,57 +172,92 @@ function useDataBrowserPageState() {
 	};
 
 	const selectIntegration = (entry: IntegrationEntry) => {
-		// A different integration means a different tree; selection does not carry.
-		const kind = kindsByName.get(entry.kind);
-		const surface = supportsTableBrowse(kind)
-			? 'tables'
-			: supportsObjectBrowse(kind)
-				? 'objects'
-				: undefined;
-		void navigate(
-			`/projects/${pid}/data/${entry.id}${surface === undefined ? '' : `?surface=${surface}`}`,
-		);
+		void navigate(`/projects/${pid}/data/${entry.id}`);
 	};
 
 	const refresh = async () => {
 		setRefreshing(true);
-		await refreshBrowseQueries(queryClient).finally(() => setRefreshing(false));
+		try {
+			const [projectResult, list, kindsResult] = await Promise.all([
+				refetchProject(),
+				entries.refetch(),
+				kinds.refetch(),
+			]);
+			if (!projectResult.data || projectResult.error || list.error || kindsResult.error) return;
+			// Old observers can still be mounted while React applies a role change.
+			const role = projectResult.data.your_role;
+			if (role !== project.your_role) return;
+			const entry = list.data?.find((item) => item.id === iid);
+			if (connectionAccess(entry, role).check) await refreshBrowseQueries(queryClient);
+		} finally {
+			setRefreshing(false);
+		}
 	};
 
-	const selected = dataIntegrations.find((entry) => entry.id === iid);
-	const selectedKind = selected ? kindsByName.get(selected.kind) : undefined;
-	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', selected !== undefined);
-	// Refetches keep the previous driver's requirements cached until a successful response.
+	const { summary, check } = connectionAccess(selected, project.your_role);
+	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', check);
+	const live = check ? (selectedCapability.data ?? undefined) : undefined;
+	const waitingForCheck = check && !live;
+	const operations =
+		selected && !summary && !waitingForCheck ? connectionOperations(selected, live) : undefined;
+	const notebookAvailable =
+		!!operations?.notebook && selectedKind?.data_support?.notebook !== false;
 	const notebookSurfaces =
 		selected?.kind === 'sqlserver' && (selectedCapability.isFetching || selectedCapability.isError)
 			? undefined
-			: selectedCapability.data?.surfaces;
-	const selectedNotebookInfo = selected
-		? integrationNotebookInfo(selected, selectedKind, notebookSurfaces)
-		: undefined;
-	const requestedSurface = searchParams.get('surface');
-	const querySurface = selectedCapability.data?.surfaces.query;
+			: live?.surfaces;
+	const selectedNotebookInfo =
+		selected && notebookAvailable
+			? integrationNotebookInfo(selected, selectedKind, notebookSurfaces)
+			: undefined;
+	const operationStatus = live?.capabilities ?? selected?.capabilities;
+	const querySurface = live?.surfaces.query;
 	const isS3 = selected?.kind === 's3';
-	const canManageQueries = canManageProject(project.your_role);
+	const showQuerySurface =
+		!!operations &&
+		canManageProject(project.your_role) &&
+		(querySurface !== undefined ||
+			selectedKind?.data_support?.sql === true ||
+			selectedKind?.supports_sql === true);
 	const querySurfaceAvailable =
-		canManageQueries &&
-		(capabilities?.data_browser?.query ?? false) &&
-		(querySurface?.available ?? false);
-	const showQuerySurface = canManageQueries && querySurface !== undefined;
-	const canOpenQuery = querySurfaceAvailable || (isS3 && showQuerySurface);
-	const selectedSurface: BrowseSurface | undefined =
-		requestedSurface === 'query' && canOpenQuery
-			? 'query'
-			: requestedSurface === 'objects' && supportsObjectBrowse(selectedKind)
-				? 'objects'
-				: supportsTableBrowse(selectedKind)
-					? 'tables'
-					: supportsObjectBrowse(selectedKind)
-						? 'objects'
-						: undefined;
-	const selectedTableCapability = tableBrowseCapability(selectedCapability.data);
-	const selectedObjectCapability = objectBrowseCapability(selectedCapability.data);
+		showQuerySurface &&
+		operations.sql &&
+		!!capabilities?.data_browser?.query &&
+		!!querySurface?.available;
+	const canOpenQuery = querySurfaceAvailable || (isS3 && showQuerySurface && !!live);
+	const tables = tableBrowseCapability(live);
+	const objects = objectBrowseCapability(live);
+	const selectedTableCapability =
+		supportsTableBrowse(selectedKind) && tables
+			? {
+					...tables,
+					available: tables.available && !!operations?.tables,
+					preview: tables.preview && !!operations?.tablePreview,
+				}
+			: undefined;
+	const selectedObjectCapability =
+		supportsObjectBrowse(selectedKind) && objects
+			? {
+					...objects,
+					available: objects.available && !!operations?.objects,
+					preview: objects.preview && !!operations?.objectPreview,
+					download: objects.download && !!operations?.download,
+					write: objects.write && !!operations?.write,
+				}
+			: undefined;
+	const objectLink =
+		requestedSurface === 'objects' ||
+		(!requestedSurface && ['bucket', 'key', 'prefix', 'q'].some((key) => searchParams.has(key)));
+	let selectedSurface: BrowseSurface = 'overview';
+	if (requestedSurface === 'query' && canOpenQuery) selectedSurface = 'query';
+	else if (selectedObjectCapability?.available && (objectLink || requestedSurface === 'query'))
+		selectedSurface = 'objects';
+	else if (selectedTableCapability?.available) selectedSurface = 'tables';
 	const selectSurface = (surface: BrowseSurface, chooseFile = false) => {
+		if (surface === 'overview') {
+			setSearchParams({});
+			return;
+		}
 		setSearchParams((current) => {
 			const next = new URLSearchParams(current);
 			next.set('surface', surface);
@@ -231,6 +279,13 @@ function useDataBrowserPageState() {
 		available,
 		capabilities,
 		canOpenQuery,
+		waitingForCheck,
+		refreshError: live && selectedCapability.error,
+		listError,
+		loading,
+		summary,
+		operationStatus,
+		notebookAvailable,
 		dataIntegrations,
 		iid,
 		isS3,
@@ -265,6 +320,13 @@ export default function DataBrowserPage() {
 		available,
 		capabilities,
 		canOpenQuery,
+		waitingForCheck,
+		refreshError,
+		listError,
+		loading,
+		summary,
+		operationStatus,
+		notebookAvailable,
 		dataIntegrations,
 		iid,
 		isS3,
@@ -319,12 +381,14 @@ export default function DataBrowserPage() {
 					if (selectedSurface !== 'query') selectSurface('query');
 				}
 			: undefined;
+	const settingsId = selected?.id ?? (!available ? iid : undefined);
+	const settingsPath = `/projects/${pid}/integrations${settingsId ? `?iid=${encodeURIComponent(settingsId)}` : ''}`;
 	const querySettings =
 		selected?.scope === 'org' ? (
 			'Ask an organization administrator to edit this shared integration and review Run SQL readiness.'
 		) : (
 			<>
-				<Link to={`/projects/${pid}/integrations`} className="underline underline-offset-2">
+				<Link to={settingsPath} className="underline underline-offset-2">
 					Open integration settings
 				</Link>{' '}
 				and review Run SQL readiness for {selected?.name}.
@@ -341,8 +405,7 @@ export default function DataBrowserPage() {
 			}
 		: undefined;
 	const hasTableMetadata = selectedTableCapability?.available === true;
-	const showTableTree =
-		selectedSurface === 'tables' || (selectedSurface === 'query' && hasTableMetadata);
+	const showTableTree = hasTableMetadata && selectedSurface !== 'objects';
 
 	const queryNotice = showQuerySurface && !querySurfaceAvailable && (
 		<div
@@ -353,14 +416,16 @@ export default function DataBrowserPage() {
 			<p>
 				<span className="font-medium">Run SQL unavailable.</span>{' '}
 				<span className="text-muted-foreground">
-					{querySurface?.reason ?? 'This integration is not SQL-ready.'}
+					{querySurface?.reason ??
+						operationHint(operationStatus?.sql) ??
+						'This integration is not SQL-ready.'}
 				</span>
 			</p>
 			<p className="mt-1 text-xs text-muted-foreground">{querySettings}</p>
 		</div>
 	);
 	let queryFallback: ReactNode = queryNotice || null;
-	if (isS3 && querySurfaceAvailable && (!user || userError)) {
+	if (querySurfaceAvailable && (!user || userError)) {
 		queryFallback = userError ? (
 			<p className="text-destructive">{errorMessage(userError)}</p>
 		) : (
@@ -376,7 +441,8 @@ export default function DataBrowserPage() {
 			mobileActions="inline"
 			titleActions={
 				<BrowseSurfaceSwitcher
-					kind={selectedKind}
+					tables={hasTableMetadata}
+					objects={!!selectedObjectCapability?.available}
 					selected={selectedSurface}
 					showQuery={showQuerySurface}
 					canOpenQuery={canOpenQuery}
@@ -384,26 +450,50 @@ export default function DataBrowserPage() {
 				/>
 			}
 			actions={
-				available && (
-					<Button variant="default" onPress={() => void refresh()} isDisabled={refreshing}>
-						<RefreshCw className={cn('size-4', refreshing && 'animate-spin')} />
-						<span className="max-sm:sr-only">Refresh</span>
-					</Button>
-				)
+				<div className="flex items-center gap-3">
+					{canReadProjectSource(project.your_role) && !listError && (
+						<Link className="text-sm underline underline-offset-2" to={settingsPath}>
+							{selected ? 'Integration settings' : 'Integrations'}
+						</Link>
+					)}
+					{available && (
+						<Button variant="default" onPress={() => void refresh()} isDisabled={refreshing}>
+							<RefreshCw className={cn('size-4', refreshing && 'animate-spin')} />
+							<span className="max-sm:sr-only">Refresh</span>
+						</Button>
+					)}
+				</div>
 			}
 		>
 			{!isS3 && queryNotice}
-			{!available ? (
+			{refreshError && (
+				<LoadState
+					depth={0}
+					error={selectedCapability.error}
+					onRetry={() => void selectedCapability.refetch()}
+					pending={selectedCapability.isFetching}
+					retryLabel="Retry refreshing capability"
+				/>
+			)}
+			{listError ? (
+				<EmptyState
+					icon={<Database />}
+					message="Could not load connections"
+					description={errorMessage(listError)}
+				/>
+			) : loading ? (
+				loadingPanel
+			) : !available ? (
 				<EmptyState
 					icon={<Database />}
 					message="Data browsing is not available"
-					description="It may be disabled on this deployment, or your role in this project cannot browse data."
+					description="When browsing is off, open Integrations for connection setup help."
 				/>
 			) : dataIntegrations.length === 0 ? (
 				<EmptyState
 					icon={<Database />}
 					message="No data integrations"
-					description="No enabled integration in this project can be explored here."
+					description="This project has no data connections. A project manager can add one in Integrations."
 				/>
 			) : (
 				<div
@@ -457,10 +547,19 @@ export default function DataBrowserPage() {
 					<div
 						className={cn(
 							'min-h-0 min-w-0',
-							selectedSurface === 'tables' && 'overflow-y-auto rounded-xl border bg-card p-4',
+							selectedSurface === 'tables' &&
+								selection &&
+								'overflow-y-auto rounded-xl border bg-card p-4',
 						)}
 					>
-						{selected && selectedSurface === 'query' ? (
+						{waitingForCheck ? (
+							<LoadState
+								depth={0}
+								error={selectedCapability.error}
+								pending={selectedCapability.isFetching}
+								onRetry={() => void selectedCapability.refetch()}
+							/>
+						) : selected && selectedSurface === 'query' ? (
 							(queryFallback ?? (
 								<Suspense fallback={loadingPanel}>
 									<SqlWorkspace
@@ -469,7 +568,7 @@ export default function DataBrowserPage() {
 										projectId={pid!}
 										integrationId={selected.id}
 										integrationName={selected.name}
-										selection={isS3 ? null : selection}
+										selection={hasTableMetadata ? selection : null}
 										s3={s3Query}
 										aiAvailable={
 											(hasTableMetadata || isS3) && capabilities?.data_browser?.ai_query === true
@@ -478,41 +577,29 @@ export default function DataBrowserPage() {
 									/>
 								</Suspense>
 							))
-						) : selected && selectedSurface === 'objects' ? (
-							selectedObjectCapability?.available ? (
-								<ObjectBrowser
-									onOpenSql={openSql}
-									projectId={pid!}
-									integration={selected}
-									writeAvailable={selectedObjectCapability.write ?? false}
-									previewAvailable={selectedObjectCapability.preview}
-									downloadAvailable={selectedObjectCapability.download}
-									searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
-									versionsAvailable={selectedObjectCapability.versions}
-									rootKind={selectedObjectCapability.root_kind}
-									uriScheme={selectedObjectCapability.uri_scheme}
-								/>
-							) : selectedCapability.isPending ? (
-								loadingPanel
-							) : (
-								<EmptyState
-									icon={<Folder />}
-									message="Object browsing unavailable"
-									description={
-										selectedCapability.error
-											? errorMessage(selectedCapability.error)
-											: selectedObjectCapability?.reason
-									}
-								/>
-							)
-						) : selected &&
-						  (selected.kind === 'pyspark' || selected.kind === 'iceberg_rest') &&
-						  !selectedCapability.data ? (
-							<LoadState
-								depth={0}
-								error={selectedCapability.error ?? undefined}
-								pending={selectedCapability.isFetching}
-								onRetry={() => void selectedCapability.refetch()}
+						) : selected && selectedSurface === 'objects' && selectedObjectCapability ? (
+							<ObjectBrowser
+								onOpenSql={openSql}
+								projectId={pid!}
+								integration={selected}
+								notebookAvailable={notebookAvailable}
+								writeAvailable={selectedObjectCapability.write}
+								previewAvailable={selectedObjectCapability.preview}
+								downloadAvailable={selectedObjectCapability.download}
+								searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
+								versionsAvailable={selectedObjectCapability.versions}
+								rootKind={selectedObjectCapability.root_kind}
+								uriScheme={selectedObjectCapability.uri_scheme}
+							/>
+						) : selected && selection && hasTableMetadata ? (
+							<TableDetail
+								// Reset the column filter when switching tables.
+								key={[selected.id, ...selection.namespace, selection.table].join(NS_JOIN)}
+								projectId={pid!}
+								integration={selected}
+								selection={selection}
+								notebookAvailable={notebookAvailable}
+								previewAvailable={selectedTableCapability?.preview ?? false}
 							/>
 						) : selected && selectedKind && selectedNotebookInfo ? (
 							<NotebookIntegrationDetail
@@ -522,27 +609,27 @@ export default function DataBrowserPage() {
 								info={selectedNotebookInfo}
 								capability={selectedCapability}
 							/>
-						) : selected && selection ? (
-							<TableDetail
-								// Remount per table so per-table state (the column filter)
-								// never carries over and blanks the next table's columns.
-								key={[selected.id, ...selection.namespace, selection.table].join(NS_JOIN)}
-								projectId={pid!}
-								integration={selected}
-								selection={selection}
-								previewAvailable={selectedTableCapability?.preview ?? false}
-							/>
-						) : selected ? (
-							<EmptyState
-								icon={<Table2 />}
-								message="Select a Table"
-								description="Drill into a namespace and choose a table to see its schema, stats, and a ready-to-paste load snippet."
+						) : selected && selectedKind ? (
+							<ConnectionOverview
+								entry={selected}
+								kind={selectedKind}
+								summary={summary}
+								notebookHint={operationHint(operationStatus?.notebook)}
+								notebook={notebookAvailable}
+								tables={selectedTableCapability}
+								objects={selectedObjectCapability}
+								sql={querySurfaceAvailable}
+								onSelect={selectSurface}
 							/>
 						) : (
 							<EmptyState
 								icon={<Database />}
 								message="Select an Integration"
-								description="Choose an integration to browse its data or connect from a notebook."
+								description={
+									iid
+										? 'This connection is missing or you no longer have access. Choose another integration.'
+										: 'Choose an integration to browse its data or connect from a notebook.'
+								}
 							/>
 						)}
 					</div>
@@ -553,21 +640,22 @@ export default function DataBrowserPage() {
 }
 
 function BrowseSurfaceSwitcher({
-	kind,
+	tables,
+	objects,
 	selected,
 	showQuery,
 	canOpenQuery,
 	onSelect,
 }: {
-	kind: IntegrationKind | undefined;
-	selected: BrowseSurface | undefined;
+	tables: boolean;
+	objects: boolean;
+	selected: BrowseSurface;
 	showQuery: boolean;
 	canOpenQuery: boolean;
 	onSelect: (surface: BrowseSurface) => void;
 }) {
-	const surfaces: BrowseSurface[] = [];
-	if (supportsTableBrowse(kind)) surfaces.push('tables');
-	if (supportsObjectBrowse(kind)) surfaces.push('objects');
+	const surfaces: BrowseSurface[] = [tables ? 'tables' : 'overview'];
+	if (objects) surfaces.push('objects');
 	if (showQuery) surfaces.push('query');
 	if (surfaces.length < 2) return null;
 
@@ -724,8 +812,6 @@ function IntegrationSection({
 	showTree: boolean;
 	onActivate: () => void;
 } & TreeHandlers) {
-	const capability = useBrowseCapabilityQuery(projectId, entry.id, active);
-	const tables = tableBrowseCapability(capability.data);
 	const iconSlug = kind?.brand.icon;
 	const BrandIcon = iconSlug ? BRAND_ICONS[iconSlug] : undefined;
 
@@ -747,43 +833,19 @@ function IntegrationSection({
 					<Database className="size-4 shrink-0" style={{ color: kind?.brand.color }} aria-hidden />
 				)}
 				<span className="truncate font-medium">{entry.name}</span>
+				{entry.shadowed ? <Chip>Shadowed</Chip> : !entry.enabled ? <Chip>Disabled</Chip> : null}
 				<span className="ml-auto shrink-0 text-xs text-muted-foreground">
 					{kind?.title ?? entry.kind}
 				</span>
 			</button>
 			{active && showTree && (
-				<>
-					{capability.data === undefined ? (
-						<LoadState
-							depth={1}
-							error={capability.error ?? undefined}
-							onRetry={() => void capability.refetch()}
-							pending={capability.isFetching}
-						/>
-					) : tables?.available ? (
-						<NamespaceLevel
-							projectId={projectId}
-							integrationId={entry.id}
-							parent={[]}
-							depth={1}
-							{...handlers}
-						/>
-					) : (
-						<LoadState
-							depth={1}
-							hint={tables?.reason ?? 'This instance cannot be browsed as a table catalog.'}
-						/>
-					)}
-					{capability.data !== undefined && capability.error && (
-						<LoadState
-							depth={1}
-							error={capability.error}
-							onRetry={() => void capability.refetch()}
-							pending={capability.isFetching}
-							retryLabel="Retry refreshing capability"
-						/>
-					)}
-				</>
+				<NamespaceLevel
+					projectId={projectId}
+					integrationId={entry.id}
+					parent={[]}
+					depth={1}
+					{...handlers}
+				/>
 			)}
 		</div>
 	);
@@ -1097,11 +1159,13 @@ function TableDetail({
 	projectId,
 	integration,
 	selection,
+	notebookAvailable,
 	previewAvailable,
 }: {
 	projectId: string;
 	integration: IntegrationEntry;
 	selection: Selection;
+	notebookAvailable: boolean;
 	previewAvailable: boolean;
 }) {
 	const schema = useBrowseTableSchemaQuery(
@@ -1191,7 +1255,7 @@ function TableDetail({
 						{selection.table}
 					</span>
 				</div>
-				{schema.data.snippet && (
+				{notebookAvailable && schema.data.snippet && (
 					<OpenInNotebookButton
 						projectId={projectId}
 						notebook={{
@@ -1254,7 +1318,7 @@ function TableDetail({
 				</div>
 			)}
 
-			{schema.data.snippet && (
+			{notebookAvailable && schema.data.snippet && (
 				<NotebookSnippet snippet={schema.data.snippet} title="Load in a Notebook" />
 			)}
 		</div>

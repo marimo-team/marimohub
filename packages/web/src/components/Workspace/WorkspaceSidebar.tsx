@@ -20,7 +20,7 @@ import { ProjectSharingIndicator } from './ProjectSharingIndicator';
 import { ProjectSettingsNavigation } from './ProjectSettingsNavigation';
 import { SidebarLink } from './SidebarLink';
 import { Button } from '@/components/ui/Button';
-import { canEditProject, canReadProjectSource } from '@/lib/roles';
+import { canReadProjectSource } from '@/lib/roles';
 import { workspaceRoute } from './navigation';
 
 export function WorkspaceSidebar({ onNavigate }: { onNavigate?: () => void }) {
@@ -110,8 +110,7 @@ export function WorkspaceSidebar({ onNavigate }: { onNavigate?: () => void }) {
 							active={section === 'chat'}
 						/>
 					) : null}
-					{capabilities.data?.data_browser?.available &&
-					canEditProject(project?.your_role ?? null) ? (
+					{capabilities.data?.data_browser?.available ? (
 						<SidebarLink
 							{...linkProps}
 							label="Data"

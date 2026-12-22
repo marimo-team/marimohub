@@ -113,7 +113,7 @@ import { useDisclosure } from '@/hooks/useDisclosure';
 import { useListFilters } from '@/hooks/useListFilters';
 import { syncUrl } from '@/lib/links';
 import { sessionConnectionHint, sessionsByNotebook } from '@/lib/sessions';
-import { canEditProject, canManageProject, canUseApps } from '@/lib/roles';
+import { canEditProject, canManageProject, canReadProjectSource, canUseApps } from '@/lib/roles';
 import { cn } from '@/lib/utils';
 import { notebookAppUrl } from '@/lib/notebookUrls';
 import type { DropdownMenuOption } from '@/components/ui';
@@ -262,7 +262,8 @@ function useProjectContent() {
 
 	const openNotebooksAsApps = capabilities?.project_notebook_target === 'app' && canStartApps;
 
-	const dataBrowserAvailable = (capabilities?.data_browser?.available ?? false) && canEdit;
+	const dataBrowserAvailable =
+		capabilities?.data_browser?.available && canReadProjectSource(project.your_role);
 	const jobsAvailable = capabilities?.jobs?.available ?? false;
 
 	const projectTags = useMemo(() => TagFieldValue.fromTags(project.tags), [project.tags]);

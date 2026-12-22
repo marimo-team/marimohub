@@ -22,7 +22,13 @@ import {
 } from '@tanstack/react-query';
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { useLayoutEffect, useRef } from 'react';
-import { apiClient, apiData, apiDataWithResponse, apiErrorFromResponse } from './client';
+import {
+	apiClient,
+	apiData,
+	apiDataWithResponse,
+	apiErrorFromResponse,
+	ApiRequestError,
+} from './client';
 import { useApiMutation, useInvalidate } from './mutation';
 import { isApiErrorCode, isNotFoundError, notebookPath, workspaceArchivePath } from './request';
 import { sanitizeFilename, triggerDownload } from '../lib/download';
@@ -45,6 +51,7 @@ import type { AuditLogFilters } from './queryKeys';
 import type {
 	AssignableProjectRole,
 	AdminUser,
+	IntegrationBrowseCapability,
 	IntegrationEntry,
 	JobRun,
 	JobCreateBody,
@@ -1234,17 +1241,30 @@ export async function refreshBrowseQueries(queryClient: QueryClient): Promise<vo
 }
 
 export function useBrowseCapabilityQuery(projectId: string, integrationId: string, enabled = true) {
-	return useQuery({
+	return useQuery<IntegrationBrowseCapability | null>({
 		queryKey: browseKeys.capability(projectId, integrationId),
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse', {
-					params: { path: browsePath(projectId, integrationId) },
-					signal,
-				}),
-			),
+		queryFn: async ({ client, queryKey, signal }) => {
+			try {
+				return await apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse', {
+						params: { path: browsePath(projectId, integrationId) },
+						signal,
+					}),
+				);
+			} catch (error) {
+				// A later transient error must not restore the last successful access check.
+				if (
+					!signal.aborted &&
+					error instanceof ApiRequestError &&
+					[401, 403, 404, 410].includes(error.status ?? 0)
+				) {
+					client.setQueryData(queryKey, null);
+				}
+				throw error;
+			}
+		},
 	});
 }
 
