@@ -2823,6 +2823,60 @@ describe('OrgIntegrationsStore + project inheritance', () => {
 		await org.create({ kind: 'echo', name: 'warehouse', config: { token: 'three' } }, ACTOR);
 	});
 
+	it('rejects stale org edits, toggles and deletes after a concurrent metadata change', async () => {
+		const created = await org.create(
+			{ kind: 'echo', name: 'shared', config: { token: 'o' } },
+			ACTOR,
+		);
+		const [preview] = await project.list(pid);
+		const renamed = await org.update(created.id, { name: 'renamed' }, ACTOR, preview.updated_at);
+		expect(renamed.current_version).toBe(preview.current_version);
+		for (const change of [{ enabled: false }, { config: { token: 'stale' } }]) {
+			await expect(org.update(created.id, change, ACTOR, preview.updated_at)).rejects.toThrow(
+				PreconditionFailedError,
+			);
+		}
+		await expect(org.delete(created.id, preview.updated_at)).rejects.toThrow(
+			PreconditionFailedError,
+		);
+		expect(await org.list()).toMatchObject([{ name: 'renamed', enabled: true }]);
+	});
+
+	it.each(['save', 'disable', 'delete'])(
+		'preserves a competing org edit during %s at the head CAS',
+		async (action) => {
+			const created = await org.create(
+				{ kind: 'echo', name: 'shared', config: { token: 'original' } },
+				ACTOR,
+			);
+			const [preview] = await project.list(pid);
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				if (key === paths.orgIntegration(created.id).head && options?.onlyIfEtagMatches) {
+					writes.mockRestore();
+					await org.update(created.id, { config: { token: 'winner' } }, ACTOR, preview.updated_at);
+				}
+				return put(key, value, options);
+			});
+			const pending =
+				action === 'delete'
+					? org.delete(created.id, preview.updated_at)
+					: org.update(
+							created.id,
+							action === 'disable' ? { enabled: false } : { config: { token: 'loser' } },
+							ACTOR,
+							preview.updated_at,
+						);
+			await expect(pending).rejects.toThrow(PreconditionFailedError);
+			const render = await project.resolveForSession(pid, renderContext(createSessionId()));
+			expect(render?.vars.ECHO_SHARED_TOKEN).toBe('winner');
+			expect((await org.listVersions(created.id)).items).toHaveLength(2);
+			await expect(
+				org.create({ kind: 'echo', name: 'shared', config: { token: 'duplicate' } }, ACTOR),
+			).rejects.toThrow(/already exists/);
+		},
+	);
+
 	it('org names are claimed independently of project names', async () => {
 		await org.create({ kind: 'echo', name: 'prod', config: { token: 'o' } }, ACTOR);
 		// Same name in a project is allowed — that is the shadowing override.
@@ -3000,13 +3054,24 @@ describe('OrgIntegrationsStore + project inheritance', () => {
 
 		// Disabling the override does NOT resurrect the org instance: the
 		// same-name project instance is the opt-out.
-		await project.update(pid, override.id, { enabled: false }, ACTOR);
+		const disabled = await project.update(
+			pid,
+			override.id,
+			{ enabled: false },
+			ACTOR,
+			override.updated_at,
+		);
 		render = await project.resolveForSession(pid, renderContext(createSessionId()));
 		expect(render).toBeUndefined();
 
 		// Other projects are unaffected.
 		const other = createProjectId();
 		render = await project.resolveForSession(other, renderContext(createSessionId()));
+		expect(render?.vars.ECHO_WAREHOUSE_TOKEN).toBe('org-tok');
+
+		await project.delete(pid, override.id, disabled.updated_at);
+		expect(await project.list(pid)).toMatchObject([{ scope: 'org', name: 'warehouse' }]);
+		render = await project.resolveForSession(pid, renderContext(createSessionId()));
 		expect(render?.vars.ECHO_WAREHOUSE_TOKEN).toBe('org-tok');
 	});
 

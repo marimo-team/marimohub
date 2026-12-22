@@ -1,5 +1,12 @@
+import { OrgIntegrationImpact, useOrgImpact } from './OrgIntegrationImpact';
+import type { OrgImpact } from './OrgIntegrationImpact';
+import { isApiErrorCode } from '@/api/request';
 import { IntegrationEditor, SkillsEditor } from './IntegrationEditor';
-import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
+import {
+	INTEGRATION_NAME_RE,
+	blocksIntegrationEditor,
+	integrationTiming,
+} from './integrationEditorUtils';
 import { hasInheritedSettings } from '@marimo-hub/core/ports/integrations';
 import {
 	IntegrationEditorGuard,
@@ -522,6 +529,27 @@ function NotebookSetup({ entry, kind }: { entry: IntegrationEntry; kind: Integra
 	);
 }
 
+interface IntegrationAction {
+	entry: IntegrationEntry;
+	action: 'Delete' | 'Disable' | 'Enable';
+}
+
+function useToggleIntegration(scope: IntegrationsScope) {
+	const { mutate, isPending, error } = useUpdateIntegration(scope);
+	const toggle = (entry: IntegrationEntry, done?: () => void) => {
+		mutate(
+			{ id: entry.id, enabled: !entry.enabled, etag: JSON.stringify(entry.updated_at) },
+			{
+				onSuccess: () => {
+					toast.success(entry.enabled ? `${entry.name} disabled` : `${entry.name} enabled`);
+					done?.();
+				},
+			},
+		);
+	};
+	return { toggle, isPending, error };
+}
+
 function ListView({
 	targetId,
 	openOrg,
@@ -541,9 +569,10 @@ function ListView({
 	onEdit: (entry: IntegrationEntry) => void;
 }) {
 	const [query, setQuery] = useState('');
-	const updateIntegration = useUpdateIntegration(scope);
-	const deleteIntegration = useDeleteIntegration(scope);
-	const confirmDelete = useDialogTarget<IntegrationEntry>();
+	const { toggle } = useToggleIntegration(scope);
+	const confirm = useDialogTarget<IntegrationAction>();
+	const overridesDefault = (entry: IntegrationEntry) =>
+		scope !== 'org' && entries.some((peer) => peer.scope === 'org' && peer.name === entry.name);
 	const settings = useDialogTarget<string>();
 	const isInherited = (entry: IntegrationEntry) => scope !== 'org' && entry.scope === 'org';
 	const canView = (entry: IntegrationEntry) =>
@@ -557,24 +586,11 @@ function ListView({
 	});
 
 	const toggleEnabled = (entry: IntegrationEntry) => {
-		updateIntegration.mutate(
-			{ id: entry.id, enabled: !entry.enabled },
-			{
-				onSuccess: () =>
-					toast.success(entry.enabled ? `${entry.name} disabled` : `${entry.name} enabled`),
-			},
-		);
-	};
-
-	const handleRemove = () => {
-		const target = confirmDelete.target;
-		if (!target) return;
-		deleteIntegration.mutate(target.id, {
-			onSuccess: () => {
-				toast.success('Integration deleted');
-				confirmDelete.close();
-			},
-		});
+		if (scope === 'org' || (entry.enabled && overridesDefault(entry))) {
+			confirm.open({ entry, action: entry.enabled ? 'Disable' : 'Enable' });
+			return;
+		}
+		toggle(entry);
 	};
 
 	return (
@@ -583,10 +599,8 @@ function ListView({
 				<div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
 					<p className="max-w-3xl text-muted-foreground">
 						{scope === 'org'
-							? 'Connections, tools, and shared configuration for new sessions across all projects. ' +
-								'A project overrides (or opts out of) an org integration by creating ' +
-								'one with the same name.'
-							: 'Connections, tools, and shared configuration for this project. Restart running sessions to apply changes.'}
+							? 'Projects inherit enabled defaults unless they have an integration with the same name.'
+							: 'Connections, tools, and shared configuration for this project. A project integration overrides any org default with the same name.'}
 					</p>
 					<Protect can={canManage}>
 						<Button variant="primary" onPress={onAdd} className="shrink-0">
@@ -685,7 +699,7 @@ function ListView({
 											{isInherited(entry) && (
 												<span
 													className="rounded-full border border-primary/20 bg-primary/[0.06] px-2 py-0.5 text-[10px] font-medium text-primary"
-													title="Managed by your org's super admins; inherited by every project."
+													title="Managed by your org's super admins. A same-name project integration takes precedence."
 												>
 													org
 												</span>
@@ -756,7 +770,7 @@ function ListView({
 											label={`Delete ${entry.name}`}
 											tooltip="Delete"
 											tone="danger"
-											onPress={() => confirmDelete.open(entry)}
+											onPress={() => confirm.open({ entry, action: 'Delete' })}
 										>
 											<Trash2 className="size-4" aria-hidden />
 										</IconButton>
@@ -773,17 +787,117 @@ function ListView({
 					<InheritedSettings pid={scope.pid} iid={selected.id} />
 				</DialogModal>
 			)}
-			<ConfirmDialog
-				isOpen={confirmDelete.isOpen}
-				onClose={confirmDelete.close}
-				title="Delete integration"
-				description={`Delete "${confirmDelete.target?.name}"? New sessions in ${scope === 'org' ? 'every project' : 'this project'} will no longer receive it.`}
-				confirmLabel="Delete"
-				pendingLabel="Deleting..."
-				isPending={deleteIntegration.isPending}
-				onConfirm={handleRemove}
-			/>
+			{confirm.target && (
+				<IntegrationConfirmation scope={scope} {...confirm.target} onClose={confirm.close} />
+			)}
 		</>
+	);
+}
+
+function IntegrationConfirmation({
+	scope,
+	entry,
+	action,
+	onClose,
+}: IntegrationAction & {
+	scope: IntegrationsScope;
+	onClose: () => void;
+}) {
+	const impact = useOrgImpact(scope === 'org' ? entry : undefined);
+	const remove = useDeleteIntegration(scope);
+	const update = useToggleIntegration(scope);
+	const conflict = isApiErrorCode(remove.error ?? update.error, 'PRECONDITION_FAILED');
+	const [reviewing, setReviewing] = useState(false);
+	const emergency = action === 'Disable' && impact?.canReviewDisable && !update.error;
+	if (reviewing && impact) {
+		return <EmergencyDisable impact={impact} onClose={onClose} />;
+	}
+	const deleting = action === 'Delete';
+	const isPending = remove.isPending || update.isPending;
+	const handleConfirm = () => {
+		if (emergency) return setReviewing(true);
+		if (!deleting) return update.toggle(entry, onClose);
+		remove.mutate(entry, {
+			onSuccess: () => {
+				toast.success('Integration deleted');
+				onClose();
+			},
+		});
+	};
+
+	return (
+		<ConfirmDialog
+			isOpen
+			onClose={onClose}
+			title={`${action} integration`}
+			description={`${action} "${entry.name}"? ${
+				scope === 'org'
+					? 'Same-name project overrides are unaffected.'
+					: 'Disabling this integration blocks inheritance. Deleting it restores inheritance if an enabled org default has the same name.'
+			}`}
+			confirmLabel={emergency ? 'Review emergency disable' : action}
+			variant={emergency ? 'default' : action === 'Enable' ? 'primary' : 'danger'}
+			pendingLabel={deleting ? 'Deleting...' : 'Updating...'}
+			isPending={isPending}
+			confirmDisabled={conflict || (!emergency && impact?.blocked)}
+			onConfirm={handleConfirm}
+		>
+			{conflict ? (
+				<p role="alert">
+					This integration changed. Close this dialog and review the latest version.
+				</p>
+			) : (
+				impact && <OrgIntegrationImpact impact={impact} />
+			)}
+		</ConfirmDialog>
+	);
+}
+
+function EmergencyDisable({ impact, onClose }: { impact: OrgImpact; onClose: () => void }) {
+	const { entry } = impact;
+	const consequence = integrationTiming(
+		entry.kind,
+		'New sessions and job runs in those projects will lose this default.',
+	).text;
+	// Recheck the org head independently of project inventory. Never adopt a newer revision.
+	const org = useIntegrationsQuery('org');
+	const update = useToggleIntegration('org');
+	const [name, setName] = useState('');
+	const checking = !org.isFetchedAfterMount || org.fetchStatus !== 'idle' || impact.loading;
+	const current = org.data?.find((item) => item.id === entry.id);
+	const verified =
+		org.isSuccess &&
+		current?.enabled &&
+		current.name === entry.name &&
+		current.updated_at === entry.updated_at;
+	return (
+		<ConfirmDialog
+			isOpen
+			title="Emergency disable"
+			description={`Disable "${entry.name}" without knowing which projects inherit it? ${consequence} Project overrides stay in place.`}
+			confirmLabel="Disable anyway"
+			confirmDisabled={
+				checking || !verified || !impact.canReviewDisable || !!update.error || name !== entry.name
+			}
+			isPending={update.isPending}
+			pendingLabel="Disabling..."
+			onClose={onClose}
+			onConfirm={() => update.toggle(entry, onClose)}
+		>
+			<TextField label={`Type ${entry.name} to confirm`} value={name} onChange={setName} />
+			{checking ? (
+				<output>Checking org default…</output>
+			) : !verified || update.error || impact.stale ? (
+				<Callout variant="error">
+					Could not confirm the original version and access. Reopen Org defaults to review the
+					latest settings.
+				</Callout>
+			) : !impact.canReviewDisable ? (
+				<Callout variant="warning">
+					Inventory status changed. Cancel and review the project impact again.
+				</Callout>
+			) : null}
+		</ConfirmDialog>
 	);
 }
 

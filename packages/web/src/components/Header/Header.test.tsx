@@ -226,12 +226,12 @@ describe('Header', () => {
 		expect(screen.queryByRole('button', { name: 'User menu' })).not.toBeInTheDocument();
 	});
 
-	it('links to All connections from global navigation', async () => {
-		setup();
-		expect(await screen.findByRole('link', { name: 'All connections' })).toHaveAttribute(
-			'href',
-			'/connections',
-		);
+	it('links to Catalog from global navigation', async () => {
+		const { user } = setup();
+		const link = await screen.findByRole('link', { name: 'Catalog' });
+		expect(link).toHaveAttribute('href', '/connections');
+		await user.click(link);
+		expect(screen.getByTestId('location')).toHaveTextContent('/connections');
 	});
 
 	it('offers Org defaults to super admins only', async () => {
@@ -268,7 +268,7 @@ it('keeps app-only accounts out of authoring shortcuts', async () => {
 	await screen.findByRole('button', { name: 'User menu' });
 	expect(screen.getByRole('link', { name: 'marimohub home' })).toHaveAttribute('href', '/apps');
 	expect(screen.queryByRole('link', { name: 'Projects' })).toBeNull();
-	expect(screen.queryByRole('link', { name: 'All connections' })).toBeNull();
+	expect(screen.queryByRole('link', { name: 'Catalog' })).toBeNull();
 	await user.click(screen.getByRole('button', { name: 'User menu' }));
 	expect(screen.queryByRole('menuitem', { name: 'API tokens' })).toBeNull();
 	expect(screen.queryByRole('menuitem', { name: /MCP/ })).toBeNull();

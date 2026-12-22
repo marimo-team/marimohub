@@ -1,7 +1,12 @@
+import { OrgIntegrationImpact, useOrgImpact } from './OrgIntegrationImpact';
 import { inspectSkill } from '@/components/Skills/frontmatter';
 import { draftWarnings } from '@marimo-hub/core/chat/skill-draft';
 import { asRecord } from '@marimo-hub/core/validation';
-import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
+import {
+	INTEGRATION_NAME_RE,
+	blocksIntegrationEditor,
+	integrationTiming,
+} from './integrationEditorUtils';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
 import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
@@ -128,8 +133,7 @@ export function IntegrationEditor({
 			kind={kind}
 			initialName={detail?.name ?? ''}
 			initialConfig={detail?.config ?? asRecord(buildDefaults(kind.json_schema)) ?? {}}
-			entryId={detail?.id}
-			version={detail?.current_version}
+			entry={detail}
 			etag={opened?.etag ?? (detail && JSON.stringify(detail.updated_at))}
 			onDone={onDone}
 			onOpenData={detail && !detail.enabled ? undefined : onOpenData}
@@ -197,12 +201,12 @@ interface EditorFormProps extends EditorProps {
 	initialName: string;
 	stale: boolean;
 	initialConfig: Record<string, unknown>;
-	entryId?: string;
-	version?: number;
+	entry?: IntegrationEntry;
 	etag?: string;
 }
 
-function useIntegrationRequests({ scope, skillMode, entryId, etag, kind, stale }: EditorFormProps) {
+function useIntegrationRequests({ scope, skillMode, entry, etag, kind, stale }: EditorFormProps) {
+	const entryId = entry?.id;
 	const [accessError, setAccessError] = useState(false);
 	const probe = useTestIntegration(scope);
 	const mutationOptions = skillMode ? { suppressErrorToast: true } : undefined;
@@ -257,8 +261,7 @@ function EditorForm(props: EditorFormProps) {
 		kind,
 		initialName,
 		initialConfig,
-		entryId,
-		version,
+		entry,
 		etag,
 		onDone,
 		onOpenData,
@@ -267,6 +270,9 @@ function EditorForm(props: EditorFormProps) {
 	} = props;
 	const { probe, test, resetProbe, persist, conflict, message, checkAccess, handleSaveError } =
 		useIntegrationRequests(props);
+	const entryId = entry?.id;
+	const version = entry?.current_version;
+	const impact = useOrgImpact(scope === 'org' ? entry : undefined);
 	const editing = entryId !== undefined;
 	const schema = kind.json_schema as JsonSchemaNode;
 	const isAgentContext = kind.kind === 'agent_context';
@@ -305,10 +311,16 @@ function EditorForm(props: EditorFormProps) {
 	const instructions = candidate && inspectSkill(candidate);
 	const warnings = candidate ? draftWarnings(`${candidate.name}\n${candidate.content}`) : [];
 	const hasCredentials = warnings.includes('possible credentials');
+	const draftName = name.trim();
+	const nameConflict = impact?.data?.connections.some(
+		(item) => item.scope === 'org' && item.id !== entryId && item.name === draftName,
+	);
+	const impactBlocked = !!impact && (impact.blocked || stale || !!nameConflict);
 	const saveDisabled =
 		(draft &&
 			(!reviewed || !instructions?.body.trim() || !!instructions.warning || hasCredentials)) ||
 		conflict ||
+		impactBlocked ||
 		checking ||
 		(!!skillMode && (!dirty || (!editing && !hasSkills)));
 	const validateDraft = (requireName: boolean, peers?: typeof ownership) => {
@@ -418,6 +430,11 @@ function EditorForm(props: EditorFormProps) {
 								config: initialConfig,
 								skills: savedSkills,
 								dirty,
+								restoreState: impact?.loading
+									? 'checking'
+									: conflict || stale || impactBlocked
+										? 'blocked'
+										: 'ready',
 								onDone: finishSave,
 								checkOwners: async () => (await checkOwners()).taken,
 							}
@@ -459,9 +476,15 @@ function EditorForm(props: EditorFormProps) {
 							setName(value);
 							setReviewed(false);
 						}}
-						error={errors.__name}
+						error={nameConflict ? 'Another org default already has this name.' : errors.__name}
 					/>
 				</div>
+			)}
+			{impact && (
+				<OrgIntegrationImpact
+					impact={impact}
+					draftName={!nameConflict && INTEGRATION_NAME_RE.test(draftName) ? draftName : undefined}
+				/>
 			)}
 			{skillMode ? (
 				skillEditor
@@ -517,6 +540,7 @@ function EditorForm(props: EditorFormProps) {
 				onTest={() => test(prepareConfig())}
 				saveDraft={draft ? () => save() : undefined}
 				isPending={isPending}
+				showTiming={!impact}
 				saveDisabled={saveDisabled}
 			/>
 		</form>
@@ -534,6 +558,7 @@ function IntegrationActions({
 	onTest,
 	saveDraft,
 	isPending,
+	showTiming,
 	saveDisabled,
 }: {
 	onCancel?: () => void;
@@ -546,6 +571,7 @@ function IntegrationActions({
 	onTest: () => void;
 	saveDraft?: () => void;
 	isPending: boolean;
+	showTiming: boolean;
 	saveDisabled: boolean;
 }) {
 	const unsupported = !kind.supports_test
@@ -565,7 +591,14 @@ function IntegrationActions({
 				<div className="space-y-1 text-xs text-muted-foreground">
 					{!stale &&
 						(unsupported ? <p>{unsupported}</p> : <ProbeStatus kind={kind} probe={probe} />)}
-					<p>Restart running notebook sessions to apply changes.</p>
+					{showTiming && (
+						<p>
+							{
+								integrationTiming(kind.kind, 'Restart running notebook sessions to apply changes.')
+									.text
+							}
+						</p>
+					)}
 				</div>
 			)}
 			<div className="flex flex-wrap justify-end gap-2">

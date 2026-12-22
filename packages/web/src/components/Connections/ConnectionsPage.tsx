@@ -44,14 +44,15 @@ function projectOptions(projects: { id: string; name: string }[]) {
 }
 
 export default function ConnectionsPage() {
+	const title = 'Catalog';
 	const capabilities = useCapabilitiesQuery();
 	const available = capabilities.data?.integrations?.available;
 	return (
-		<section aria-label="All connections" className="min-w-0 flex-1 overflow-auto p-3 md:p-6">
-			<PageTitle>All connections</PageTitle>
+		<section aria-label={title} className="min-w-0 flex-1 overflow-auto p-3 md:p-6">
+			<PageTitle>{title}</PageTitle>
 			<div className="mx-auto max-w-6xl space-y-5">
 				<header className="space-y-1">
-					<h1 className="text-xl font-semibold tracking-tight">All connections</h1>
+					<h1 className="text-xl font-semibold tracking-tight">{title}</h1>
 					<p className="text-sm text-muted-foreground">
 						Project connections and organization defaults across your projects.
 					</p>

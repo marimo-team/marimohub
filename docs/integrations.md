@@ -30,7 +30,13 @@ revision. Each session records the revisions that it uses.
 
 ## Changes and removal
 
-Changes apply to new sessions and job runs. Restart running workloads to apply them.
+On each turn, including in existing conversations, project chat reloads
+[Agent context](#agent-context) instructions and skills. It also checks
+[MCP servers](#mcp-server) and [trace destinations](#opentelemetry-traces).
+Changes can interrupt tool calls, trace exports or Weave feedback forwarding.
+
+Sandbox configuration changes apply to new, non-ephemeral sessions and job runs.
+Restart running workloads to apply them. Restored snapshots can retain old files and values.
 Disabling or deleting an integration removes its contributions from subsequent launches, subject to the cleanup rules below.
 
 | Contribution                                  | Where it applies                        | After disabling                                                                                             |
@@ -43,8 +49,10 @@ Disabling or deleting an integration removes its contributions from subsequent l
 | Agent context                                 | Outside the notebook workspace          | Restored sandboxes remove obsolete hub-managed home files.                                                  |
 | Authored files                                | Notebook source and workspace           | Files remain under normal notebook persistence rules.                                                       |
 
-A disabled project integration also blocks an organization integration with the same name.
-Deleting that project integration restores inheritance from the organization.
+A project integration overrides any [organization default](#organization-wide-integrations)
+with the same name, even across kinds. Disabling it blocks inheritance. Deleting it
+restores inheritance if the default is enabled, even if an admin added or renamed
+the default after you opened the project list.
 
 ## Connection inventory
 
@@ -1636,8 +1644,11 @@ your edits in the draft. Saving applies all edits to the integration together.
 
 ### Restore one skill
 
-Project managers can restore project skills. Super admins manage inherited
-skills in **Org defaults**.
+Project managers restore project skills. Super admins restore inherited skills
+in **Org defaults**. For an org default, review **Project impact** first.
+**History** stays disabled while the preview loads, if the scan fails or if a
+partial scan covers no projects. During a refresh, your selected revision stays
+open and **Restore skill** waits for the check to succeed.
 
 1. Save or discard draft edits, then open **History** from the skill list or
    an individual skill.
@@ -1735,8 +1746,8 @@ Members can view the list and protected configuration. Project managers and
 - **Edit** appends an immutable configuration version. `GET …/integrations/{iid}/versions`
   lists metadata. For Agent context, managers can add `?include_skills=true`
   to read up to four skill snapshots per page.
-- **Enable or disable** controls whether new sessions receive the integration.
-  Disable a broken integration to restore session access.
+- **Enable or disable** controls whether the integration applies. See
+  [Changes and removal](#changes-and-removal) for timing and cleanup.
 - **Delete** removes the integration and its complete version history.
 - **Copy from another project** copies the current version and starts at v1.
   You need manager access to both projects. Inline values get new encryption for
@@ -1752,31 +1763,32 @@ to disable connection tests.
 PostgreSQL connection tests open a native guarded socket instead of an HTTP
 probe. They use the same address policy, deadline, and request rate.
 
-New sessions use configuration changes. Restart a running session to apply them.
-
 ### Updates and concurrency
 
-The API updates an integration as one resource. Each update submits the complete
-configuration and appends an immutable version.
+Send the integration's ETag as `If-Match` on updates and deletes. A stale ETag
+returns HTTP 412. Reload the integration and review the changes before retrying.
+Submitting a configuration appends an immutable version. Renaming, enabling or
+disabling an integration changes its ETag even when the config version stays the same.
 
-Send the integration's ETag as `If-Match` when updating it. Draft tests that
-reuse stored secrets require this header. A stale ETag returns HTTP 412
-before the hub uses the stored credentials.
+Draft tests that reuse stored secrets require `If-Match`. The hub checks it
+before using the stored credentials.
 
 Managed markers keep unchanged inline values. References include their complete
 backend and locator. See [Integration secret sources](./integration-secrets.md)
 for retention and testing rules.
 
-## All connections
+## Catalog
 
-Select **All connections** in the header to filter summaries by project, kind,
-source, or status. For a partial [inventory](#connection-inventory), use the
-project filter to scan one project directly. If the list fails to load, select
-**Retry project list**.
+<span id="all-connections"></span>
+
+Select **Catalog** in the header or open `/connections` to filter connection
+summaries by project, kind, source, or status. If the [inventory](#connection-inventory)
+is incomplete, choose a project to scan it directly. Select **Retry** if connections
+fail to load or **Retry project list** if the project filter fails to load.
 
 Each organization default appears once. Its status varies by project.
 
-- **Inherited** — the project uses the default.
+- **Inherited** — the enabled default applies to the project.
 - **Project override** — an enabled project connection with the same name takes precedence.
 - **Blocked by disabled override** — a disabled project connection with the same name blocks inheritance.
 - **Disabled at source** — the connection itself is disabled.
@@ -1796,6 +1808,26 @@ Check the name, then select **Confirm copy**.
 [Super admins](./auth.md#super-admins-marimohub_super_admins) manage integrations for all
 projects under **Org defaults** in the user menu or through `/api/v1/org/integrations`.
 
+Before you edit, enable, disable or delete a default, **Project impact** lists
+projects that can inherit it and projects with overrides. Renaming a default
+also previews the proposed name. The [inventory](#connection-inventory) covers
+accessible projects only. It cannot show which workloads use the default.
+
+An **Incomplete scan** may omit affected projects. Overrides can change after
+the scan. Select **Refresh preview** to check again. If the default changed,
+copy your edits and reopen it before saving.
+
+A broken sandbox default can [prevent launches](#failure-model) in every project that inherits it.
+If a network or server error prevents a preview, or a partial scan covers no
+projects, select **Disable** → **Review emergency disable**. The hub rechecks
+the default separately. Type its name and select **Disable anyway**. This affects
+all inheriting projects, including those missing from the preview. See
+[Changes and removal](#changes-and-removal) for session and chat timing.
+
+Emergency disable requires the same admin access and original ETag as a normal
+disable. If the inventory recovers during confirmation, cancel and review the
+impact again. You cannot use this option to enable, edit or delete a default.
+
 The project integration list marks inherited entries with an **org** badge. Project managers
 can select **View** only for inherited **Agent context** and **MCP server** entries that
 are enabled and have no project override. Other inherited integrations show only a summary.
@@ -1805,14 +1837,6 @@ are enabled and have no project override. Other inherited integrations show only
 
 Viewers and editors see the list summary. The manager view omits raw agent settings,
 server URLs, credentials, and secret references.
-
-To override an org integration, add a project integration with the same name. To opt out,
-disable the project integration. Both actions mark the org entry **overridden**.
-Sandbox configuration changes apply to new, non-ephemeral sessions.
-
-If an org integration fails to render, new sessions fail in every project that inherits it.
-Override it in the affected project or disable it for the organization. See the
-[failure model](#failure-model).
 
 ## Secret fields
 
