@@ -1716,8 +1716,11 @@ Use `user_id` and `project_id` to authorize the call.
 
 ## Agent context
 
-In **Integrations**, add or edit **Agent context**. Project managers can also
-[manage skills in Chat](./ai.md#chat-skills) without leaving a draft.
+To share instructions with a project, open **Integrations → Add integration → Agent context**
+or edit an existing integration. Each integration holds up to 16 skills. Give
+each skill a unique name across active sources so Chat can load it unambiguously.
+Project managers can also [manage skills in Chat](./ai.md#manage-skills)
+without leaving a draft.
 
 Under **Skills**, search by name or description and press Enter to open the
 first match. Choose **New skill** to start from scratch or **Duplicate** to
@@ -1750,14 +1753,26 @@ Losing access closes the preview and hides the history.
 
 ### Import skills
 
-1. Select **Import skills** and choose a `SKILL.md` file, a skill folder, a
-   `skills/` directory, a Claude Code plugin, or a collection of plugins.
+1. Select **Import skills** in the integration editor or **+ → Skills → Import skills**
+   in Chat. Use **Choose SKILL.md** for instructions alone. Use **Choose folder**
+   for a skill with supporting files, a `skills/` directory, a Claude Code plugin,
+   or a collection of plugins.
 2. Review the source paths and select the skills to import. Unchanged skills
    are skipped. Use **Replace** only for a copy in this draft. If another
    integration or the deployment uses the name, **Rename** the incoming skill.
 3. Choose **Import selected** and review the draft. In Chat, select **Save skills**.
    In Integrations, select **Add integration** or **Save changes**. If someone
    else edited the integration, copy your changes before reopening it.
+
+<figure class="doc-screenshot doc-screenshot--narrow">
+  <a href="/screenshots/skill-folder-import.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: Review a skill folder before importing it (new tab)">
+    <img src="/screenshots/skill-folder-import.png" alt="Import skills preview for weekly-report with references/metrics.md expanded alongside a CSV asset and a Python script" width="871" height="869" loading="lazy" decoding="async" />
+  </a>
+  <figcaption>Chat can read the text reference. Assets are available in sandboxes. Imported scripts are stored for review only.</figcaption>
+</figure>
+
+After saving, open **Chat** and type `/` followed by the skill name, such as
+`/weekly-report`. Select the skill and check that it appears above your message.
 
 The browser finds `<name>/SKILL.md` under `skills/`, `.agents/skills/`, and
 `.claude/skills/`, including inside nested plugins. A plugin’s
