@@ -3,7 +3,11 @@ import { UserId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ChatPermissionStore } from '@marimo-hub/core/chat';
 import { makeTestWif } from '../testing';
-import { discoveryToolNames, setupDiscovery } from '../testing/integrationDiscovery';
+import {
+	discoveryToolNames,
+	setupDiscovery,
+	setupLargeDiscovery,
+} from '../testing/integrationDiscovery';
 import { createApp } from '../shared';
 import integrationBrowseRoutes from '../routes/integrationBrowse';
 import { connectMcpClient, mcpPrincipal, mcpRequest } from '../testing/mcp';
@@ -26,7 +30,7 @@ describe('MCP data discovery', () => {
 		for (const [overrides, expected] of [
 			[{ integrations: undefined }, []],
 			[{ dataBrowser: undefined }, ['list_integrations']],
-			[{ dataBrowser: { preview: false } }, discoveryToolNames.slice(0, 4)],
+			[{ dataBrowser: { preview: false } }, discoveryToolNames.slice(0, 5)],
 		] as const) {
 			const disabled = await connectMcpClient({ ...deps, ...overrides }, mcpPrincipal);
 			expect(
@@ -62,6 +66,9 @@ describe('MCP data discovery', () => {
 		} while (cursor);
 		expect(items).toHaveLength(4);
 		expect(items.find((item) => item.id === inherited.id)).toEqual({
+			capabilities: expect.objectContaining({
+				tables: { status: 'check_required', next_action: 'check_connection' },
+			}),
 			id: inherited.id,
 			kind: 'test_catalog',
 			name: 'inherited',
@@ -73,7 +80,18 @@ describe('MCP data discovery', () => {
 			scope: 'org',
 		});
 		expect(items).toContainEqual(
-			expect.objectContaining({ id: shadowed.id, scope: 'org', shadowed: true }),
+			expect.objectContaining({
+				id: shadowed.id,
+				scope: 'org',
+				shadowed: true,
+				capabilities: expect.objectContaining({
+					tables: {
+						status: 'unavailable',
+						reason: 'shadowed',
+						next_action: 'use_project_connection',
+					},
+				}),
+			}),
 		);
 		expect(JSON.stringify(items)).not.toMatch(/private-|config|token|access_key/);
 		expect(await call('list_namespaces', { integration: inherited.id })).toMatchObject({
@@ -317,10 +335,30 @@ describe('MCP data discovery', () => {
 				grant: { actions: ['project.read', 'integration.read'], projects: [project.id] },
 			},
 		});
+		const listing = await restricted.callTool({
+			name: 'list_integrations',
+			arguments: { project: project.id },
+		});
+		expect(listing.structuredContent).toMatchObject({
+			items: expect.arrayContaining([
+				expect.objectContaining({
+					id: catalog.id,
+					capabilities: expect.objectContaining({
+						tables: {
+							status: 'unavailable',
+							reason: 'credential_scope',
+							next_action: 'request_scope',
+						},
+					}),
+				}),
+			]),
+		});
 		expect(
-			(await restricted.callTool({ name: 'list_integrations', arguments: { project: project.id } }))
-				.isError,
-		).not.toBe(true);
+			await restricted.callTool({
+				name: 'get_integration_capabilities',
+				arguments: { project: project.id, integration: catalog.id },
+			}),
+		).toMatchObject({ isError: true, structuredContent: { code: 'FORBIDDEN' } });
 		expect(
 			await restricted.callTool({
 				name: 'list_namespaces',
@@ -370,6 +408,14 @@ describe('MCP data discovery', () => {
 		const { call, integrations, project, catalog, listNamespaces } = await setupDiscovery();
 		await call('list_namespaces');
 		await integrations.update(project.id, catalog.id, { enabled: false }, mcpPrincipal.id);
+		expect(await call('get_integration_capabilities')).toMatchObject({
+			structuredContent: {
+				capabilities: {
+					notebook: { status: 'unavailable', reason: 'disabled', next_action: 'enable_connection' },
+					tables: { status: 'unavailable', reason: 'disabled', next_action: 'enable_connection' },
+				},
+			},
+		});
 		expect(await call('list_namespaces')).toMatchObject({
 			isError: true,
 			structuredContent: { code: 'VALIDATION_ERROR' },
@@ -495,6 +541,31 @@ describe('MCP data discovery', () => {
 			tools[name].execute(input, `call-${name}`) as Promise<Record<string, unknown>>;
 		return { session, emit, call };
 	}
+
+	it('keeps complete chat pages and cursors for 100 integrations', async () => {
+		const { deps, project, call: mcp, objectBrowser } = await setupLargeDiscovery();
+		const provider = vi.spyOn(objectBrowser, 'capability');
+		const { call, session } = await chatTools(deps, project);
+		const tool = session.definitions.find((entry) => entry.name === 'list_integrations')!;
+		expect(tool.inputSchema.properties).toMatchObject({ limit: { default: 10, maximum: 10 } });
+		const items: unknown[] = [];
+		let cursor: unknown;
+		do {
+			const page = await call('list_integrations', cursor ? { cursor, limit: 100 } : {});
+			expect(page).not.toHaveProperty('truncated_paths');
+			expect(page.items).toHaveLength(10);
+			items.push(...(page.items as unknown[]));
+			cursor = page.next_cursor;
+		} while (cursor && items.length < 100);
+		expect(cursor).toBeNull();
+		expect(items).toHaveLength(100);
+		expect((await mcp('list_integrations')).structuredContent).toEqual({
+			items,
+			next_cursor: null,
+		});
+		expect((await call('list_integrations', { limit: 1 })).items).toHaveLength(1);
+		expect(provider).not.toHaveBeenCalled();
+	});
 
 	it('makes discovery available to chat without consent and pins it to the current project', async () => {
 		const { deps, project, catalog, listNamespaces } = await setupDiscovery();

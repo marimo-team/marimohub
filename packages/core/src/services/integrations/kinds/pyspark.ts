@@ -4,7 +4,11 @@ import { INTEGRATIONS_DIR } from '../bundle';
 import { defineIntegration, envSegment, HOSTNAME_REGEX, probeErrorDetails } from '../sdk';
 import { zSecret } from '../secretFields';
 import { discoveryEnvField } from './common';
-import { deviceAuthorization, renderPersonalConnection } from './deviceAuthorization';
+import {
+	deviceAuthorization,
+	personalVerificationOrigins,
+	renderPersonalConnection,
+} from './deviceAuthorization';
 
 const METADATA_KEY_REGEX = /^[0-9a-z_.-]+$/;
 const SPARK_CONFIG_KEY_REGEX = /^[A-Za-z0-9._-]+$/;
@@ -69,6 +73,10 @@ const pysparkConfig = z.strictObject({
 	ambient_env: discoveryEnvField('SPARK_REMOTE'),
 });
 
+function sparkEndpoint(config: z.infer<typeof pysparkConfig>) {
+	return `https://${config.host}:${config.port}`;
+}
+
 function pysparkDiscoveryReason(config: z.infer<typeof pysparkConfig>): string | undefined {
 	if (Object.keys(config.spark_config).length > 0) {
 		return 'marimo cannot carry the configured Spark session properties';
@@ -107,7 +115,12 @@ export const pyspark = defineIntegration({
 		ambient_env: { group: 'Discovery', order: 70, widget: 'toggle' },
 	},
 
-	usesPersonalOAuth: (config) => config.auth.method === 'oauth2_device_code',
+	personalOAuthStatus(config, profiles) {
+		if (config.auth.method !== 'oauth2_device_code') return;
+		return personalVerificationOrigins(profiles, config.auth, sparkEndpoint(config))
+			? 'approved'
+			: 'unapproved';
+	},
 
 	validate(config) {
 		if (
@@ -188,16 +201,10 @@ export const pyspark = defineIntegration({
 			.map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
 			.join(';')}`;
 		if (config.auth.method === 'oauth2_device_code') {
-			return renderPersonalConnection(
-				'pyspark',
-				input,
-				config.auth,
-				`https://${config.host}:${config.port}`,
-				{
-					remote,
-					...(config.app_name ? { app_name: config.app_name } : {}),
-				},
-			);
+			return renderPersonalConnection('pyspark', input, config.auth, sparkEndpoint(config), {
+				remote,
+				...(config.app_name ? { app_name: config.app_name } : {}),
+			});
 		}
 		const configPath = `${INTEGRATIONS_DIR}/pyspark/${instanceName}.json`;
 		const sparkConfig = {

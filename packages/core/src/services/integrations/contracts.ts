@@ -9,6 +9,7 @@ import type {
 	IntegrationReconciliationPlan,
 	IntegrationReconciliationResult,
 	BrowseCapabilityResult,
+	PersonalOAuthProfiles,
 	BrowseNamespacesRequest,
 	BrowsePage,
 	BrowsePageRequest,
@@ -149,6 +150,7 @@ export interface ProjectIntegrationsService {
 		projectId: ProjectId,
 		id: IntegrationId,
 		objectContext?: ObjectBrowseContext,
+		profiles?: PersonalOAuthProfiles,
 	): Promise<BrowseCapabilityResult>;
 	browseNamespaces(
 		projectId: ProjectId,

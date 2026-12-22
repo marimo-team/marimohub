@@ -75,6 +75,7 @@ import type {
 	IntegrationReconciliationPlan,
 	IntegrationReconciliationResult,
 	BrowseCapabilityResult,
+	PersonalOAuthProfiles,
 	BrowseNamespacesRequest,
 	BrowsePage,
 	BrowsePageRequest,
@@ -463,6 +464,8 @@ class ScopedIntegrationsStore {
 			return {
 				...descriptor,
 				supports_test: testable && supportsTest,
+				supports_sql:
+					!!def.query && this.dataQuery?.supports(def.query.engine ?? 'duckdb-wasm') === true,
 				supports_browse: browse_surfaces.length > 0,
 				browse_surfaces,
 				secret_sources,
@@ -1435,26 +1438,22 @@ class ScopedIntegrationsStore {
 		return [...(gate ? [gate] : []), ...readiness(parsed)];
 	}
 
-	/**
-	 * The instance-level browse verdict. Evaluated on a placeholder-substituted
-	 * parse of the stored config — the verdict depends only on non-secret fields
-	 * (auth method, TLS material), so it must not pay for secret resolution.
-	 */
+	// Auth method and TLS settings are enough to decide availability without opening secrets.
 	async browseCapability(
 		scope: IntegrationScope,
 		id: IntegrationId,
 		objectContext?: ObjectBrowseContext,
+		profiles?: PersonalOAuthProfiles,
 	): Promise<BrowseCapabilityResult> {
 		const head = await this.getHead(scope, id);
 		const state = { current_version: head.current_version, updated_at: head.updated_at };
 		const def = this.registry.get(head.kind);
 		const surfaces: BrowseCapabilityResult['surfaces'] = {};
-		if (def.browse) {
-			surfaces.tables = this.browseProbe
-				? { available: false, preview: false }
-				: unavailableTableCapability('Data browsing is not enabled on this deployment.');
-		} else if (def.databaseBrowse) {
-			surfaces.tables = this.databaseBrowsers[def.databaseBrowse.provider]
+		const tableAdapter = def.browse
+			? this.browseProbe
+			: def.databaseBrowse && this.databaseBrowsers[def.databaseBrowse.provider];
+		if (def.browse || def.databaseBrowse) {
+			surfaces.tables = tableAdapter
 				? { available: false, preview: false }
 				: unavailableTableCapability('Data browsing is not enabled on this deployment.');
 		}
@@ -1466,16 +1465,20 @@ class ScopedIntegrationsStore {
 					: 'Object browsing requires a user credential context.',
 			);
 		}
+		const dialect = def.query?.dialect ?? 'duckdb';
 		if (def.query) {
-			surfaces.query = this.dataQuery
-				? { available: false, dialect: def.query.dialect ?? 'duckdb' }
-				: {
-						available: false,
-						dialect: def.query.dialect ?? 'duckdb',
-						reason: 'Run SQL is not enabled on this deployment.',
-					};
+			surfaces.query = {
+				available: false,
+				dialect,
+				...(!this.dataQuery ? { reason: 'Run SQL is not enabled on this deployment.' } : {}),
+			};
 		}
+		const details: Pick<
+			BrowseCapabilityResult,
+			'preview_blocked' | 'personal_oauth_approved' | 'can_retry_with_federation'
+		> = {};
 		const compatibility = (reason?: string): BrowseCapabilityResult => ({
+			...details,
 			integration_kind: head.kind,
 			metadata: surfaces.tables?.available ?? false,
 			hub_preview: surfaces.tables?.preview ?? false,
@@ -1483,21 +1486,20 @@ class ScopedIntegrationsStore {
 			...state,
 			...(reason ? { reason } : {}),
 		});
-		const supportsBrowse = def.browse || def.databaseBrowse || def.objectBrowse || def.query;
-		if (!supportsBrowse && !def.usesPersonalOAuth) {
-			return compatibility(`Integration kind "${head.kind}" does not support browsing.`);
-		}
-		if (!head.enabled) {
-			const reason = `Integration "${head.name}" is disabled.`;
+		const blocked = (
+			code: NonNullable<BrowseCapabilityResult['blocked']>,
+			reason: string,
+		): BrowseCapabilityResult => {
 			if (surfaces.tables) surfaces.tables = unavailableTableCapability(reason);
-			if (surfaces.objects && def.objectBrowse) {
-				surfaces.objects = unavailableObjectCapability(def.objectBrowse.provider, reason);
-			}
-			if (surfaces.query && def.query) {
-				surfaces.query = { available: false, dialect: def.query.dialect ?? 'duckdb', reason };
-			}
-			return compatibility(reason);
-		}
+			if (surfaces.objects)
+				surfaces.objects = unavailableObjectCapability(surfaces.objects.provider, reason);
+			if (surfaces.query) surfaces.query = { available: false, dialect, reason };
+			return { ...compatibility(reason), blocked: code };
+		};
+		if (!head.enabled) return blocked('disabled', `Integration "${head.name}" is disabled.`);
+		const supportsBrowse = surfaces.tables || surfaces.objects || surfaces.query;
+		const unsupported = `Integration kind "${head.kind}" does not support browsing.`;
+		if (!supportsBrowse && !def.personalOAuthStatus) return compatibility(unsupported);
 		const { config } = await this.loadCurrent(scope, head);
 		const parsed = parseStoredWithPlaceholders({
 			schema: def.configSchema,
@@ -1505,28 +1507,30 @@ class ScopedIntegrationsStore {
 			stored: config,
 		});
 		if (parsed === undefined) {
-			const reason = `The stored config no longer matches kind "${head.kind}" — edit and re-save it.`;
-			if (surfaces.tables) surfaces.tables = unavailableTableCapability(reason);
-			if (surfaces.objects && def.objectBrowse) {
-				surfaces.objects = unavailableObjectCapability(def.objectBrowse.provider, reason);
-			}
-			if (surfaces.query && def.query) {
-				surfaces.query = { available: false, dialect: def.query.dialect ?? 'duckdb', reason };
-			}
-			return compatibility(reason);
+			return blocked(
+				'invalid_connection',
+				`The stored config no longer matches kind "${head.kind}" — edit and re-save it.`,
+			);
 		}
-		if (def.usesPersonalOAuth?.(parsed)) surfaces.personal_sign_in = true;
-		if (!supportsBrowse) {
-			return compatibility(`Integration kind "${head.kind}" does not support browsing.`);
+		const personal = def.personalOAuthStatus?.(parsed, profiles);
+		if (personal) {
+			surfaces.personal_sign_in = true;
+			details.personal_oauth_approved = personal === 'approved';
 		}
+		if (!supportsBrowse) return compatibility(unsupported);
 		if (def.browse && this.browseProbe) {
 			const verdict = def.browse.available(parsed);
-			const previewVerdict = def.preview?.available(parsed);
-			const runtimePreview =
-				previewVerdict?.ok === true &&
-				this.dataPreview?.available(previewVerdict.programs) === true;
+			let preview = def.browse.previewRows !== undefined;
+			const runtime = verdict.ok && !preview ? def.preview?.available(parsed) : undefined;
+			if (runtime?.ok) {
+				const status = this.dataPreview?.availability(runtime.programs) ?? 'missing';
+				preview = status === 'ready';
+				if (!preview)
+					details.preview_blocked =
+						status === 'missing' ? 'missing_preview_runtime' : 'preview_runtime_unavailable';
+			}
 			surfaces.tables = verdict.ok
-				? { available: true, preview: def.browse.previewRows !== undefined || runtimePreview }
+				? { available: true, preview }
 				: unavailableTableCapability(verdict.reason);
 		}
 		if (def.databaseBrowse) {
@@ -1548,27 +1552,28 @@ class ScopedIntegrationsStore {
 				surfaces.objects = await this.guardObjectBrowse(() =>
 					browser.capability(source, objectContext),
 				);
+				if (
+					!surfaces.objects.available &&
+					source.provider === 's3' &&
+					source.auth.method === 'ambient' &&
+					!objectContext.federation
+				)
+					details.can_retry_with_federation = true;
 			}
 		}
 		if (def.query && this.dataQuery) {
 			const gate = this.queryGateBlocker(head.kind, parsed);
-			if (gate) {
-				surfaces.query = {
-					available: false,
-					dialect: def.query.dialect ?? 'duckdb',
-					reason: gate.reason,
-				};
-			} else {
-				const verdict = def.query.available(parsed);
-				surfaces.query =
-					verdict.ok && this.dataQuery.supports(def.query.engine ?? 'duckdb-wasm')
-						? { available: true, dialect: def.query.dialect ?? 'duckdb' }
-						: {
-								available: false,
-								dialect: def.query.dialect ?? 'duckdb',
-								reason: verdict.ok ? 'The required query engine is not installed.' : verdict.reason,
-							};
-			}
+			const verdict = gate
+				? { ok: false as const, reason: gate.reason }
+				: def.query.available(parsed);
+			surfaces.query =
+				verdict.ok && this.dataQuery.supports(def.query.engine ?? 'duckdb-wasm')
+					? { available: true, dialect }
+					: {
+							available: false,
+							dialect,
+							reason: verdict.ok ? 'The required query engine is not installed.' : verdict.reason,
+						};
 		}
 		const anySurfaceAvailable =
 			(surfaces.tables?.available ?? false) ||
@@ -2810,9 +2815,10 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		projectId: ProjectId,
 		id: IntegrationId,
 		objectContext?: ObjectBrowseContext,
+		profiles?: PersonalOAuthProfiles,
 	): Promise<BrowseCapabilityResult> {
 		return this.withBrowseScope(projectId, id, (scope) =>
-			this.store.browseCapability(scope, id, objectContext),
+			this.store.browseCapability(scope, id, objectContext, profiles),
 		);
 	}
 

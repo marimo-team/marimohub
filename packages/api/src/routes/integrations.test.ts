@@ -157,6 +157,8 @@ describe('Integrations routes', () => {
 		const pg = kinds.find((k) => k.kind === 'postgres');
 		expect(pg).toMatchObject({
 			category: 'database',
+			data_support: { notebook: true, tables: true, sql: true },
+			supports_sql: false,
 			schema_version: 2,
 			json_schema: { type: 'object' },
 			browse_surfaces: [],

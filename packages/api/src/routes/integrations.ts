@@ -1,3 +1,7 @@
+import {
+	IntegrationCapabilitiesSchema,
+	integrationCapabilities,
+} from '../integrations/capabilities';
 import { asRecord } from '@marimo-hub/core/validation';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { createRoute, z } from '@hono/zod-openapi';
@@ -11,6 +15,7 @@ import {
 	createSlidingWindowBudget,
 } from '@marimo-hub/core';
 import type {
+	AuthenticatedPrincipal,
 	IntegrationDetail,
 	IntegrationEntry,
 	ObjectBrowseContext,
@@ -104,6 +109,21 @@ const KindDescriptorSchema = z
 		),
 		supports_test: z.boolean(),
 		supports_browse: z.boolean(),
+		supports_sql: z
+			.boolean()
+			.describe('The deployment has a query engine for this kind.')
+			.optional(),
+		data_support: z
+			.object({
+				notebook: z.boolean(),
+				personal_sign_in: z.boolean(),
+				tables: z.boolean(),
+				table_preview: z.boolean(),
+				objects: z.boolean(),
+				sql: z.boolean(),
+			})
+			.describe('Kind support before deployment, project, actor and connection checks.')
+			.optional(),
 		browse_surfaces: z.array(extensibleResponseEnum(['tables', 'objects'], 'tables')),
 		secret_sources: z.object({
 			inline: z.boolean(),
@@ -145,6 +165,7 @@ const IntegrationEntrySchema = z
 		shadowed: z.boolean().optional(),
 		/** The config's non-secret `ambient_env` switch, for kinds that have one. */
 		ambient_env: z.boolean().optional(),
+		capabilities: IntegrationCapabilitiesSchema.optional(),
 	})
 	.openapi('IntegrationEntry');
 
@@ -642,7 +663,36 @@ function requireOrgIntegrations(deps: ApiDeps): OrgIntegrationsService {
 	return deps.orgIntegrations;
 }
 
-export function entryResponse(e: IntegrationEntry) {
+export async function listProjectIntegrations(
+	deps: ApiDeps,
+	user: AuthenticatedPrincipal,
+	pid: ProjectId,
+	query: { limit?: number; cursor?: string },
+	options: Parameters<ProjectIntegrationsService['list']>[1],
+) {
+	const integrations = requireIntegrations(deps);
+	const project = await assertProjectRole(
+		deps.services.projects,
+		pid,
+		user,
+		'integration.read',
+		deps,
+	);
+	const page = paginate(await integrations.list(pid, options), query, {
+		key: (entry) => entry.updated_at,
+		tiebreak: (entry) => entry.id,
+	});
+	const capabilities = await integrationCapabilities(deps, project, user, integrations);
+	return {
+		...page,
+		items: page.items.map((entry) => ({
+			...entryResponse(entry),
+			capabilities: capabilities(entry),
+		})),
+	};
+}
+
+function entryResponse(e: IntegrationEntry) {
 	return {
 		id: e.id,
 		kind: e.kind,
@@ -822,12 +872,7 @@ app.openapi(listIntegrations, async (c) => {
 	const user = c.get('user');
 	const { pid } = c.req.valid('param');
 	const query = c.req.valid('query');
-	const integrations = requireIntegrations(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.read', deps);
-	const data = paginate((await integrations.list(pid)).map(entryResponse), query, {
-		key: (entry) => entry.updated_at,
-		tiebreak: (entry) => entry.id,
-	});
+	const data = await listProjectIntegrations(deps, user, pid, query, { signal: c.req.raw.signal });
 	return c.json({ success: true, data }, 200);
 });
 

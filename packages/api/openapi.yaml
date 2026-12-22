@@ -5345,6 +5345,32 @@ components:
           type: boolean
         supports_browse:
           type: boolean
+        supports_sql:
+          type: boolean
+          description: The deployment has a query engine for this kind.
+        data_support:
+          type: object
+          properties:
+            notebook:
+              type: boolean
+            personal_sign_in:
+              type: boolean
+            tables:
+              type: boolean
+            table_preview:
+              type: boolean
+            objects:
+              type: boolean
+            sql:
+              type: boolean
+          required:
+            - notebook
+            - personal_sign_in
+            - tables
+            - table_preview
+            - objects
+            - sql
+          description: Kind support before deployment, project, actor and connection checks.
         browse_surfaces:
           type: array
           items:
@@ -5476,6 +5502,8 @@ components:
           type: boolean
         ambient_env:
           type: boolean
+        capabilities:
+          $ref: '#/components/schemas/IntegrationCapabilities'
       required:
         - id
         - kind
@@ -5486,6 +5514,110 @@ components:
         - created_at
         - updated_at
         - scope
+    IntegrationCapabilities:
+      type: object
+      properties:
+        notebook:
+          $ref: '#/components/schemas/IntegrationOperation'
+        tables:
+          $ref: '#/components/schemas/IntegrationOperation'
+        table_preview:
+          $ref: '#/components/schemas/IntegrationOperation'
+        objects:
+          $ref: '#/components/schemas/IntegrationOperation'
+        object_preview:
+          $ref: '#/components/schemas/IntegrationOperation'
+        object_download:
+          $ref: '#/components/schemas/IntegrationOperation'
+        object_write:
+          $ref: '#/components/schemas/IntegrationOperation'
+        sql:
+          $ref: '#/components/schemas/IntegrationOperation'
+      required:
+        - notebook
+        - tables
+        - table_preview
+        - objects
+        - object_preview
+        - object_download
+        - object_write
+        - sql
+      description: Advisory operation status. Check a single connection for
+        auth-dependent operations. Every use rechecks authorization.
+    IntegrationOperation:
+      oneOf:
+        - type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - available
+          required:
+            - status
+        - type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - check_required
+            next_action:
+              type: string
+              enum:
+                - check_connection
+                - open_editor
+          required:
+            - status
+            - next_action
+        - type: object
+          properties:
+            status:
+              type: string
+              enum:
+                - unavailable
+            reason:
+              type: string
+              enum:
+                - unsupported
+                - shadowed
+                - disabled
+                - permission_denied
+                - credential_scope
+                - browser_off
+                - metadata_only
+                - sql_off
+                - missing_adapter
+                - missing_preview_runtime
+                - preview_runtime_unavailable
+                - personal_sign_in_unapproved
+                - interactive_login_required
+                - invalid_connection
+                - connection_restricted
+                - personal_sign_in
+                - personal_sign_in_off
+            next_action:
+              type: string
+              enum:
+                - choose_another_connection
+                - use_project_connection
+                - enable_connection
+                - request_access
+                - request_scope
+                - enable_browser
+                - enable_full_mode
+                - enable_sql
+                - install_adapter
+                - enable_preview_runtime
+                - retry
+                - approve_provider
+                - sign_in
+                - edit_connection
+                - review_connection
+                - open_exclusive_editor
+                - enable_personal_sign_in
+          required:
+            - status
+            - reason
+            - next_action
     IntegrationDetail:
       allOf:
         - $ref: '#/components/schemas/IntegrationEntry'
@@ -5663,6 +5795,8 @@ components:
     IntegrationBrowseCapability:
       type: object
       properties:
+        capabilities:
+          $ref: '#/components/schemas/IntegrationCapabilities'
         surfaces:
           type: object
           properties:
@@ -29494,10 +29628,11 @@ paths:
       operationId: integrations.project.browse.get
       tags:
         - Integrations
-      summary: Whether this integration instance can be browsed (editor or above)
-      description: Browse routes resolve the id against the project tier first, then
-        the inherited org tier; a shadowed org instance reads as absent. Object
-        uploads require explicit write access.
+      summary: Check data access for one integration
+      description: Requires integration.use or, for SQL alone, integration.manage.
+        Browse routes resolve project integrations before inherited ones.
+        Shadowed integrations return 404. Object uploads require explicit write
+        access.
       parameters:
         - schema:
             type: string

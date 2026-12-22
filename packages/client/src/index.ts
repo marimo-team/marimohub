@@ -34,6 +34,8 @@ export type IntegrationDetail = components['schemas']['IntegrationDetail'];
 export type IntegrationVersion = components['schemas']['IntegrationVersion'];
 /** Result of an integration connectivity probe. */
 export type IntegrationTestResult = components['schemas']['IntegrationTestResult'];
+export type IntegrationCapabilities = components['schemas']['IntegrationCapabilities'];
+export type IntegrationOperation = components['schemas']['IntegrationOperation'];
 export type IntegrationBrowseCapability = components['schemas']['IntegrationBrowseCapability'];
 export type IntegrationBrowseNamespacePage =
 	components['schemas']['IntegrationBrowseNamespacePage'];

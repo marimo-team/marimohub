@@ -1,9 +1,7 @@
+import { fromBase64Url } from '../../../internal/base64url';
 import type { DataQueryConnection } from './contracts';
 
-/**
- * Values shorter than this are skipped: they are not meaningful secrets and
- * replacing them would shred unrelated text.
- */
+// Broad collection includes short non-secret strings such as region names.
 const MIN_SECRET_LENGTH = 4;
 const MAX_MESSAGE_LENGTH = 500;
 
@@ -26,10 +24,24 @@ export function redactConnectionSecrets(message: string, connection: DataQueryCo
 		}
 		collectStrings(connection.plan.httpAccess, secrets);
 	}
+	const sensitive = new Set([...secrets].filter((value) => value.length >= MIN_SECRET_LENGTH));
+	// Executors may quote just the credential, without the Authorization scheme.
+	for (const value of secrets) {
+		const match = /^(Bearer|Basic) (.+)$/i.exec(value);
+		if (!match) continue;
+		const payload = match[2];
+		sensitive.add(payload);
+		if (match[1].toLowerCase() !== 'basic') continue;
+		try {
+			const decoded = new TextDecoder().decode(fromBase64Url(payload));
+			const colon = decoded.indexOf(':');
+			if (colon !== -1 && colon < decoded.length - 1) sensitive.add(decoded.slice(colon + 1));
+		} catch {
+			// Keep redacting the encoded value when a header is malformed.
+		}
+	}
 	let redacted = message;
-	const ordered = [...secrets]
-		.filter((value) => value.length >= MIN_SECRET_LENGTH)
-		.sort((left, right) => right.length - left.length);
+	const ordered = [...sensitive].sort((left, right) => right.length - left.length);
 	for (const secret of ordered) redacted = redacted.replaceAll(secret, '[redacted]');
 	return redacted.length > MAX_MESSAGE_LENGTH
 		? `${redacted.slice(0, MAX_MESSAGE_LENGTH)}…`

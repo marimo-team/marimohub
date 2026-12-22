@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IntegrationId } from '../../../ids';
 import type { DataQueryConnection } from './contracts';
+import { basicAuthHeader } from '../sdk';
 import { redactConnectionSecrets } from './redaction';
 
 function connection(overrides: Partial<DataQueryConnection> = {}): DataQueryConnection {
@@ -82,6 +83,29 @@ describe('redactConnectionSecrets', () => {
 		expect(result).not.toContain('session-token-value');
 		expect(result).not.toContain('objects.example.test');
 		expect(result).toContain('HTTP 403');
+	});
+
+	it.each([
+		['Bearer tok', 'tok'],
+		['Bearer abc123', 'abc123'],
+		['Basic invalid!', 'invalid!'],
+		[basicAuthHeader('reader', 'påss:word'), 'påss:word'],
+		[basicAuthHeader('reader', 'password'), btoa('reader:password')],
+	])('redacts both a %s header and its isolated credential', (authorization, credential) => {
+		const result = redactConnectionSecrets(
+			`failed ${authorization} and ${credential}`,
+			connection({
+				plan: {
+					setup: [],
+					httpAccess: {
+						kind: 'http-database',
+						url: 'https://example.test/db.duckdb',
+						authorization,
+					},
+				},
+			}),
+		);
+		expect(result).toBe('failed [redacted] and [redacted]');
 	});
 
 	it('treats secrets as literal text, not regular expressions', () => {

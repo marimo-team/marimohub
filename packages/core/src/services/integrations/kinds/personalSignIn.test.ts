@@ -44,6 +44,12 @@ describe('personal notebook sign-in', () => {
 		const integration = kind as IntegrationDefinition;
 		integration.validate?.(config);
 		const input = { ...context, config };
+		expect(integration.personalOAuthStatus?.(config)).toBe('unapproved');
+		expect(integration.personalOAuthStatus?.(config, [{ ...profile, scope: 'write' }])).toBe(
+			'unapproved',
+		);
+		expect(integration.personalOAuthStatus?.(config, [profile])).toBe('approved');
+		expect(integration.personalOAuthStatus?.(config, '*')).toBe('approved');
 		const omitted = integration.render(input);
 		expect(omitted.files).toBeUndefined();
 		expect(omitted.warnings?.[0]).toContain('exclusive');

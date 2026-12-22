@@ -9,12 +9,20 @@ import {
 	ProjectIntegrationsStore,
 	zSecret,
 } from '@marimo-hub/core';
-import type { BrowsePage, ObjectBrowser, TablePreview, TableSchema } from '@marimo-hub/core';
+import type {
+	BrowsePage,
+	DataPreviewService,
+	DataQueryService,
+	ObjectBrowser,
+	TablePreview,
+	TableSchema,
+} from '@marimo-hub/core';
 import { createInitializedBucket, makeTestDeps } from './index';
 import { connectMcpClient, mcpPrincipal } from './mcp';
 
 export const discoveryToolNames = [
 	'list_integrations',
+	'get_integration_capabilities',
 	'list_namespaces',
 	'list_tables',
 	'get_table_schema',
@@ -25,7 +33,10 @@ export const discoveryToolNames = [
 	'preview_object',
 ];
 
-export async function setupDiscovery() {
+export async function setupDiscovery(
+	dataQuery?: DataQueryService,
+	dataPreview?: DataPreviewService,
+) {
 	const bucket = await createInitializedBucket();
 	const registry = defaultRegistry();
 	const listNamespaces = vi.fn(
@@ -122,6 +133,8 @@ export async function setupDiscovery() {
 		codec: new AesGcmSecretCodec({ kek: '/ECMzY/eM7nlHPPNu+OM2wv0lWiFuHUScSJxNmh64N8=' }),
 		browseProbe: { connect: vi.fn(), fetch: vi.fn() },
 		objectBrowsers: { s3: objectBrowser },
+		dataQuery,
+		dataPreview,
 	};
 	const integrations = new ProjectIntegrationsStore(options);
 	const orgIntegrations = new OrgIntegrationsStore(options);
@@ -130,6 +143,7 @@ export async function setupDiscovery() {
 		orgIntegrations,
 		dataBrowser: {
 			preview: true,
+			query: !!dataQuery,
 			objectBrowser: {
 				allowServerAmbientCredentials: false,
 				maxConcurrentDownloads: 4,
@@ -189,4 +203,21 @@ export async function setupDiscovery() {
 		previewRows,
 		objectBrowser,
 	};
+}
+
+export async function setupLargeDiscovery() {
+	const world = await setupDiscovery();
+	const { orgIntegrations, integrations, project } = world;
+	await orgIntegrations.create(
+		{ kind: 'test_catalog', name: 'warehouse', config: { token: 'private-shadow' } },
+		mcpPrincipal.id,
+	);
+	for (let i = 0; i < 97; i++) {
+		await integrations.create(
+			project.id,
+			{ kind: 's3', name: `store-${i}`, config: { bucket: 'lake', auth: { method: 'ambient' } } },
+			mcpPrincipal.id,
+		);
+	}
+	return world;
 }

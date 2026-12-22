@@ -29,6 +29,24 @@ export const deviceAuthorization = z.strictObject({
 export const PERSONAL_SIGN_IN_REASON =
 	'Personal sign-in requires an interactive, exclusive editor sandbox.';
 
+export function personalVerificationOrigins(
+	profiles: RenderInput<unknown>['personalOAuth'],
+	auth: z.infer<typeof deviceAuthorization>,
+	resourceUrl: string,
+) {
+	return profiles === '*'
+		? '*'
+		: matchPersonalOAuthProfile(profiles, {
+				clientId: auth.client_id,
+				deviceEndpoint: auth.device_authorization_endpoint,
+				tokenEndpoint: auth.token_endpoint,
+				resourceOrigin: new URL(resourceUrl).origin,
+				scope: auth.scope,
+				resource: auth.resource,
+				audience: auth.audience,
+			})?.verificationOrigins;
+}
+
 export function renderPersonalConnection(
 	kind: 'iceberg_rest' | 'pyspark',
 	input: Pick<RenderInput<unknown>, 'instanceName' | 'personalOAuth' | 'workload'>,
@@ -36,18 +54,7 @@ export function renderPersonalConnection(
 	resourceUrl: string,
 	connection: Record<string, unknown>,
 ): RenderOutput {
-	const verificationOrigins =
-		input.personalOAuth === '*'
-			? '*'
-			: matchPersonalOAuthProfile(input.personalOAuth, {
-					clientId: auth.client_id,
-					deviceEndpoint: auth.device_authorization_endpoint,
-					tokenEndpoint: auth.token_endpoint,
-					resourceOrigin: new URL(resourceUrl).origin,
-					scope: auth.scope,
-					resource: auth.resource,
-					audience: auth.audience,
-				})?.verificationOrigins;
+	const verificationOrigins = personalVerificationOrigins(input.personalOAuth, auth, resourceUrl);
 	if (!verificationOrigins || input.workload.kind !== 'session') {
 		return {
 			warnings: [

@@ -1436,8 +1436,8 @@
 			"command": ["integrations", "project", "browse", "get"],
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse",
-			"summary": "Whether this integration instance can be browsed (editor or above)",
-			"description": "Browse routes resolve the id against the project tier first, then the inherited org tier; a shadowed org instance reads as absent. Object uploads require explicit write access.",
+			"summary": "Check data access for one integration",
+			"description": "Requires integration.use or, for SQL alone, integration.manage. Browse routes resolve project integrations before inherited ones. Shadowed integrations return 404. Object uploads require explicit write access.",
 			"parameters": [
 				{
 					"name": "iid",
