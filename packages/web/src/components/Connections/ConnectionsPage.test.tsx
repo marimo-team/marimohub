@@ -8,6 +8,21 @@ import ConnectionsPage from './ConnectionsPage';
 
 const kinds = [
 	{
+		kind: 'custom_css',
+		title: 'Custom CSS',
+		category: 'other',
+		supports_browse: false,
+		browse_surfaces: [],
+		data_support: {
+			notebook: false,
+			personal_sign_in: false,
+			tables: false,
+			table_preview: false,
+			objects: false,
+			sql: false,
+		},
+	},
+	{
 		kind: 'clickhouse',
 		title: 'ClickHouse',
 		category: 'database',
@@ -64,6 +79,7 @@ const org = {
 	scope: 'org',
 	projects: [project('a', true), project('b'), project('c'), project('d')],
 };
+const css = { ...local, id: 'css', name: 'site-theme', kind: 'custom_css' };
 
 function setup({
 	pages = [[local]],
@@ -75,6 +91,7 @@ function setup({
 	data = true,
 	copyResponse,
 	pageResponse,
+	kindsResponse,
 }: {
 	pages?: (typeof local)[][];
 	editors?: string[];
@@ -85,6 +102,7 @@ function setup({
 	data?: boolean;
 	copyResponse?: () => Response;
 	pageResponse?: (index: number) => Response | undefined;
+	kindsResponse?: () => Response;
 } = {}) {
 	const user = setupUser();
 	const copies: unknown[] = [];
@@ -96,7 +114,7 @@ function setup({
 			requests.push(String(input));
 			if (pathname === '/api/v1/capabilities')
 				return jsonOk({ integrations: { available: true }, data_browser: { available: data } });
-			if (pathname === '/api/v1/integrations/kinds') return jsonOk(kinds);
+			if (pathname === '/api/v1/integrations/kinds') return kindsResponse?.() ?? jsonOk(kinds);
 			if (pathname === '/api/v1/integrations/inventory') {
 				const index = Number(searchParams.get('cursor'));
 				const scoped = searchParams.has('project_id');
@@ -143,6 +161,62 @@ function setup({
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('excludes non-data and unknown kinds from the catalog and its filters', async () => {
+	const { user } = setup({
+		pages: [
+			[local],
+			[
+				{ ...css, projects: [project('b')] },
+				{ ...org, kind: 'unknown' },
+			],
+		],
+		managers: ['a', 'b'],
+	});
+	await screen.findByRole('link', { name: 'Open Data' });
+	expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+	expect(screen.queryByText('site-theme')).toBeNull();
+	await user.click(screen.getByRole('button', { name: 'All kinds Kind' }));
+	expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+		'All kinds',
+		'ClickHouse',
+	]);
+	await user.keyboard('{Escape}');
+	await user.click(screen.getByRole('button', { name: 'All projects Project filter' }));
+	expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+		'All projects',
+		'Research',
+	]);
+});
+
+it('preserves a hidden override when narrowing a partial scan to one project', async () => {
+	const { select } = setup({
+		partial: true,
+		pages: [[css]],
+		scopedRows: [
+			{ ...org, projects: [project('b', true)] },
+			{ ...css, name: org.name, enabled: false, projects: [project('b')] },
+		],
+	});
+	await screen.findByText('No connections found in the scanned projects.');
+	await select('All projects Project filter', 'Research (b)');
+	await screen.findByText('Blocked by disabled override', { selector: 'span' });
+	expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+});
+
+it('offers a retry instead of showing an unfiltered inventory when kinds fail to load', async () => {
+	let failed = true;
+	const { user } = setup({
+		pages: [[css, local]],
+		kindsResponse: () => (failed ? jsonError('INTERNAL_ERROR', 'unavailable') : jsonOk(kinds)),
+	});
+	const retry = await screen.findByRole('button', { name: 'Retry' });
+	expect(screen.queryByText('site-theme')).toBeNull();
+	failed = false;
+	await user.click(retry);
+	await screen.findByText('warehouse');
+	expect(screen.queryByText('site-theme')).toBeNull();
+});
 
 it('labels the page, heading and browser tab as Catalog', async () => {
 	setup();

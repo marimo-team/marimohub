@@ -98,15 +98,21 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 	const managed = useManagedProjects();
 	const invalidate = useInvalidate();
 	const managers = new Set(managed.isSuccess ? managed.data.map((p) => p.id) : []);
-	const connections = inventory.isSuccess ? inventory.data.connections : [];
 	const editors = new Set(editable.isSuccess ? editable.data.map((p) => p.id) : []);
-	const summaries = all.isSuccess ? all.data.connections : [];
+	const byKind = new Map(kinds.data?.map((k) => [k.kind, k]));
+	// Filter after summarizing because a non-data integration can shadow a data connection.
+	function dataConnections(scan: typeof all) {
+		return scan.isSuccess
+			? scan.data.connections.filter((c) => supportsIntegrationDataPage(byKind.get(c.kind)))
+			: [];
+	}
+	const summaries = dataConnections(all);
+	const connections = narrowScan ? dataConnections(scoped) : summaries;
 	const projects = projectOptions([
 		...summaries.flatMap((c) => c.projects),
 		...(partial && roster.isSuccess ? roster.data : []),
 	]);
 	const labels = new Map(projects.map((p) => [p.id, p.label]));
-	const byKind = new Map(kinds.data?.map((k) => [k.kind, k]));
 	const kindRows = narrowScan ? [...summaries, ...connections] : summaries;
 	const kindIds = new Set(kindRows.map((c) => c.kind));
 	if (kind) kindIds.add(kind);
@@ -170,24 +176,27 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 					Some connections could not be listed. {!project && 'Choose a project to narrow the scan.'}
 				</output>
 			)}
-			{(editable.isError || managed.isError || kinds.isError) && (
+			{(editable.isError || managed.isError) && (
 				<output>Some connection actions are unavailable.</output>
 			)}
-			{inventory.isError ? (
+			{inventory.isError || kinds.isError ? (
 				<EmptyState
 					message="Could not load connections."
 					action={
 						<Button
 							onPress={() => {
-								invalidate(projectKeys.list());
-								void inventory.refetch();
+								if (kinds.isError) void kinds.refetch();
+								if (inventory.isError) {
+									invalidate(projectKeys.list());
+									void inventory.refetch();
+								}
 							}}
 						>
 							Retry
 						</Button>
 					}
 				/>
-			) : inventory.isPending ? (
+			) : inventory.isPending || kinds.isPending ? (
 				<output>Loading connections…</output>
 			) : results.length === 0 ? (
 				<EmptyState
@@ -210,7 +219,7 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 					{results.map((c) => {
 						const catalog = byKind.get(c.kind);
 						const local = c.scope === 'project' ? c.projects[0] : undefined;
-						const data = dataAvailable && c.enabled && supportsIntegrationDataPage(catalog);
+						const data = dataAvailable && c.enabled;
 						const targets = c.projects.filter(
 							(p) =>
 								!p.shadowed &&
