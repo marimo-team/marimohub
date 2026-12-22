@@ -405,7 +405,7 @@ describe('ChatPage', () => {
 	});
 
 	describe('last conversation per tab', () => {
-		const STORAGE_KEY = 'marimohub.chat.last-conversation.sales';
+		const STORAGE_KEY = 'marimohub.chat.last-conversation.["user-1","sales"]';
 		const location = () => screen.getByTestId('location');
 		const blockStorage = (method: 'getItem' | 'setItem') =>
 			vi.spyOn(Storage.prototype, method).mockImplementation(() => {

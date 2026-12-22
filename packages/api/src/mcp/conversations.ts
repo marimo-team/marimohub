@@ -130,8 +130,9 @@ export function registerConversationTools(
 				};
 				switch (action.action) {
 					case 'list': {
-						const { conversations } = await listConversations(context);
+						const { conversations, models } = await listConversations(context);
 						return result({
+							models,
 							conversations: conversations.slice(action.offset, action.offset + action.limit),
 							total_conversations: conversations.length,
 							has_more: action.offset + action.limit < conversations.length,
@@ -164,6 +165,7 @@ export function registerConversationTools(
 						const { conversation } = await executeTurn({
 							...context,
 							cid: action.conversation,
+							model: action.model,
 							...(action.action === 'resume'
 								? { resume: true, acknowledgeUncertain: action.acknowledge_uncertain }
 								: { content: action.content, selections: action.selections }),

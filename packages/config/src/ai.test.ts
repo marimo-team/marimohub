@@ -37,6 +37,27 @@ function getConfigError(run: () => unknown): ConfigError {
 }
 
 describe('makeAi', () => {
+	const claude = bedrockEnv.MARIMOHUB_AI_MODEL;
+	const oss = 'openai.gpt-oss-120b-1:0';
+	it.each([
+		[claude, 'amazon-bedrock', oss, 'marimohub-managed-ai.chat'],
+		[oss, 'marimohub-managed-ai.chat', claude, 'amazon-bedrock'],
+	])(
+		'routes mixed Bedrock chat selections with %s as default',
+		(model, provider, alternate, alternateProvider) => {
+			const { ai } = makeAi({
+				...bedrockEnv,
+				MARIMOHUB_AI_MODEL: model,
+				MARIMOHUB_AI_ALLOWED_MODELS: alternate,
+			});
+			expect(ai!.languageModelFor!(alternate)).toMatchObject({
+				provider: alternateProvider,
+				modelId: alternate,
+			});
+			expect(ai!.languageModel).toMatchObject({ provider, modelId: model });
+		},
+	);
+
 	it.each([
 		{ env: bedrockEnv, model: bedrockEnv.MARIMOHUB_AI_MODEL, provider: 'amazon-bedrock' },
 		{ env: bedrockEnv, model: 'openai.gpt-oss-120b-1:0', provider: 'marimohub-managed-ai.chat' },

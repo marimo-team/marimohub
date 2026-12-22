@@ -16416,6 +16416,8 @@ export interface operations {
 									reason?: 'tool_limit' | 'context_limit' | 'interrupted' | 'stopped' | 'failed';
 								};
 							}[];
+							/** @description Selectable chat models, default first. */
+							models?: string[];
 						};
 					};
 				};
@@ -16650,6 +16652,7 @@ export interface operations {
 									}[];
 								}[];
 								excluded_mcp_servers?: string[];
+								model?: string;
 								working_notebook?: string;
 							};
 						};
@@ -16908,6 +16911,7 @@ export interface operations {
 									}[];
 								}[];
 								excluded_mcp_servers?: string[];
+								model?: string;
 								working_notebook?: string;
 							};
 						};
@@ -17269,6 +17273,7 @@ export interface operations {
 									}[];
 								}[];
 								excluded_mcp_servers?: string[];
+								model?: string;
 								working_notebook?: string;
 							};
 						};
@@ -17355,6 +17360,7 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					model?: string;
 					attachments?: {
 						name: string;
 						/** @enum {string} */
@@ -17554,6 +17560,7 @@ export interface operations {
 									}[];
 								}[];
 								excluded_mcp_servers?: string[];
+								model?: string;
 								working_notebook?: string;
 							};
 						};
@@ -17640,6 +17647,7 @@ export interface operations {
 		requestBody: {
 			content: {
 				'application/json': {
+					model?: string;
 					acknowledge_uncertain?: boolean;
 				};
 			};
@@ -17818,6 +17826,7 @@ export interface operations {
 									}[];
 								}[];
 								excluded_mcp_servers?: string[];
+								model?: string;
 								working_notebook?: string;
 							};
 						};
@@ -17962,6 +17971,7 @@ export interface operations {
 			content: {
 				'application/json':
 					| {
+							model?: string;
 							attachments?: {
 								name: string;
 								/** @enum {string} */
@@ -17988,9 +17998,10 @@ export interface operations {
 							resume?: false;
 					  }
 					| {
+							model?: string;
+							acknowledge_uncertain?: boolean;
 							/** @enum {boolean} */
 							resume: true;
-							acknowledge_uncertain?: boolean;
 					  };
 			};
 		};
@@ -18312,6 +18323,7 @@ export interface operations {
 									}[];
 								}[];
 								excluded_mcp_servers?: string[];
+								model?: string;
 								working_notebook?: string;
 							};
 						};

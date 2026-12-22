@@ -282,12 +282,14 @@ export const ConversationSchema = z.object({
 	continuation: ConversationContinuationSchema.optional(),
 	repositories: z.array(ChatRepositorySchema).max(CHAT_LIMITS.repositories).optional(),
 	excluded_mcp_servers: z.array(McpServerIdSchema).max(MAX_EXCLUDED_MCP_SERVERS).optional(),
+	model: z.string().optional(),
 	/** The notebook shown beside this conversation, when one is open. */
 	working_notebook: z.string().regex(NotebookId.regex).transform(NotebookId.parse).optional(),
 });
 export type Conversation = z.infer<typeof ConversationSchema>;
 
 export const ConversationSummarySchema = ConversationSchema.omit({
+	model: true,
 	repositories: true,
 	excluded_mcp_servers: true,
 	messages: true,

@@ -738,6 +738,13 @@
 						"required": false,
 						"value_type": "boolean",
 						"repeatable": false
+					},
+					{
+						"name": "model",
+						"cli_name": "model",
+						"required": false,
+						"value_type": "string",
+						"repeatable": false
 					}
 				]
 			},
@@ -786,6 +793,13 @@
 						"name": "content",
 						"cli_name": "content",
 						"required": true,
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "model",
+						"cli_name": "model",
+						"required": false,
 						"value_type": "string",
 						"repeatable": false
 					},

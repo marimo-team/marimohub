@@ -34,6 +34,7 @@ export const CreateConversationBody = z.object({
 
 export const SendMessageBody = z
 	.strictObject({
+		model: z.string().optional(),
 		attachments: ChatUploadsSchema.optional(),
 		selections: z.strictObject({ skills: ChatSkillPinsSchema }).optional(),
 		content: z.string().trim().max(CHAT_LIMITS.messageCharacters),
@@ -44,13 +45,14 @@ export const SendMessageBody = z
 	);
 
 export const ResumeConversationBody = z.strictObject({
+	model: z.string().optional(),
 	acknowledge_uncertain: z.boolean().optional(),
 });
 
 /** One streamed turn: a new message, or a resume of the saved task. */
 export const StreamTurnBody = z.union([
 	SendMessageBody.safeExtend({ resume: z.literal(false).optional() }),
-	z.strictObject({ resume: z.literal(true), acknowledge_uncertain: z.boolean().optional() }),
+	ResumeConversationBody.extend({ resume: z.literal(true) }),
 ]);
 
 export const UpdateConversationBody = z.union([

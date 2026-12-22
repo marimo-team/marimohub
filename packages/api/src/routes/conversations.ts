@@ -317,7 +317,13 @@ app.openapi(
 			200: jsonContent(
 				z.object({
 					success: z.literal(true),
-					data: z.object({ conversations: z.array(ConversationSummarySchema) }),
+					data: z.object({
+						conversations: z.array(ConversationSummarySchema),
+						models: z
+							.array(z.string())
+							.optional()
+							.describe('Selectable chat models, default first.'),
+					}),
 				}),
 				'Private project conversations, newest first',
 			),
@@ -443,6 +449,7 @@ app.openapi(
 				...context(c),
 				...c.req.valid('param'),
 				resume: true,
+				model: c.req.valid('json').model,
 				acknowledgeUncertain: c.req.valid('json').acknowledge_uncertain,
 			}),
 		),
@@ -474,6 +481,7 @@ app.openapi(
 		const turn = streamTurn({
 			...context(c),
 			...params,
+			model: body.model,
 			...(body.resume === true
 				? { resume: true, acknowledgeUncertain: body.acknowledge_uncertain }
 				: { content: body.content, attachments: body.attachments, selections: body.selections }),

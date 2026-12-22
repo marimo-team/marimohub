@@ -285,6 +285,8 @@ export interface AiProxyConfig {
 	tokenTtlSeconds?: Seconds;
 	/** Default inference model when no custom project chat runtime is configured. */
 	languageModel?: LanguageModel;
+	/** Builds an alternate inference model after chat validates the id. */
+	languageModelFor?: (id: string) => LanguageModel;
 	chatRuntime?: ChatRuntime;
 	/** Provider options sent with every chat call (reasoning settings and the like). */
 	chatProviderOptions?: NonNullable<ToolLoopAgentSettings['providerOptions']>;

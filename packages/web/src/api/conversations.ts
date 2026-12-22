@@ -44,11 +44,18 @@ export type ChatUIMessage = UIMessage<
 	{ permission: ConversationPermission; 'working-notebook': { notebook_id: string } }
 >;
 
-export const conversationKeys = {
-	list: (pid: string) => ['conversations', pid] as const,
-	detail: (pid: string, cid: string) => ['conversations', pid, cid] as const,
-	permissions: (pid: string) => ['chat-permissions', pid] as const,
-};
+export function conversationKeys(owner: string, pid: string, verified = true) {
+	const list = ['conversations', owner, pid] as const;
+	return {
+		owner,
+		verified,
+		pid,
+		list,
+		detail: (cid: string) => [...list, cid] as const,
+		permissions: ['chat-permissions', owner, pid] as const,
+	};
+}
+export type ConversationKeys = ReturnType<typeof conversationKeys>;
 
 export function isTurnPending(conversation: Pick<Conversation, 'pending'> | undefined): boolean {
 	return Boolean(conversation?.pending && Date.parse(conversation.pending.expires_at) > Date.now());
@@ -93,10 +100,24 @@ function streamUrl(pid: string, cid: string): string {
 	);
 }
 
+// ChatPage validates the owner on focus before re-enabling private queries.
+function privateChatQuery(keys: ConversationKeys, enabled = true) {
+	return {
+		enabled: keys.verified && enabled,
+		refetchOnWindowFocus: false,
+		staleTime: 0,
+		gcTime: 0,
+	};
+}
+
 export type ChatMcpServer = components['schemas']['ChatMcpServerSummary'];
-export function useChatMcpServers(pid: string, cid: string | null) {
-	return useQuery({
-		...catalogQuery(pid, 'chat-mcp-servers', cid),
+export function useChatMcpServers(keys: ConversationKeys, cid: string | null) {
+	const { pid } = keys;
+	const client = useQueryClient();
+	const { queryKey } = catalogQuery(pid, 'chat-mcp-servers', keys.owner, cid);
+	const catalog = useQuery({
+		queryKey,
+		...privateChatQuery(keys),
 		retry: false,
 		queryFn: ({ signal }) =>
 			apiData(
@@ -106,6 +127,8 @@ export function useChatMcpServers(pid: string, cid: string | null) {
 				}),
 			),
 	});
+	// Unlike refetch(), invalidation respects a disabled observer even if a save just finished.
+	return { catalog, refresh: () => client.invalidateQueries({ queryKey }) };
 }
 
 function catalogQuery(pid: string, ...parts: (string | boolean | null)[]) {
@@ -144,10 +167,11 @@ export function useChatSkill(pid: string, { ref, revision, access }: ChatSkillSu
 	});
 }
 
-export function useConversations(pid: string, options: { enabled?: boolean } = {}) {
+export function useConversations(keys: ConversationKeys, options: { enabled?: boolean } = {}) {
+	const { pid } = keys;
 	return useQuery({
-		queryKey: conversationKeys.list(pid),
-		enabled: options.enabled ?? true,
+		queryKey: keys.list,
+		...privateChatQuery(keys, options.enabled),
 		queryFn: ({ signal }) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/conversations', {
@@ -159,12 +183,14 @@ export function useConversations(pid: string, options: { enabled?: boolean } = {
 }
 
 export function useConversation(
-	pid: string,
+	keys: ConversationKeys,
 	cid: string | null,
 	options: { pollWhileSending?: boolean; suspendPolling?: boolean } = {},
 ) {
+	const { pid } = keys;
 	return useQuery({
-		queryKey: conversationKeys.detail(pid, cid ?? ''),
+		queryKey: keys.detail(cid ?? ''),
+		...privateChatQuery(keys, Boolean(cid)),
 		queryFn: ({ signal }) => {
 			if (!cid) throw new Error('Select a conversation first');
 			return apiData(
@@ -174,7 +200,6 @@ export function useConversation(
 				}),
 			);
 		},
-		enabled: Boolean(cid),
 		// While a turn runs elsewhere (another tab, another replica) the saved record
 		// is the only view of progress, so poll it; a live stream in this tab supersedes it.
 		refetchInterval: (query) => {
@@ -187,7 +212,8 @@ export function useConversation(
 }
 
 /** A finished turn may have changed anything in the project; refresh what this pid owns. */
-export async function refreshProject(client: QueryClient, pid: string, cid: string) {
+export async function refreshProject(client: QueryClient, keys: ConversationKeys, cid: string) {
+	const { pid } = keys;
 	await Promise.all([
 		client.invalidateQueries({
 			predicate: ({ queryKey }) =>
@@ -202,15 +228,14 @@ export async function refreshProject(client: QueryClient, pid: string, cid: stri
 				),
 		}),
 		client.invalidateQueries({ queryKey: projectKeys.list() }),
-		client.invalidateQueries({ queryKey: conversationKeys.list(pid), exact: true }),
-		client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid), exact: true }),
+		client.invalidateQueries({ queryKey: keys.list, exact: true }),
+		client.invalidateQueries({ queryKey: keys.detail(cid), exact: true }),
 	]);
 }
 
-function refreshConversation(client: QueryClient, pid: string, cid?: string) {
-	if (cid)
-		void client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid), exact: true });
-	void client.invalidateQueries({ queryKey: conversationKeys.list(pid), exact: true });
+function refreshConversation(client: QueryClient, keys: ConversationKeys, cid?: string) {
+	if (cid) void client.invalidateQueries({ queryKey: keys.detail(cid), exact: true });
+	void client.invalidateQueries({ queryKey: keys.list, exact: true });
 }
 
 type BrowseBody =
@@ -226,8 +251,9 @@ export function browseRepository(pid: string, body: BrowseBody, signal: AbortSig
 	);
 }
 
-export function useCreateConversation(pid: string) {
+export function useCreateConversation(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
 		mutationFn: async (input: string | CreateConversationBody) => {
@@ -237,15 +263,16 @@ export function useCreateConversation(pid: string) {
 					body: typeof input === 'string' ? { title: input.slice(0, 120) } : input,
 				}),
 			);
-			client.setQueryData(conversationKeys.detail(pid, result.conversation.id), result);
+			client.setQueryData(keys.detail(result.conversation.id), result);
 			return result;
 		},
-		onSuccess: () => refreshConversation(client, pid),
+		onSuccess: () => refreshConversation(client, keys),
 	});
 }
 
-export function useDeleteConversation(pid: string) {
+export function useDeleteConversation(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
 		mutationFn: (cid: string) =>
@@ -255,14 +282,15 @@ export function useDeleteConversation(pid: string) {
 				}),
 			),
 		onSuccess: async (_result, cid) => {
-			client.removeQueries({ queryKey: conversationKeys.detail(pid, cid), exact: true });
-			await client.invalidateQueries({ queryKey: conversationKeys.list(pid), exact: true });
+			client.removeQueries({ queryKey: keys.detail(cid), exact: true });
+			await client.invalidateQueries({ queryKey: keys.list, exact: true });
 		},
 	});
 }
 
-export function useStopConversation(pid: string) {
+export function useStopConversation(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
 		mutationFn: (cid: string) =>
@@ -271,14 +299,15 @@ export function useStopConversation(pid: string) {
 					params: { path: { pid, cid } },
 				}),
 			),
-		onSuccess: (_result, cid) => refreshConversation(client, pid, cid),
+		onSuccess: (_result, cid) => refreshConversation(client, keys, cid),
 	});
 }
 
 export type ChatRating = NonNullable<ConversationMessage['metadata']['rating']>;
 
-export function useRateMessage(pid: string) {
+export function useRateMessage(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		mutationFn: ({ cid, mid, rating }: { cid: string; mid: string; rating: ChatRating | null }) =>
 			apiData(
@@ -288,12 +317,13 @@ export function useRateMessage(pid: string) {
 				}),
 			),
 		onSuccess: (_result, { cid }) =>
-			client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid), exact: true }),
+			client.invalidateQueries({ queryKey: keys.detail(cid), exact: true }),
 	});
 }
 
-export function useUpdateConversation(pid: string) {
+export function useUpdateConversation(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
 		mutationFn: ({ cid, ...body }: { cid: string } & UpdateConversationBody) =>
@@ -304,13 +334,14 @@ export function useUpdateConversation(pid: string) {
 				}),
 			),
 		onSuccess: (result, input) => {
-			client.setQueryData(conversationKeys.detail(pid, input.cid), result);
+			client.setQueryData(keys.detail(input.cid), result);
 		},
 	});
 }
 
-export function useDismissContinuation(pid: string) {
+export function useDismissContinuation(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		meta: { suppressErrorToast: true },
 		mutationFn: (cid: string) =>
@@ -320,14 +351,15 @@ export function useDismissContinuation(pid: string) {
 				}),
 			),
 		onSuccess: (result, cid) => {
-			client.setQueryData(conversationKeys.detail(pid, cid), result);
-			refreshConversation(client, pid);
+			client.setQueryData(keys.detail(cid), result);
+			refreshConversation(client, keys);
 		},
 	});
 }
 
-export function useDecidePermission(pid: string) {
+export function useDecidePermission(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		mutationFn: (input: { cid: string; rid: string; decision: PermissionDecision }) => {
 			const { cid, rid, decision } = input;
@@ -340,16 +372,18 @@ export function useDecidePermission(pid: string) {
 			);
 		},
 		onSuccess: (_result, input) => {
-			refreshConversation(client, pid, input.cid);
+			refreshConversation(client, keys, input.cid);
 			if (input.decision === 'always')
-				void client.invalidateQueries({ queryKey: conversationKeys.permissions(pid), exact: true });
+				void client.invalidateQueries({ queryKey: keys.permissions, exact: true });
 		},
 	});
 }
 
-export function useChatPermissions(pid: string) {
+export function useChatPermissions(keys: ConversationKeys) {
+	const { pid } = keys;
 	return useQuery({
-		queryKey: conversationKeys.permissions(pid),
+		queryKey: keys.permissions,
+		...privateChatQuery(keys),
 		queryFn: ({ signal }) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/chat-permissions', {
@@ -360,8 +394,9 @@ export function useChatPermissions(pid: string) {
 	});
 }
 
-export function useRevokeChatPermission(pid: string) {
+export function useRevokeChatPermission(keys: ConversationKeys) {
 	const client = useQueryClient();
+	const { pid } = keys;
 	return useMutation({
 		mutationFn: (grant_id: string) =>
 			apiData(
@@ -369,7 +404,7 @@ export function useRevokeChatPermission(pid: string) {
 					params: { path: { pid, grant_id } },
 				}),
 			),
-		onSuccess: () => client.invalidateQueries({ queryKey: conversationKeys.permissions(pid) }),
+		onSuccess: () => client.invalidateQueries({ queryKey: keys.permissions }),
 	});
 }
 
@@ -531,7 +566,7 @@ export function useConversationChat(
 	}, [savedId, client, pid]);
 	const { sendMessage } = helpers;
 	const send = useCallback(
-		async ({ text: content, attachments: filesToSend, skills }: ChatDraft) => {
+		async ({ text: content, attachments: filesToSend, skills, model }: ChatDraft) => {
 			const attachments = filesToSend.map((file) => file.upload);
 			if (active) active.failed = false;
 			const files = attachments.map((file) => ({
@@ -551,6 +586,7 @@ export function useConversationChat(
 				{
 					body: {
 						content,
+						model,
 						...(skills.length > 0 && { selections: { skills } }),
 						...(attachments.length > 0 && { attachments }),
 					} satisfies TurnBody,
@@ -561,11 +597,17 @@ export function useConversationChat(
 		[active, sendMessage],
 	);
 	const resume = useCallback(
-		async (acknowledgeUncertain: boolean) => {
+		async (acknowledgeUncertain: boolean, model?: string) => {
 			if (active) active.failed = false;
 			await sendMessage(
 				{ text: 'Continue the interrupted task.' },
-				{ body: { resume: true, acknowledge_uncertain: acknowledgeUncertain } satisfies TurnBody },
+				{
+					body: {
+						resume: true,
+						model,
+						acknowledge_uncertain: acknowledgeUncertain,
+					} satisfies TurnBody,
+				},
 			);
 			return !(active?.failed ?? false);
 		},

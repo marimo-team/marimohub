@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react';
 import { Pencil, Plus, RefreshCw } from 'lucide-react';
 import { useChatMcpServers } from '@/api/conversations';
-import type { ChatMcpServer } from '@/api/conversations';
+import type { ChatMcpServer, ConversationKeys } from '@/api/conversations';
 import { Button, IconButton } from '@/components/ui';
 import { ContextPicker } from './ContextPicker';
 
@@ -10,7 +10,7 @@ const Editor = lazy(async () => ({
 }));
 
 interface McpPickerProps {
-	pid: string;
+	keys: ConversationKeys;
 	cid: string | null;
 	creating: boolean;
 	onClose: () => void;
@@ -24,18 +24,19 @@ function serverLabel(server: ChatMcpServer) {
 	return `${scope} · ${server.tools.length > 0 ? 'Limited' : 'Unavailable'}`;
 }
 
-export function McpPicker({ pid, cid, creating, onClose, onChange }: McpPickerProps) {
-	const catalog = useChatMcpServers(pid, cid);
+export function McpPicker({ keys, cid, creating, onClose, onChange }: McpPickerProps) {
+	const { catalog, refresh } = useChatMcpServers(keys, cid);
 	const [editing, setEditing] = useState<ChatMcpServer | 'new'>();
 	const [save, setSave] = useState<'idle' | 'saving' | 'failed'>('idle');
 	const saving = save === 'saving';
+	const disabled = saving || !keys.verified;
 	const servers = catalog.data?.servers ?? [];
 	const toggle = async (server: ChatMcpServer) => {
 		setSave('saving');
 		try {
 			await onChange(server.id, !server.excluded);
 			setSave('idle');
-			if (cid) void catalog.refetch();
+			if (cid) void refresh();
 		} catch {
 			setSave('failed');
 		}
@@ -45,7 +46,12 @@ export function McpPicker({ pid, cid, creating, onClose, onChange }: McpPickerPr
 			<div className="flex flex-wrap items-center gap-2">
 				<h3 className="mr-auto font-semibold wrap-anywhere">{server.name}</h3>
 				{server.can_manage && (
-					<Button size="sm" variant="ghost" isDisabled={saving} onPress={() => setEditing(server)}>
+					<Button
+						size="sm"
+						variant="ghost"
+						isDisabled={disabled}
+						onPress={() => setEditing(server)}
+					>
 						<Pencil className="size-3.5" aria-hidden />
 						Edit server
 					</Button>
@@ -53,6 +59,7 @@ export function McpPicker({ pid, cid, creating, onClose, onChange }: McpPickerPr
 				<Button
 					size="sm"
 					className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+					isDisabled={!keys.verified}
 					isPending={creating || saving || catalog.isFetching}
 					onPress={() => void toggle(server)}
 				>
@@ -130,13 +137,13 @@ export function McpPicker({ pid, cid, creating, onClose, onChange }: McpPickerPr
 							</span>
 							<IconButton
 								label="Refresh MCP servers"
-								isDisabled={catalog.isFetching || saving}
-								onPress={() => void catalog.refetch()}
+								isDisabled={disabled || catalog.isFetching}
+								onPress={() => void refresh()}
 							>
 								<RefreshCw className="size-4" />
 							</IconButton>
 							{!catalog.isError && catalog.data?.can_create && (
-								<Button size="sm" isDisabled={saving} onPress={() => setEditing('new')}>
+								<Button size="sm" isDisabled={disabled} onPress={() => setEditing('new')}>
 									<Plus className="size-4" aria-hidden />
 									Add server
 								</Button>
@@ -148,7 +155,8 @@ export function McpPicker({ pid, cid, creating, onClose, onChange }: McpPickerPr
 			{editing && (
 				<Suspense fallback={null}>
 					<Editor
-						scope={editing !== 'new' && editing.scope === 'org' ? 'org' : { pid }}
+						scope={editing !== 'new' && editing.scope === 'org' ? 'org' : { pid: keys.pid }}
+						isDisabled={!keys.verified}
 						kind="mcp_server"
 						entryId={editing === 'new' ? undefined : editing.id}
 						onClose={() => setEditing(undefined)}

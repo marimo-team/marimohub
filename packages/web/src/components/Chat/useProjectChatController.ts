@@ -7,7 +7,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
-	conversationKeys,
 	toUIMessages,
 	useConversations,
 	useCreateConversation,
@@ -20,6 +19,7 @@ import type {
 	AddRepository,
 	ChatRepository,
 	ChatSkillPin,
+	ConversationKeys,
 	ConversationSummary,
 	PermissionDecision,
 } from '@/api/conversations';
@@ -31,7 +31,7 @@ import { useProjectChatSession } from './useProjectChatSession';
 
 const PANE_WIDTH_KEY = 'marimohub.chat.notebook-pane-width';
 
-function hasDraft({ text, skills, attachments }: ChatDraft) {
+function hasDraftContent({ text, skills, attachments }: ChatDraft) {
 	return Boolean(text || skills.length > 0 || attachments.length > 0);
 }
 
@@ -44,7 +44,8 @@ function storedPaneWidth(): number {
 	}
 }
 
-export function useProjectChatController(pid: string) {
+export function useProjectChatController(keys: ConversationKeys) {
+	const { pid, owner } = keys;
 	const [projectQuery, notebooksQuery] = useProjectContentQueries(pid, {});
 	const project = projectQuery.data;
 	const { data: capabilities } = useCapabilitiesQuery();
@@ -53,12 +54,12 @@ export function useProjectChatController(pid: string) {
 	const cid = params.get('conversation');
 	// The page redirects once capabilities report chat unavailable; until they
 	// load, the list request would be a guaranteed 404 on such deployments.
-	const list = useConversations(pid, { enabled: capabilities?.chat.available === true });
-	const create = useCreateConversation(pid);
-	const remove = useDeleteConversation(pid);
-	const decide = useDecidePermission(pid);
-	const update = useUpdateConversation(pid);
-	const dismiss = useDismissContinuation(pid);
+	const list = useConversations(keys, { enabled: capabilities?.chat.available === true });
+	const create = useCreateConversation(keys);
+	const remove = useDeleteConversation(keys);
+	const decide = useDecidePermission(keys);
+	const update = useUpdateConversation(keys);
+	const dismiss = useDismissContinuation(keys);
 	const [messageDraft, setMessage] = useState<ChatDraft & { review?: ReadonlySet<ChatSkillPin> }>(
 		emptyDraft,
 	);
@@ -108,26 +109,31 @@ export function useProjectChatController(pid: string) {
 		else next.set(key, value);
 		setParams(next, { replace });
 	};
-	const draftOccupied = reading || hasDraft(messageDraft);
-	const occupied = useRef(draftOccupied);
+	const draftOccupied = reading || hasDraftContent(messageDraft);
+	const blockAutoRestore = draftOccupied || messageDraft.model !== undefined;
+	const occupied = useRef(blockAutoRestore);
 	useLayoutEffect(() => {
-		occupied.current = draftOccupied;
-	}, [draftOccupied]);
+		occupied.current = blockAutoRestore;
+	}, [blockAutoRestore]);
 	const restoreDraft = (message: ChatDraft) => {
 		if (occupied.current || fileRead.current) return false;
 		setMessage(message);
 		return true;
 	};
-	const chat = useProjectChatSession(pid, cid, create.isPending || update.isPending, {
+	const chat = useProjectChatSession(keys, cid, create.isPending || update.isPending, {
 		onRestore: restoreDraft,
 		onError: setError,
 		onWorkingNotebook: () => {
-			if (cid) void client.invalidateQueries({ queryKey: conversationKeys.detail(pid, cid) });
+			if (cid) void client.invalidateQueries({ queryKey: keys.detail(cid) });
 			if (params.get('notebook') === '0') setParam('notebook', null, true);
 		},
 	});
 	const { detail, messages, queue, busy, canSend, canQueue } = chat;
 	const conversation = detail.data?.conversation;
+	const models = list.data?.models;
+	const selected = messageDraft.model ?? chat.pendingModel ?? conversation?.model;
+	const model = selected && models?.includes(selected) ? selected : models?.[0];
+	const setModel = (model: string | undefined) => setMessage((current) => ({ ...current, model }));
 	const inspect = params.get('inspect');
 	// Until the live session has seeded its store, the saved record is the transcript.
 	const transcript =
@@ -153,12 +159,13 @@ export function useProjectChatController(pid: string) {
 		if (restored.current) return;
 		restored.current = true;
 		if (cid) return;
-		const remembered = lastConversation.recall(pid);
+		const remembered = lastConversation.recall(owner, pid);
 		if (remembered) setParams({ conversation: remembered }, { replace: true });
-	}, [cid, pid, setParams]);
+	}, [cid, owner, pid, setParams]);
 	useEffect(() => {
-		lastConversation.remember(pid, detail.isError ? null : cid);
-	}, [pid, cid, detail.isError]);
+		if (!cid || detail.isError || conversation?.id === cid)
+			lastConversation.remember(owner, pid, detail.isError ? null : cid);
+	}, [owner, pid, cid, conversation?.id, detail.isError]);
 	useEffect(() => {
 		alignTranscript();
 	}, [cid, messages, busy, alignTranscript]);
@@ -223,7 +230,13 @@ export function useProjectChatController(pid: string) {
 		});
 	};
 	const submit = async () => {
-		const message = { text: draft.trim(), attachments, skills };
+		const message = {
+			text: draft.trim(),
+			attachments,
+			skills,
+			// An untouched picker inherits the current server choice, even if this tab is stale.
+			model: messageDraft.model ?? (canQueue ? chat.pendingModel : undefined),
+		};
 		if ((!message.text && attachments.length === 0) || !canSubmit || fileRead.current) return;
 		clearDraft();
 		setError(null);
@@ -254,7 +267,8 @@ export function useProjectChatController(pid: string) {
 		if (!cid) return false;
 		setError(null);
 		try {
-			return await chat.resume(cid, acknowledgeUncertain);
+			setModel(undefined);
+			return await chat.resume(cid, acknowledgeUncertain, messageDraft.model);
 		} catch (cause) {
 			report(cause, 'Could not continue this task.');
 			return false;
@@ -363,6 +377,7 @@ export function useProjectChatController(pid: string) {
 		latestWriting,
 		draft,
 		setDraft,
+		modelPicker: models && models.length > 1 && model ? { models, model, setModel } : undefined,
 		skills,
 		review,
 		skillsSaved: (saved: SavedSkills, refs: ReadonlySet<string>) => {
@@ -454,7 +469,9 @@ export function useProjectChatController(pid: string) {
 		failed: chat.failed,
 		draftOccupied,
 		restore: (item: (typeof chat.failed)[number]) => {
-			if (item.recovery !== 'restore' || item.cid !== cid || !restoreDraft(item.draft)) return;
+			if (item.recovery !== 'restore' || item.cid !== cid || draftOccupied || fileRead.current)
+				return;
+			setMessage({ ...item.draft, model: messageDraft.model ?? item.draft.model });
 			chat.removeQueued(item.id);
 			setError(null);
 			composer.current?.focus();

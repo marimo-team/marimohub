@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import { agentContext } from '../../../../core/src/services/integrations/kinds/agentContext';
 import { mcpServer } from '../../../../core/src/services/integrations/kinds/mcpServer';
@@ -7,6 +7,7 @@ import { jsonOk, jsonError } from '@/test/render';
 import {
 	deferred,
 	installChatPageHooks,
+	refocusChat,
 	record,
 	saved,
 	setup,
@@ -195,7 +196,9 @@ it.each(['new', 'project', 'org'] as const)(
 		};
 		const config = { url: 'https://tools.example/mcp', allowed_tools: [{ name: 'lookup' }] };
 		const requests: Request[] = [];
+		const me = vi.fn<() => Response | Promise<Response>>(() => jsonOk({ id: 'alice' }));
 		const { user, writes } = setup({
+			userResponse: me,
 			route: saved,
 			mcpResponse: () =>
 				jsonOk({
@@ -219,7 +222,15 @@ it.each(['new', 'project', 'org'] as const)(
 		const click = async (name: string) => user.click(await screen.findByRole('button', { name }));
 		if (mode === 'new') {
 			await click('Add server');
-			await user.type(await screen.findByLabelText('Name'), 'research');
+			const name = await screen.findByLabelText('Name');
+			await user.type(name, 'research');
+			const identity = deferred<Response>();
+			me.mockReturnValueOnce(identity.promise);
+			await refocusChat();
+			await waitFor(() => expect(name.closest('[inert]')).not.toBeNull());
+			identity.resolve(jsonOk({ id: 'alice' }));
+			await waitFor(() => expect(name.closest('[inert]')).toBeNull());
+			expect(name).toHaveValue('research');
 			await user.type(screen.getByLabelText(/^Url/i), config.url);
 			await click('Add integration');
 		} else {
@@ -309,4 +320,47 @@ it('drops stale management actions after losing access and recovers from an empt
 	await user.click(refresh);
 	expect(await screen.findByText('No MCP servers are enabled for this project.')).toBeVisible();
 	expect(screen.queryByRole('button', { name: 'Add server' })).toBeNull();
+});
+
+it('pauses manual and post-save refreshes and edits until the account is verified', async () => {
+	const identity = deferred<Response>();
+	const patch = deferred<Response>();
+	const me = vi.fn<() => Response | Promise<Response>>(() => jsonOk({ id: 'alice' }));
+	const servers = vi.fn(() =>
+		jsonOk({ can_create: true, servers: [{ ...catalog, can_manage: true }] }),
+	);
+	const { user, writes } = setup({
+		route: saved,
+		userResponse: me,
+		mcpResponse: servers,
+		patchResponse: () => patch.promise,
+	});
+	await screen.findByText('Persisted project findings');
+	await openPicker(user);
+	await user.click(await screen.findByRole('option', { name: /catalog/ }));
+	const button = (name: string) => screen.getByRole('button', { name });
+	const toggle = button('Exclude from this chat');
+	await user.click(toggle);
+	await waitFor(() => expect(writes).toHaveLength(1));
+	me.mockReturnValueOnce(identity.promise);
+	await refocusChat();
+	await waitFor(() => expect(toggle).toBeDisabled());
+	patch.resolve(jsonOk({ conversation: record }));
+	await waitFor(() => expect(button('Close')).toBeEnabled());
+	for (const control of [
+		button('Refresh MCP servers'),
+		button('Edit server'),
+		button('Add server'),
+		toggle,
+	]) {
+		expect(control).toBeDisabled();
+		await user.click(control);
+	}
+	expect(servers).toHaveBeenCalledOnce();
+	expect(writes).toHaveLength(1);
+	identity.resolve(jsonOk({ id: 'alice' }));
+	await waitFor(() => expect(button('Refresh MCP servers')).toBeEnabled());
+	expect(button('Edit server')).toBeEnabled();
+	expect(toggle).toBeEnabled();
+	expect(servers).toHaveBeenCalledTimes(2);
 });

@@ -106,6 +106,43 @@ describe('project_conversations MCP tool', () => {
 		expect(gone.structuredContent).toMatchObject({ code: 'NOT_FOUND' });
 	});
 
+	it('lists model choices and applies overrides on send and resume', async () => {
+		const api = createTestApi({
+			deps: chatAi(chatModel(textStream('Default reply')), {
+				allowedModels: ['fast', 'fast'],
+				languageModelFor: () => chatModel(textStream('Fast reply', 'length')),
+			}),
+		});
+		const project = await expectOk(
+			await api.request('POST', '/projects', { name: 'Sales', description: '' }),
+			'projects.create',
+			201,
+		);
+		const issued = await api.deps.services.tokens.create({ name: 'chat' }, ACTOR);
+		const caller = await api.deps.services.tokens.verify(issued.token);
+		if (!caller) throw new Error('Expected active PAT');
+		const client = await connectWithChat(api.deps, caller);
+		async function call(request: Record<string, unknown>) {
+			const reply = await client.callTool({
+				name: 'project_conversations',
+				arguments: { project: project.id, request },
+			});
+			expect(reply.isError).not.toBe(true);
+			return reply.structuredContent;
+		}
+		expect(await call({ action: 'list' })).toMatchObject({ models: ['configured-model', 'fast'] });
+		const { conversation } = await expectOk(
+			await api.request('POST', `/projects/${project.id}/conversations`, {}),
+			'conversations.create',
+		);
+		expect(
+			await call({ action: 'send', conversation: conversation.id, content: 'Hi', model: 'fast' }),
+		).toMatchObject({ message: { text: expect.stringContaining('Fast reply') } });
+		expect(
+			await call({ action: 'resume', conversation: conversation.id, model: 'configured-model' }),
+		).toMatchObject({ message: { text: 'Default reply' } });
+	});
+
 	it('refuses machine identities', async () => {
 		const deps = makeTestDeps(new MemoryBucket(), chatAi(chatModel(textStream('hi'))));
 		const machine = { ...principal, credential: { kind: 'service-account' as const } };

@@ -82,6 +82,7 @@ export type TurnCheckpoint =
 
 /** What a turn runner receives while it owns the claimed turn. */
 export interface TurnContext {
+	model?: string;
 	assistantMessageId: string;
 	resumeMessageId?: string;
 	selections?: ConversationSelections;
@@ -123,6 +124,7 @@ const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
 
 interface ResumeOptions {
+	resolveModel?: (saved: string | undefined) => string | undefined;
 	authorizeRepositories?: (pins: readonly ChatRepositorySelection[]) => Promise<void>;
 	selections?: ConversationSelections;
 	acknowledgeUncertain?: boolean;
@@ -838,6 +840,7 @@ export class ConversationService {
 		const assistantId = ulid();
 		const claimed: StoredConversation = StoredConversationSchema.parse({
 			...previous,
+			model: options.resolveModel ? options.resolveModel(previous.model) : previous.model,
 			title:
 				previous.messages.length === 0 && (previous.auto_title ?? previous.title === DEFAULT_TITLE)
 					? content.trim().slice(0, 120) || 'Chat with attachments'
@@ -1093,6 +1096,7 @@ export class ConversationService {
 		}, this.stopPollMs);
 		try {
 			const parts = await complete(claimed.messages.slice(0, -1), {
+				model: claimed.model,
 				assistantMessageId: assistantId,
 				selections: turnSelections,
 				...(options.resume

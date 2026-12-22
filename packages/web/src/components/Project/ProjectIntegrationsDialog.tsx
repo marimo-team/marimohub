@@ -1155,6 +1155,7 @@ function CopyView({
 }
 
 interface FocusedEditorProps {
+	isDisabled?: boolean;
 	scope: IntegrationsScope;
 	kind: string;
 	entryId?: string;
@@ -1169,7 +1170,7 @@ export function FocusedIntegrationEditor(props: FocusedEditorProps) {
 	);
 }
 
-function FocusedEditorDialog({ scope, kind, entryId, onClose }: FocusedEditorProps) {
+function FocusedEditorDialog({ scope, kind, entryId, onClose, isDisabled }: FocusedEditorProps) {
 	const guard = useIntegrationGuard();
 	const kinds = useIntegrationKindsQuery(true);
 	const entries = useIntegrationsQuery(scope, !!entryId);
@@ -1202,7 +1203,7 @@ function FocusedEditorDialog({ scope, kind, entryId, onClose }: FocusedEditorPro
 			) : unavailable ? (
 				<p role="alert">This integration is unavailable.</p>
 			) : (
-				<div className="text-sm">
+				<div className="text-sm" inert={isDisabled}>
 					<IntegrationEditor scope={scope} kind={descriptor} entry={entry} onDone={close} />
 				</div>
 			)}

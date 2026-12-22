@@ -1,9 +1,10 @@
+import type { ConversationKeys } from '@/api/conversations';
 import type { ChatDraft } from '@/lib/chatFiles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import {
 	chatRejection,
-	conversationKeys,
 	isTurnPending,
 	refreshProject,
 	useConversation,
@@ -15,6 +16,10 @@ type Submission = { cid: string; draft: ChatDraft; previousUserMessageId?: strin
 type Recovery = 'retry' | 'restore';
 type QueuedMessage = { id: string; cid: string | null; draft: ChatDraft; recovery?: Recovery };
 
+function snapshotTime(client: QueryClient, keys: ConversationKeys, cid: string) {
+	return client.getQueryState(keys.detail(cid))?.dataUpdatedAt ?? 0;
+}
+
 /**
  * Joins the saved record and the live AI SDK session for one conversation. The
  * SDK store is the source of truth while this tab streams; the record takes over
@@ -22,7 +27,7 @@ type QueuedMessage = { id: string; cid: string | null; draft: ChatDraft; recover
  * output or resurrects an already-finished turn.
  */
 export function useProjectChatSession(
-	pid: string,
+	keys: ConversationKeys,
 	cid: string | null,
 	contextPending: boolean,
 	callbacks: {
@@ -31,9 +36,14 @@ export function useProjectChatSession(
 		onWorkingNotebook?: (notebookId: string) => void;
 	},
 ) {
+	const { pid } = keys;
 	const client = useQueryClient();
 	const sending = useRef<Submission | null>(null);
-	const [localTurn, setLocalTurn] = useState<{ cid: string; baseline: number } | null>(null);
+	const [localTurn, setLocalTurn] = useState<{
+		cid: string;
+		baseline: number;
+		model?: string;
+	} | null>(null);
 	// Browser history can change cid without select(). Never dispatch another chat's draft.
 	const [queue, setQueue] = useState<QueuedMessage[]>([]);
 	const visible = useMemo(() => queue.filter((item) => item.cid === cid), [queue, cid]);
@@ -54,7 +64,7 @@ export function useProjectChatSession(
 	);
 	const interrupted = useRef<(Submission & { assistantId?: string }) | null>(null);
 	const [live, setLive] = useState(false);
-	const detail = useConversation(pid, cid, {
+	const detail = useConversation(keys, cid, {
 		pollWhileSending: contextPending,
 		suspendPolling: live,
 	});
@@ -66,6 +76,7 @@ export function useProjectChatSession(
 	// A finished stream can precede both the refreshed record and release of its claim.
 	const awaitingSnapshot =
 		localTurn?.cid === cid && (detail.dataUpdatedAt <= localTurn.baseline || recordPending);
+	if (localTurn && !awaitingSnapshot) setLocalTurn(null);
 	const chat = useConversationChat(
 		pid,
 		conversation?.id === cid ? conversation : undefined,
@@ -73,10 +84,13 @@ export function useProjectChatSession(
 			onFinish: (finishedCid) => {
 				// Also for a re-attached stream: the record still shows the turn as
 				// pending, so hold the live result until a newer snapshot arrives.
-				const baseline =
-					client.getQueryState(conversationKeys.detail(pid, finishedCid))?.dataUpdatedAt ?? 0;
-				setLocalTurn({ cid: finishedCid, baseline });
-				void refreshProject(client, pid, finishedCid);
+				const baseline = snapshotTime(client, keys, finishedCid);
+				setLocalTurn((turn) => ({
+					cid: finishedCid,
+					baseline,
+					model: turn?.cid === finishedCid ? turn.model : undefined,
+				}));
+				void refreshProject(client, keys, finishedCid);
 			},
 			onError: (error, fromCid, assistantId) => {
 				if (fromCid !== cid) return;
@@ -101,9 +115,10 @@ export function useProjectChatSession(
 	useEffect(() => {
 		setLive(chat.live);
 	}, [chat.live]);
-	const stop = useStopConversation(pid);
+	const stop = useStopConversation(keys);
 	const busy = chat.live || contextPending || recordPending || awaitingSnapshot;
-	const conversationReady = !detail.isError && (!cid || (!detail.isPending && chat.ready));
+	const conversationReady =
+		keys.verified && !detail.isError && (!cid || (!detail.isPending && chat.ready));
 	const canSend = !busy && conversationReady;
 	const canQueue = !contextPending && chat.live && Boolean(cid) && conversationReady;
 	useEffect(() => {
@@ -123,10 +138,7 @@ export function useProjectChatSession(
 	const { send: sendMessage } = chat;
 	const send = useCallback(
 		async (id: string, draft: ChatDraft) => {
-			setLocalTurn({
-				cid: id,
-				baseline: client.getQueryState(conversationKeys.detail(pid, id))?.dataUpdatedAt ?? 0,
-			});
+			setLocalTurn({ cid: id, model: draft.model, baseline: snapshotTime(client, keys, id) });
 			const submission = { cid: id, draft, previousUserMessageId: lastUserMessageId };
 			sending.current = submission;
 			try {
@@ -135,7 +147,7 @@ export function useProjectChatSession(
 				if (sending.current === submission) sending.current = null;
 			}
 		},
-		[client, pid, sendMessage, lastUserMessageId],
+		[client, keys, sendMessage, lastUserMessageId],
 	);
 	const dispatch = useCallback(
 		(item: QueuedMessage) => {
@@ -159,6 +171,9 @@ export function useProjectChatSession(
 		canSend,
 		canQueue,
 		queue: queued,
+		pendingModel:
+			queued.at(-1)?.draft.model ??
+			(awaitingSnapshot && !recordPending ? localTurn.model : undefined),
 		failed: visible.filter((item) => item.recovery),
 		retry: dispatch,
 		clearQueue: () => setQueue([]),
@@ -170,13 +185,10 @@ export function useProjectChatSession(
 		enqueue,
 		removeQueued: (id: string) => setQueue((current) => current.filter((item) => item.id !== id)),
 		send,
-		resume(id: string, acknowledgeUncertain: boolean) {
-			setLocalTurn({
-				cid: id,
-				baseline: client.getQueryState(conversationKeys.detail(pid, id))?.dataUpdatedAt ?? 0,
-			});
+		resume(id: string, acknowledgeUncertain: boolean, model?: string) {
+			setLocalTurn({ cid: id, model, baseline: snapshotTime(client, keys, id) });
 			sending.current = null;
-			return chat.resume(acknowledgeUncertain);
+			return chat.resume(acknowledgeUncertain, model);
 		},
 		async stop() {
 			if (!cid) return;
