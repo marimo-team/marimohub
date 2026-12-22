@@ -7,8 +7,9 @@ import {
 	paths,
 	ProjectId,
 	ProjectIntegrationsStore,
+	ResourceExhaustedError,
 } from '@marimo-hub/core';
-import type { IntegrationsStoreOptions, UserId } from '@marimo-hub/core';
+import type { IntegrationProbe, IntegrationsStoreOptions, UserId } from '@marimo-hub/core';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { ACTOR, uid } from '@marimo-hub/core/testing';
 
@@ -48,6 +49,17 @@ describe('Integrations routes', () => {
 			201,
 		);
 		return data.id;
+	}
+
+	async function createProjectWithManagers(...managers: UserId[]) {
+		const pid = await createProject();
+		for (const user_id of managers) {
+			await expectOk(
+				await request('POST', `/projects/${pid}/members`, { user_id, role: 'manager' }),
+				201,
+			);
+		}
+		return pid;
 	}
 
 	async function createPg(pid: string, name = 'prod') {
@@ -697,6 +709,107 @@ describe('Integrations routes', () => {
 		);
 	});
 
+	const snowflakeConfig = {
+		account: 'org-account',
+		user: 'svc',
+		auth: { method: 'oauth', token: 'fixture-token' },
+	};
+	const snowflakeDraft = {
+		source: 'draft',
+		kind: 'snowflake',
+		config: { ...snowflakeConfig, role: 'reader', database: 'analytics' },
+	};
+
+	function snowflakeFetch() {
+		return vi.fn<IntegrationProbe['fetch']>(async (_url, init) => {
+			const denied = init?.headers?.['X-Snowflake-Role'] === 'DENIED';
+			return {
+				ok: !denied,
+				status: denied ? 403 : 200,
+				headers: { 'content-type': 'application/json' },
+				json: async () => [{ name: 'ANALYTICS' }],
+			};
+		});
+	}
+
+	function requestWithProbe(fetch: IntegrationProbe['fetch'], userId = ACTOR) {
+		return createTestApi({
+			bucket,
+			userId,
+			deps: integrationsDeps(bucket, { probe: { fetch, connect: vi.fn() } }),
+		}).request;
+	}
+
+	it('advertises Snowflake testing only with a probe and reports the OAuth scope', async () => {
+		const pid = await createProject();
+		const fetch = snowflakeFetch();
+		const wired = requestWithProbe(fetch);
+		for (const client of [request, wired]) {
+			const kinds = await expectOk(
+				await client('GET', '/integrations/kinds'),
+				'integrations.kinds.list',
+			);
+			expect(kinds.find(({ kind }) => kind === 'snowflake')).toMatchObject({
+				supports_test: client === wired,
+				supports_browse: false,
+				supports_sql: false,
+			});
+		}
+
+		const testDraft = async (auth: object) =>
+			expectOk(
+				await wired('POST', `/projects/${pid}/integrations/test`, {
+					source: 'draft',
+					kind: 'snowflake',
+					config: { ...snowflakeConfig, auth },
+				}),
+				'integrations.project.test',
+			);
+		expect(await testDraft({ method: 'password', password: 'private-password' })).toMatchObject({
+			ok: false,
+			details: expect.stringContaining('Only OAuth'),
+		});
+		expect(fetch).not.toHaveBeenCalled();
+		expect(await testDraft({ method: 'oauth', token: 'private-token' })).toMatchObject({
+			ok: true,
+			details: expect.stringMatching(
+				/OAuth account authentication verified.*warehouse execution were not tested/,
+			),
+		});
+		expect(fetch).toHaveBeenCalledOnce();
+	});
+
+	it('redacts stored Snowflake credentials even when a probe throws a rate-limit error', async () => {
+		const pid = await createProject();
+		const token = 'fixture+stored/token=';
+		const { id } = await expectOk(
+			await request('POST', `/projects/${pid}/integrations`, {
+				kind: 'snowflake',
+				name: 'snow',
+				config: { ...snowflakeConfig, auth: { method: 'oauth', token } },
+			}),
+			'integrations.project.create',
+			201,
+		);
+		const fetch = vi.fn(async () => {
+			throw new ResourceExhaustedError(
+				`provider echoed Bearer ${token} ${encodeURIComponent(token)}`,
+			);
+		});
+		const wired = requestWithProbe(fetch);
+		const error = await expectError(
+			await wired('POST', `/projects/${pid}/integrations/test`, {
+				source: 'stored',
+				id,
+			}),
+			429,
+			'RESOURCE_EXHAUSTED',
+		);
+		expect(fetch).toHaveBeenCalledOnce();
+		expect(error.message).not.toContain(token);
+		expect(error.message).not.toContain(encodeURIComponent(token));
+	});
+
 	it('forwards the request signal to a database connection test', async () => {
 		const pid = await createProject();
 		const testConnection = vi.fn(async () => ({ ok: true, details: 'reachable' }));
@@ -826,14 +939,8 @@ describe('Integrations routes', () => {
 	});
 
 	it('rate-limits connection tests per USER (429 after the budget)', async () => {
-		const pid = await createProject();
-		// A dedicated user so this test cannot eat other tests' budget (the
-		// limiter is per-user within the process).
 		const rateUser = uid('user_rate');
-		await expectOk(
-			await request('POST', `/projects/${pid}/members`, { user_id: rateUser, role: 'manager' }),
-			201,
-		);
+		const pid = await createProjectWithManagers(rateUser);
 		const rateReq = createTestApi({
 			bucket,
 			userId: rateUser,
@@ -854,15 +961,9 @@ describe('Integrations routes', () => {
 	});
 
 	it('one user exhausting the probe budget does not throttle another user', async () => {
-		const pid = await createProject();
 		const first = uid('user_rate_isolated_first');
 		const second = uid('user_rate_isolated_second');
-		for (const user_id of [first, second]) {
-			await expectOk(
-				await request('POST', `/projects/${pid}/members`, { user_id, role: 'manager' }),
-				201,
-			);
-		}
+		const pid = await createProjectWithManagers(first, second);
 		const firstReq = createTestApi({
 			bucket,
 			userId: first,
@@ -882,16 +983,97 @@ describe('Integrations routes', () => {
 		await expectError(await secondReq('POST', `/projects/${pid}/integrations/test`, body), 422);
 	});
 
-	it('forgets probe budgets once their window expires', async () => {
+	it('limits Snowflake requests per manager without starving another manager on the same probe', async () => {
+		const first = uid('user_snowflake_first');
+		const second = uid('user_snowflake_second');
+		const pid = await createProjectWithManagers(first, second);
+
+		const fetch = snowflakeFetch();
+		const deps = integrationsDeps(bucket, { probe: { fetch, connect: vi.fn() } });
+		const path = `/projects/${pid}/integrations/test`;
+		const firstReq = createTestApi({ bucket, userId: first, deps }).request;
+		const secondReq = createTestApi({ bucket, userId: second, deps }).request;
+		const test = () => firstReq('POST', path, snowflakeDraft);
+		for (let i = 0; i < 3; i++) {
+			expect(await expectOk(await test(), 'integrations.project.test')).toMatchObject({ ok: true });
+		}
+		expect(fetch).toHaveBeenCalledTimes(9);
+		await expectError(await test(), 429, 'RESOURCE_EXHAUSTED');
+		await expectError(await test(), 429, 'RESOURCE_EXHAUSTED');
+		expect(fetch).toHaveBeenCalledTimes(10);
+		const other = await secondReq('POST', path, {
+			source: 'draft',
+			kind: 'huggingface',
+			config: { token: 'other-token' },
+		});
+		expect(await expectOk(other, 'integrations.project.test')).toMatchObject({ ok: true });
+		expect(fetch).toHaveBeenCalledTimes(11);
+	});
+
+	it('charges concurrent denied roles only for the account and role requests', async () => {
+		const manager = uid('user_snowflake_denied');
+		const fetch = snowflakeFetch();
+		const client = requestWithProbe(fetch, manager);
+		const pid = await createProjectWithManagers(manager);
+		const test = () =>
+			client('POST', `/projects/${pid}/integrations/test`, {
+				...snowflakeDraft,
+				config: { ...snowflakeDraft.config, role: 'denied' },
+			});
+		const results = await Promise.all(
+			Array.from({ length: 5 }, async () => expectOk(await test(), 'integrations.project.test')),
+		);
+		for (const result of results) {
+			expect(result).toMatchObject({
+				ok: false,
+				details: expect.stringContaining('HTTP 403'),
+			});
+		}
+		await expectError(await test(), 429, 'RESOURCE_EXHAUSTED');
+		expect(fetch).toHaveBeenCalledTimes(10);
+		expect(fetch.mock.calls.some(([url]) => url.includes('startsWith='))).toBe(false);
+	});
+
+	it('charges stored org Snowflake requests to the same user budget as project drafts', async () => {
 		const pid = await createProject();
+		const userId = uid('user_snowflake_admin');
+		const fetch = snowflakeFetch();
+		const client = createTestApi({
+			bucket,
+			userId,
+			deps: {
+				...integrationsDeps(bucket, { probe: { fetch, connect: vi.fn() } }),
+				policy: { superAdmins: [userId] },
+			},
+		}).request;
+		const { id } = await expectOk(
+			await client('POST', '/org/integrations', {
+				kind: 'snowflake',
+				name: 'snow',
+				config: { ...snowflakeConfig, database: 'analytics' },
+			}),
+			'integrations.org.create',
+			201,
+		);
+		const orgTest = () => client('POST', '/org/integrations/test', { source: 'stored', id });
+		for (let i = 0; i < 4; i++) {
+			expect(await expectOk(await orgTest(), 'integrations.org.test')).toMatchObject({ ok: true });
+		}
+		expect(fetch).toHaveBeenCalledTimes(8);
+		const project = await client('POST', `/projects/${pid}/integrations/test`, {
+			source: 'draft',
+			kind: 'snowflake',
+			config: snowflakeConfig,
+		});
+		expect(await expectOk(project, 'integrations.project.test')).toMatchObject({ ok: true });
+		await expectError(await orgTest(), 429, 'RESOURCE_EXHAUSTED');
+		expect(fetch).toHaveBeenCalledTimes(10);
+	});
+
+	it('forgets probe budgets once their window expires', async () => {
 		const stale = uid('user_rate_stale');
 		const active = uid('user_rate_active');
-		for (const user_id of [stale, active]) {
-			await expectOk(
-				await request('POST', `/projects/${pid}/members`, { user_id, role: 'manager' }),
-				201,
-			);
-		}
+		const pid = await createProjectWithManagers(stale, active);
 		const probe = (userId: UserId) =>
 			createTestApi({ bucket, userId, deps: integrationsDeps(bucket) }).request(
 				'POST',

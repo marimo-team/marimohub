@@ -1359,7 +1359,7 @@ paths:
       - auth.private_key
       - auth.private_key_passphrase
       - auth.token
-    x-supports-test: false
+    x-supports-test: true
     x-requirements:
       - snowflake-connector-python>=3.12
       - snowflake-sqlalchemy>=1.7

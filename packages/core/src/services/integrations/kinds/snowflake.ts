@@ -1,5 +1,9 @@
 import { z } from 'zod';
+import { deadlineSignal } from '../../../async';
+import { ResourceExhaustedError } from '../../../errors';
+import type { IntegrationProbe, TestResult } from '../../../ports/integrations';
 import { defineIntegration, HOSTNAME_REGEX } from '../sdk';
+import type { TestConnectionOptions } from '../sdk';
 import { zSecret } from '../secretFields';
 import { connectionUrl, renderConnection, renderFile } from './common';
 
@@ -49,6 +53,8 @@ export const snowflake = defineIntegration({
 		role: { group: 'Defaults', order: 23 },
 	},
 
+	testConnection: testSnowflakeMetadata,
+
 	render({ config, instanceName }) {
 		const files: { path: string; content: string }[] = [];
 		const privateKeyPath =
@@ -94,3 +100,107 @@ export const snowflake = defineIntegration({
 		});
 	},
 });
+
+const databaseList = z.array(z.object({ name: z.string().min(1) })).max(1);
+const unquotedIdentifier = /^[a-zA-Z_][a-zA-Z0-9_$]{0,254}$/;
+
+async function testSnowflakeMetadata(
+	{ account, auth, role, database }: z.infer<typeof snowflakeConfig>,
+	probe: IntegrationProbe,
+	options?: TestConnectionOptions,
+): Promise<TestResult> {
+	if (auth.method !== 'oauth') {
+		return {
+			ok: false,
+			details:
+				'Only OAuth can be tested here. Password and key-pair connections remain available in notebooks.',
+		};
+	}
+	if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.privatelink)?$/i.test(account)) {
+		return {
+			ok: false,
+			details:
+				'Use an organization-account identifier, optionally followed by .privatelink, for connection tests.',
+		};
+	}
+	if (
+		(role && !unquotedIdentifier.test(role)) ||
+		(database && !unquotedIdentifier.test(database))
+	) {
+		return {
+			ok: false,
+			details: 'Connection tests require unquoted Snowflake role and database identifiers.',
+		};
+	}
+	if (!/^[!-~]+$/.test(auth.token)) {
+		return { ok: false, details: 'Invalid Snowflake OAuth token format.' };
+	}
+
+	const started = performance.now();
+	const signal = deadlineSignal(10_000, options?.signal);
+	const checks: { scope: string; success: string; role?: string; database?: string }[] = [
+		{
+			scope: 'OAuth account authentication',
+			success: 'Snowflake OAuth account authentication verified.',
+		},
+	];
+	if (role)
+		checks.push({ scope: 'Configured role access', success: 'Configured role accepted.', role });
+	if (database)
+		checks.push({
+			scope: 'Database visibility',
+			success: 'Configured database visible.',
+			role,
+			database: database.toUpperCase(),
+		});
+
+	const details: string[] = [];
+	const result = (ok: boolean, failure?: string): TestResult => ({
+		ok,
+		latency_ms: Math.round(performance.now() - started),
+		details: [...details, failure, 'Notebook user, schema and warehouse execution were not tested.']
+			.filter(Boolean)
+			.join(' '),
+	});
+
+	for (const [index, check] of checks.entries()) {
+		const url = new URL(`https://${account}.snowflakecomputing.com/api/v2/databases`);
+		url.searchParams.set('showLimit', '1');
+		if (check.database) url.searchParams.set('startsWith', check.database);
+		const failure = `${check.scope} could not be verified`;
+		try {
+			signal.throwIfAborted();
+			if (index > 0) options?.chargeAdditionalRequest?.();
+			const response = await probe.fetch(url.href, {
+				method: 'GET',
+				signal,
+				headers: {
+					Authorization: `Bearer ${auth.token}`,
+					'X-Snowflake-Authorization-Token-Type': 'OAUTH',
+					Accept: 'application/json',
+					...(check.role && { 'X-Snowflake-Role': check.role.toUpperCase() }),
+				},
+			});
+			// A 202 acknowledges receipt without proving metadata access.
+			if (response.status !== 200 || !response.ok) {
+				return result(false, `${failure} (HTTP ${response.status}).`);
+			}
+			const mediaType = response.headers?.['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
+			if (mediaType !== 'application/json') return result(false, `${failure}.`);
+			const [match] = databaseList.parse(await response.json());
+			signal.throwIfAborted();
+			if (check.database && match?.name !== check.database) {
+				return result(false, 'Configured database was not visible.');
+			}
+			details.push(check.success);
+		} catch (error) {
+			if (error instanceof ResourceExhaustedError) {
+				throw new ResourceExhaustedError('Too many integration requests. Try again later.');
+			}
+			return result(false, `${failure}.`);
+		}
+	}
+	if (!role) details.push('No specific role was checked.');
+	if (!database) details.push('No specific database was checked.');
+	return result(true);
+}

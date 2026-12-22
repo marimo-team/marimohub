@@ -10,8 +10,13 @@ import {
 	UnavailableError,
 	ValidationError,
 } from '@marimo-hub/core';
+import type { IntegrationProbe } from '@marimo-hub/core';
 import { createGuardedHostResolver, createGuardedProbe } from './integrationProbe';
-import type { ProbeConnectionTransportRequest, ProbeTransportRequest } from './integrationProbe';
+import type {
+	ProbeConnectionTransportRequest,
+	ProbeTransport,
+	ProbeTransportRequest,
+} from './integrationProbe';
 
 type PinnedAddress = { address: string; family: number };
 type Lookup = (
@@ -37,12 +42,14 @@ vi.mock('node:dns/promises', async (importOriginal) => {
 	};
 });
 
+const jsonHeaders = { 'content-type': 'application/json' };
+
 /** Captures the request after target validation and address pinning. */
 function stubTransport(status = 200, body = '{}') {
 	const calls: ProbeTransportRequest[] = [];
 	const transport = vi.fn((request: ProbeTransportRequest) => {
 		calls.push(request);
-		return Promise.resolve({ status, body });
+		return Promise.resolve({ status, body, headers: jsonHeaders });
 	});
 	return { transport, calls };
 }
@@ -562,6 +569,24 @@ describe('createGuardedHostResolver', () => {
 	});
 });
 
+const snowflakeHost = 'org-account.snowflakecomputing.com';
+const snowflakeToken = 'fixture+secret/with=padding';
+
+function testSnowflake(probe: IntegrationProbe, overrides = {}, signal?: AbortSignal) {
+	const definition = defaultRegistry().get('snowflake');
+	const config = definition.configSchema.parse({
+		account: 'org-account',
+		auth: { method: 'oauth', token: snowflakeToken },
+		user: 'notebook-user',
+		role: 'reader',
+		database: 'demo_db',
+		schema: 'public',
+		warehouse: 'compute_wh',
+		...overrides,
+	});
+	return definition.testConnection!(config, probe, { signal });
+}
+
 describe('createGuardedProbe node transport (real local server)', () => {
 	let server: Server | undefined;
 
@@ -646,6 +671,92 @@ describe('createGuardedProbe node transport (real local server)', () => {
 		]);
 	});
 
+	it.each([
+		{ status: 200, type: 'application/json; charset=utf-8', ok: true },
+		{ status: 200, type: 'text/html', ok: false },
+		{ status: 200, type: '', ok: false },
+		{ status: 200, type: 'application/json', ok: false, oversized: true },
+		{ status: 307, type: 'application/json', ok: false },
+		{ status: 401, type: 'application/json', ok: false },
+	])(
+		'Snowflake checks over the pinned transport ($status, $type, %#)',
+		async ({ status, type, ok, oversized }) => {
+			const token = snowflakeToken;
+			const requests: unknown[] = [];
+			const base = await serve((req, res) => {
+				const body: Buffer[] = [];
+				req.on('data', (chunk: Buffer) => body.push(chunk));
+				req.on('end', () => {
+					requests.push([
+						req.method,
+						req.url,
+						req.headers.accept,
+						req.headers.authorization,
+						req.headers['x-snowflake-authorization-token-type'],
+						req.headers['x-snowflake-role'],
+						req.headers['x-snowflake-warehouse'],
+						Buffer.concat(body).toString(),
+					]);
+					if (type) res.setHeader('content-type', type);
+					res.statusCode = status;
+					if (status === 307) res.setHeader('location', `${base}/redirected`);
+					if (status !== 200) {
+						res.setHeader('www-authenticate', `Bearer error="${token}"`);
+						res.end(
+							JSON.stringify({
+								message: `expired ${req.headers.authorization} ${encodeURIComponent(token)}`,
+							}),
+						);
+						return;
+					}
+					res.end(
+						JSON.stringify(
+							oversized || req.url?.includes('startsWith=')
+								? [{ name: 'DEMO_DB', comment: oversized ? 'x'.repeat(2048) : token }]
+								: [],
+						),
+					);
+				});
+			});
+			const guarded = createGuardedProbe({ allowPrivate: true, maxResponseBytes: 1024 });
+			const result = await testSnowflake({
+				...guarded,
+				fetch(url, init) {
+					const target = new URL(url);
+					if (target.origin !== `https://${snowflakeHost}`) throw new Error('Unexpected origin');
+					return guarded.fetch(`${base}${target.pathname}${target.search}`, init);
+				},
+			});
+			expect(result.ok).toBe(ok);
+			if (ok)
+				expect(result.details).toMatch(
+					/authentication verified.*role accepted.*database visible.*warehouse execution were not tested/,
+				);
+			expect(JSON.stringify(result)).not.toContain(token);
+			expect(JSON.stringify(result)).not.toContain(encodeURIComponent(token));
+			const path = '/api/v2/databases?showLimit=1';
+			const request = (url: string, role?: string) => [
+				'GET',
+				url,
+				'application/json',
+				`Bearer ${token}`,
+				'OAUTH',
+				role,
+				undefined,
+				'',
+			];
+			expect(requests).toEqual(
+				ok
+					? [
+							request(path),
+							request(path, 'READER'),
+							request(`${path}&startsWith=DEMO_DB`, 'READER'),
+						]
+					: [request(path)],
+			);
+		},
+	);
+
 	it('does not follow redirects', async () => {
 		let hits = 0;
 		const base = await serve((_req, res) => {
@@ -692,5 +803,148 @@ describe('createGuardedProbe node transport (real local server)', () => {
 		});
 		const probe = createGuardedProbe({ allowPrivate: true, timeoutMs: 25 });
 		await expect(probe.fetch(base)).rejects.toThrow();
+	});
+});
+
+describe('Snowflake OAuth metadata protocol', () => {
+	const accepted = { status: 200, body: '[]', headers: jsonHeaders };
+	const publicAddress = { address: '93.184.216.34', family: 4 };
+
+	function run(
+		transport: ProbeTransport,
+		overrides = {},
+		options: { allowPrivate?: boolean; signal?: AbortSignal } = {},
+	) {
+		dns.answers.set(snowflakeHost, [publicAddress]);
+		return testSnowflake(
+			createGuardedProbe({ transport, allowPrivate: options.allowPrivate }),
+			overrides,
+			options.signal,
+		);
+	}
+
+	it('limits an account-only check to one request', async () => {
+		const { transport, calls } = stubTransport(200, '[]');
+		const result = await run(transport, { role: undefined, database: undefined });
+		expect(result).toMatchObject({
+			ok: true,
+			details: expect.stringContaining('No specific database'),
+		});
+		expect(calls).toHaveLength(1);
+		expect(calls[0].headers).not.toHaveProperty('X-Snowflake-Role');
+	});
+
+	it.each([
+		[401, JSON.stringify({ message: `expired ${snowflakeToken}` })],
+		[302, '[]'],
+		[202, '[]'],
+		[204, ''],
+		[200, JSON.stringify({ error: snowflakeToken })],
+		[200, '[{}]'],
+		[200, '[{"name":"truncated'],
+	] as const)('rejects incomplete or failed metadata (%#)', async (status, body) => {
+		const { transport, calls } = stubTransport(status, body);
+		const result = await run(transport);
+		expect(result).toMatchObject({
+			ok: false,
+			details: expect.stringContaining('authentication could not be verified'),
+		});
+		expect(result.details).not.toContain(snowflakeToken);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('stops after a denied role and never quotes provider errors', async () => {
+		const { transport } = stubTransport(
+			403,
+			JSON.stringify({ message: `sensitive role ${snowflakeToken}` }),
+		);
+		transport.mockResolvedValueOnce(accepted);
+		const result = await run(transport);
+		expect(result).toMatchObject({
+			ok: false,
+			details: expect.stringMatching(
+				/authentication verified.*role access could not be verified \(HTTP 403\)/,
+			),
+		});
+		expect(result.details).not.toContain('sensitive');
+		expect(result.details).not.toContain(snowflakeToken);
+		expect(transport).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(['[]', '[{"name":"DEMO_DB_OTHER"}]', '[{"name":"demo_db"}]'])(
+		'requires an exact database match (%#)',
+		async (body) => {
+			const { transport } = stubTransport(200, body);
+			expect(await run(transport)).toMatchObject({
+				ok: false,
+				details: expect.stringMatching(/role accepted.*database was not visible/),
+			});
+		},
+	);
+
+	it('reports only completed checks if a token expires before database verification', async () => {
+		const { transport } = stubTransport(
+			401,
+			JSON.stringify({ message: `expired Bearer ${snowflakeToken}` }),
+		);
+		transport.mockResolvedValueOnce(accepted).mockResolvedValueOnce(accepted);
+		const result = await run(transport);
+		expect(result).toMatchObject({
+			ok: false,
+			details: expect.stringMatching(
+				/authentication verified.*role accepted.*Database visibility could not be verified \(HTTP 401\)/,
+			),
+		});
+		expect(result.details).not.toContain('database visible');
+		expect(result.details).not.toContain(snowflakeToken);
+		expect(transport).toHaveBeenCalledTimes(3);
+	});
+
+	it('uses the token context for a database check without a configured role', async () => {
+		const { transport, calls } = stubTransport(200, '[{"name":"DEMO_DB"}]');
+		const result = await run(transport, { role: undefined });
+		expect(result).toMatchObject({
+			ok: true,
+			details: expect.stringMatching(/database visible.*No specific role/),
+		});
+		expect(calls).toHaveLength(2);
+		expect(calls[1].headers).not.toHaveProperty('X-Snowflake-Role');
+		expect(calls[1].url.searchParams.get('startsWith')).toBe('DEMO_DB');
+	});
+
+	it('stops between stages when the caller cancels the test', async () => {
+		const controller = new AbortController();
+		const { transport } = stubTransport();
+		transport.mockImplementationOnce(async () => {
+			controller.abort();
+			return accepted;
+		});
+		const result = await run(transport, {}, { signal: controller.signal });
+		expect(result.ok).toBe(false);
+		expect(transport).toHaveBeenCalledOnce();
+	});
+
+	it('revalidates DNS before forwarding credentials to the role check', async () => {
+		const { transport } = stubTransport();
+		transport.mockImplementationOnce(async () => {
+			dns.answers.set(snowflakeHost, [publicAddress, { address: '169.254.169.254', family: 4 }]);
+			return accepted;
+		});
+		expect(await run(transport)).toMatchObject({
+			ok: false,
+			details: expect.stringMatching(/authentication verified.*role access could not be verified/),
+		});
+		expect(transport).toHaveBeenCalledOnce();
+	});
+
+	it('requires explicit private egress for private DNS and pins the approved address', async () => {
+		const account = 'org-account.privatelink';
+		const pinned = [{ address: '10.0.0.8', family: 4 }];
+		dns.answers.set(`${account}.snowflakecomputing.com`, pinned);
+		const { transport, calls } = stubTransport(200, '[{"name":"DEMO_DB"}]');
+		expect((await run(transport, { account })).ok).toBe(false);
+		expect(transport).not.toHaveBeenCalled();
+		expect((await run(transport, { account }, { allowPrivate: true })).ok).toBe(true);
+		expect(calls.map((call) => call.pinned)).toEqual([pinned, pinned, pinned]);
 	});
 });

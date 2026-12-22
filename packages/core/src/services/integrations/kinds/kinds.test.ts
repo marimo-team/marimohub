@@ -3857,6 +3857,14 @@ describe('schema dialect', () => {
 });
 
 describe('testConnection goes through the injected probe only', () => {
+	const snowflakeOAuth = fixtureFor(snowflake, {
+		auth: { method: 'oauth', token: 'sf-oauth-token' },
+	});
+
+	function probeConfig(def: IntegrationDefinition) {
+		return def.configSchema.parse(def.kind === 'snowflake' ? snowflakeOAuth : FIXTURES[def.kind]);
+	}
+
 	afterEach(() => {
 		vi.unstubAllGlobals();
 	});
@@ -3871,7 +3879,12 @@ describe('testConnection goes through the injected probe only', () => {
 			},
 			fetch: (url, init) => {
 				calls.push({ url, init });
-				return Promise.resolve({ ok: true, status: 200, json: async () => respond(url) });
+				return Promise.resolve({
+					ok: true,
+					status: 200,
+					headers: { 'content-type': 'application/json' },
+					json: async () => respond(url),
+				});
 			},
 		};
 		return { probe, calls, connections };
@@ -3881,10 +3894,14 @@ describe('testConnection goes through the injected probe only', () => {
 		vi.stubGlobal('fetch', () => {
 			throw new Error('ambient fetch used in testConnection');
 		});
-		const { probe } = recordingProbe(() => ({ access_token: 'tok', name: 'catalog' }));
+		const { probe } = recordingProbe((url) =>
+			url.includes('.snowflakecomputing.com/')
+				? [{ name: 'ANALYTICS' }]
+				: { access_token: 'tok', name: 'catalog' },
+		);
 		for (const def of defaultRegistry().list()) {
 			if (!def.testConnection) continue;
-			const config = def.configSchema.parse(FIXTURES[def.kind]);
+			const config = probeConfig(def);
 			const result = await def.testConnection(config, probe, {
 				packageRegistryCredentials: REGISTRY_CREDENTIALS,
 			});
@@ -3908,6 +3925,27 @@ describe('testConnection goes through the injected probe only', () => {
 					packageRegistryCredentials: REGISTRY_CREDENTIALS,
 				}),
 			).toMatchObject({ ok: true, details });
+		},
+	);
+
+	it.each([
+		{ auth: { method: 'password', password: 'sf-password' } },
+		{ auth: { method: 'key_pair', private_key: 'sf-private-key' } },
+		{ auth: { method: 'oauth', token: 'token\r\nInjected: header' } },
+		{ account: 'org-account.snowflakecomputing.com' },
+		{ role: 'reader\r\nX-Snowflake-Warehouse: compute' },
+		{ database: '"MixedCase"' },
+	])(
+		'snowflake: unsupported test settings stay local and render in notebooks (%#)',
+		async (overrides) => {
+			const config = snowflake.configSchema.parse({ ...snowflakeOAuth, ...overrides });
+			const { probe, calls, connections } = recordingProbe(() => []);
+			expect(await snowflake.testConnection!(config, probe)).toMatchObject({ ok: false });
+			expect(calls).toEqual([]);
+			expect(connections).toEqual([]);
+			expect(snowflake.render(input(config, snowflake)).env?.MARIMOHUB_SNOWFLAKE_PROD_ACCOUNT).toBe(
+				config.account,
+			);
 		},
 	);
 
@@ -4030,7 +4068,7 @@ describe('testConnection goes through the injected probe only', () => {
 		const registry = defaultRegistry();
 		for (const def of registry.list()) {
 			if (!def.testConnection) continue;
-			const config = def.configSchema.parse(FIXTURES[def.kind]);
+			const config = probeConfig(def);
 			const secrets = secretValuesOf(config, registry.secretPathsOf(def.kind));
 			expect(secrets.length, `${def.kind} fixture must configure a secret`).toBeGreaterThan(0);
 			const probe: IntegrationProbe = {
