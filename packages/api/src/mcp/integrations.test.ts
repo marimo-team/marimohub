@@ -5,6 +5,8 @@ import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ChatPermissionStore } from '@marimo-hub/core/chat';
 import { makeTestWif } from '../testing';
 import {
+	discoveryToken,
+	discoveryToolArgs,
 	discoveryToolNames,
 	setupDiscovery,
 	setupLargeDiscovery,
@@ -315,10 +317,7 @@ describe('MCP data discovery', () => {
 				arguments: {
 					project: project.id,
 					integration: name.includes('object') ? objects.id : catalog.id,
-					namespace: ['sales'],
-					table: 'orders',
-					bucket: 'lake',
-					key: 'file.txt',
+					...discoveryToolArgs(name),
 				},
 			});
 			expect(response).toMatchObject({ isError: true, structuredContent: { code: 'FORBIDDEN' } });
@@ -381,15 +380,12 @@ describe('MCP data discovery', () => {
 	it.each(['id', 'name'])(
 		'accepts integration-only token grants with a project %s selector',
 		async (selector) => {
-			const { deps, project, catalog } = await setupDiscovery();
-			const client = await connectMcpClient(deps, {
-				...mcpPrincipal,
-				credential: {
-					kind: 'personal-access-token',
-					id: 'integration-only',
-					grant: { actions: ['integration.read', 'integration.use'], projects: [project.id] },
-				},
-			});
+			const world = await setupDiscovery();
+			const { deps, project, catalog } = world;
+			const client = await connectMcpClient(
+				deps,
+				await discoveryToken(world, ['integration.read', 'integration.use']),
+			);
 			const selected = selector === 'id' ? project.id : project.name;
 			expect(
 				(await client.callTool({ name: 'list_integrations', arguments: { project: selected } }))
@@ -541,7 +537,7 @@ describe('MCP data discovery', () => {
 		) {
 			const query = new URLSearchParams();
 			for (const [key, value] of Object.entries(args))
-				query.set(key, Array.isArray(value) ? value.join('\u001f') : value);
+				for (const part of [value].flat()) query.append(key, part);
 			const response = await api.request(`${path}/${route}?${query}`);
 			expect(response.status).toBe(200);
 			const { data } = (await response.json()) as { data: unknown };
@@ -602,7 +598,7 @@ describe('MCP data discovery', () => {
 		for (const page of [...pages, sibling]) {
 			expect(await call('list_tables', page)).toMatchObject(visible);
 		}
-		const url = `/projects/${project.id}/integrations/${catalog.id}/browse/tables?namespace=Sales.DB%1FPUBLIC`;
+		const url = `/projects/${project.id}/integrations/${catalog.id}/browse/tables?namespace=Sales.DB&namespace=PUBLIC`;
 		expect((await api.request(`${url}&limit=10`)).status).toBe(200);
 		expect(listTables).toHaveBeenCalledTimes(3);
 		listTables.mockRejectedValue(new ForbiddenError());

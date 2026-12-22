@@ -9,10 +9,13 @@ import {
 	UserId,
 } from '@marimo-hub/core';
 import { fakeComputeFrom, makeFakeSandbox } from '@marimo-hub/core/testing';
-import type { AuthenticatedPrincipal, TokenGrant } from '@marimo-hub/core';
 import { createTestApi, makeTestWif } from '../testing';
 import { authorizeSessionStart } from '../routes/sessions';
-import { setupDiscovery, setupLargeDiscovery } from '../testing/integrationDiscovery';
+import {
+	discoveryToken,
+	setupDiscovery,
+	setupLargeDiscovery,
+} from '../testing/integrationDiscovery';
 import { connectMcpClient, mcpPrincipal } from '../testing/mcp';
 
 afterEach(() => vi.restoreAllMocks());
@@ -92,21 +95,6 @@ async function clients(world: Discovery, actor = mcpPrincipal) {
 		});
 	}
 	return { rest, call, check, checkForbidden, list, listForbidden, params, mcp };
-}
-
-function token(
-	world: Discovery,
-	actions: TokenGrant['actions'],
-	actor = mcpPrincipal,
-): AuthenticatedPrincipal {
-	return {
-		...actor,
-		credential: {
-			kind: 'personal-access-token',
-			id: 'scoped',
-			grant: { actions, projects: [world.project.id] },
-		},
-	};
 }
 
 function createPostgres(world: Discovery) {
@@ -249,7 +237,55 @@ function operations(
 	};
 }
 
+function createTheme(world: Discovery) {
+	return world.integrations.create(
+		world.project.id,
+		{ kind: 'custom_css', name: 'theme', config: { css: 'body { color: red; }' } },
+		mcpPrincipal.id,
+	);
+}
+
 describe('generated REST client and MCP integration capabilities', () => {
+	it('omits capabilities for non-data integrations in REST and MCP', async () => {
+		const world = await setupDiscovery();
+		const css = await createTheme(world);
+		const { list, call, rest, params } = await clients(world);
+		const item = (await list()).items.find((entry) => entry.id === css.id);
+		expect(item).toBeDefined();
+		expect(item).not.toHaveProperty('capabilities');
+		expect(
+			await apiData(
+				rest.GET('/api/v1/projects/{pid}/integrations/{iid}/browse', { params: params(css.id) }),
+			),
+		).toEqual({ surfaces: {} });
+		expect(
+			(await call('get_integration_capabilities', { integration: css.id })).structuredContent,
+		).toEqual({});
+	});
+
+	it('distinguishes S3 kind support from deployed adapters and live operations', async () => {
+		const world = await setupDiscovery();
+		world.deps.dataBrowser!.query = true;
+		const { rest, check } = await clients(world);
+		const kinds = await apiData(rest.GET('/api/v1/integrations/kinds'));
+		expect(kinds.find((kind) => kind.kind === 's3')).toMatchObject({
+			supports_sql: false,
+			data_support: { sql: true, objects: true },
+		});
+		const available = { status: 'available' };
+		const unsupported = { status: 'unavailable', reason: 'unsupported' };
+		expect((await check(world.objects.id)).capabilities).toMatchObject({
+			notebook: available,
+			tables: unsupported,
+			table_preview: unsupported,
+			objects: available,
+			object_preview: available,
+			object_download: available,
+			object_write: { status: 'unavailable', reason: 'connection_restricted' },
+			sql: { status: 'unavailable', reason: 'missing_adapter' },
+		});
+	});
+
 	it('rechecks preview and query permissions on the same clients after each demotion', async () => {
 		const world = await queryWorld();
 		const member = await addMember(world, 'manager');
@@ -369,7 +405,7 @@ describe('generated REST client and MCP integration capabilities', () => {
 		const member = await addMember(world, 'manager');
 		const client = await clients(
 			world,
-			token(world, ['integration.read', 'integration.manage'], member),
+			await discoveryToken(world, ['integration.read', 'integration.manage'], member),
 		);
 		const page = await client.list();
 		expect(page.items.find((item) => item.id === world.sql.id)?.capabilities?.sql).toEqual({
@@ -378,7 +414,7 @@ describe('generated REST client and MCP integration capabilities', () => {
 		});
 		const live = await client.check(world.sql.id);
 		expect(live.capabilities?.sql).toEqual({ status: 'available' });
-		expect(live.surfaces.query?.available).toBe(true);
+		expect(live.surfaces.query).toMatchObject({ available: true });
 		expect(
 			await client.call('get_integration_capabilities', {
 				project: world.project.name,
@@ -427,7 +463,7 @@ describe('generated REST client and MCP integration capabilities', () => {
 			const editor = await addMember(world, 'editor');
 			const sandbox = makeFakeSandbox();
 			deps.compute = fakeComputeFrom(sandbox.instance);
-			const actor = token(
+			const actor = await discoveryToken(
 				world,
 				read ? ['session.start', 'integration.read'] : ['session.start'],
 				editor,
@@ -472,16 +508,22 @@ describe('generated REST client and MCP integration capabilities', () => {
 			},
 			mcpPrincipal.id,
 		);
-		const editor = await clients(world, token(world, ['integration.use', 'session.start']));
+		const editor = await clients(
+			world,
+			await discoveryToken(world, ['integration.use', 'session.start']),
+		);
 		expect((await editor.check(id)).surfaces.notebook_requirements).toEqual([
 			'sqlalchemy>=2',
 			'pymssql>=2.3',
 		]);
-		const manager = await clients(world, token(world, ['integration.manage', 'session.start']));
+		const manager = await clients(
+			world,
+			await discoveryToken(world, ['integration.manage', 'session.start']),
+		);
 		expect((await manager.check(id)).surfaces).not.toHaveProperty('notebook_requirements');
-		const browser = await clients(world, token(world, ['integration.use']));
+		const browser = await clients(world, await discoveryToken(world, ['integration.use']));
 		expect((await browser.check(id)).surfaces).not.toHaveProperty('notebook_requirements');
-		const reader = await clients(world, token(world, ['integration.read']));
+		const reader = await clients(world, await discoveryToken(world, ['integration.read']));
 		await reader.checkForbidden(id);
 
 		await world.orgIntegrations.update(id, { enabled: false }, mcpPrincipal.id);
@@ -493,11 +535,17 @@ describe('generated REST client and MCP integration capabilities', () => {
 	it('keeps listing separate from scoped live checks, preview, and SQL', async () => {
 		const world = await queryWorld();
 		const pg = await createPostgres(world);
-		const browser = await clients(world, token(world, ['session.start', 'integration.use']));
+		const browser = await clients(
+			world,
+			await discoveryToken(world, ['session.start', 'integration.use']),
+		);
 		await browser.listForbidden();
 		expect((await browser.check(pg.id)).capabilities?.notebook).toEqual({ status: 'available' });
 		expect(await operations(world, browser).preview()).toBe(200);
-		const manager = await clients(world, token(world, ['session.start', 'integration.manage']));
+		const manager = await clients(
+			world,
+			await discoveryToken(world, ['session.start', 'integration.manage']),
+		);
 		await manager.listForbidden();
 		const spark = await createSpark(world);
 		expect((await manager.check(spark.id)).capabilities?.notebook).toEqual({
@@ -574,7 +622,7 @@ describe('generated REST client and MCP integration capabilities', () => {
 
 	it('allows preview but requires separate session and SQL grants for an owner', async () => {
 		const world = await queryWorld();
-		const scoped = token(world, ['integration.read', 'integration.use']);
+		const scoped = await discoveryToken(world, ['integration.read', 'integration.use']);
 		const pg = await createPostgres(world);
 		await expect(
 			authorizeSessionStart(world.project, scoped, 'edit', world.deps),
@@ -591,7 +639,7 @@ describe('generated REST client and MCP integration capabilities', () => {
 		);
 		const editor = await clients(
 			world,
-			token(world, ['integration.read', 'integration.use', 'session.start']),
+			await discoveryToken(world, ['integration.read', 'integration.use', 'session.start']),
 		);
 		expect((await editor.check(pg.id)).capabilities?.notebook).toEqual({ status: 'available' });
 		const actions = operations(world, client);
@@ -601,6 +649,8 @@ describe('generated REST client and MCP integration capabilities', () => {
 		expect(await actions.query()).toBe(403);
 		expect(world.execute).not.toHaveBeenCalled();
 		expect(await actions.preview()).toBe(200);
+		await world.deps.services.tokens.revoke(scoped.id, scoped.credential.id);
+		expect(await actions.preview()).toBe(403);
 	});
 
 	it('redacts failed preview and SQL execution on both transports', async () => {
@@ -673,9 +723,19 @@ describe('generated REST client and MCP integration capabilities', () => {
 
 	it('keeps lists available with the browser off and exposes no live tools', async () => {
 		const world = await setupDiscovery();
+		const inherited = await world.orgIntegrations.create(
+			{ kind: 'test_catalog', name: 'theme', config: { token: 'private-shadow' } },
+			mcpPrincipal.id,
+		);
+		const css = await createTheme(world);
+		await world.integrations.update(world.project.id, css.id, { enabled: false }, mcpPrincipal.id);
 		world.deps.dataBrowser = undefined;
 		const { list, mcp, rest, params } = await clients(world);
 		const page = await list();
+		expect(page.items.find((item) => item.id === css.id)).not.toHaveProperty('capabilities');
+		expect(page.items.find((item) => item.id === inherited.id)?.capabilities?.tables).toMatchObject(
+			{ reason: 'shadowed' },
+		);
 		expect(
 			page.items.find((item) => item.id === world.catalog.id)?.capabilities?.tables,
 		).toMatchObject({ reason: 'browser_off' });

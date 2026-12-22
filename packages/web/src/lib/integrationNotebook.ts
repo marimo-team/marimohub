@@ -1,3 +1,4 @@
+import { isDataKind } from '@marimo-hub/core/ports/integrations';
 import type { IntegrationBrowseCapability, IntegrationEntry, IntegrationKind } from '@/types';
 import { databaseRecipe, hasDatabaseRecipe } from './databaseRecipes';
 import { supportsObjectBrowse, supportsTableBrowse } from './integrationBrowse';
@@ -64,10 +65,9 @@ type DataPageKind = Pick<IntegrationKind, 'kind'> & Partial<IntegrationKind>;
 export function supportsIntegrationDataPage(kind: DataPageKind | undefined): boolean {
 	if (!kind) return false;
 	const support = kind.data_support;
-	if (support) return support.notebook || support.tables || support.objects || support.sql;
+	if (support) return isDataKind({ data_support: support });
 	return (
 		!!kind.supports_sql ||
-		kind.supports_browse ||
 		supportsTableBrowse(kind) ||
 		supportsObjectBrowse(kind) ||
 		hasDatabaseRecipe(kind.kind) ||

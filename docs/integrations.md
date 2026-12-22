@@ -133,16 +133,21 @@ egress policy from `MARIMOHUB_INTEGRATIONS_PROBE`.
 
 ### Check connection capabilities
 
-`GET /api/v1/integrations/kinds` reports what each kind supports in `data_support`.
-PySpark supports notebook use. Remote DuckDB supports hub SQL only.
+- **Kind support.** `GET /api/v1/integrations/kinds` lists possible operations in
+  `data_support`. Check `browse_surfaces` and `supports_sql` for installed adapters.
+  For example, S3 supports SQL even on deployments without a SQL engine.
+- **Connection access.** `GET /api/v1/projects/{pid}/integrations` requires
+  `integration.read`. It returns `capabilities` for data connections without
+  contacting providers. Each operation has a `status`.
+- **Provider details.** A live `GET /api/v1/projects/{pid}/integrations/{iid}/browse`
+  updates `capabilities` and returns `surfaces` with details such as SQL dialect
+  and object formats. The `supports_browse` and per-surface action flags are deprecated.
 
-`GET /api/v1/projects/{pid}/integrations` requires `integration.read` and returns
-`capabilities` without contacting providers. Each operation has a `status`.
+Use the operation status to decide what to offer.
 
 - `available` means the current checks passed. The hub checks access again on use.
-- `check_required` means the operation needs a further check. For
-  `next_action: check_connection`, request `GET /api/v1/projects/{pid}/integrations/{iid}/browse`.
-  For `open_editor`, check the connection in a notebook editor.
+- `check_required` means follow `next_action`. Request the live check for
+  `check_connection` or open a notebook editor for `open_editor`.
 - `unavailable` includes a stable `reason` and `next_action`. For row previews,
   `missing_preview_runtime` means the deployment lacks a compatible executor.
   Iceberg REST with ambient S3 credentials requires a Python sandbox even when
@@ -187,9 +192,16 @@ and SQL editor stay hidden until the check succeeds.
 
 `GET /api/v1/projects/{pid}/integrations/{iid}/browse/tables/search` accepts
 `q` (1–256 characters), an optional `namespace`, and `limit` (default 20,
-maximum 50). Join namespace parts with `%1F`, preserving dots within each
-part. Check `data.coverage.complete` and `data.coverage.reason` before
-treating results as exhaustive.
+maximum 50). When `data.coverage.partial` is true, `data.coverage.reason`
+explains why the search stopped.
+
+For nested namespaces, repeat `namespace`, `parent` (namespace listing), or
+`focus_namespace` (SQL completion) in order. For example, use
+`namespace=sales&namespace=eu.central` or `--namespace sales --namespace eu.central`.
+Encode each part separately. Dots and commas are literal. Empty parts and U+001F
+are invalid. Omit `parent` to list roots or `namespace` to search the whole connection.
+The TypeScript client omits empty query arrays. To scope a search, supply at least
+one nonempty part. An empty array would search the entire connection.
 
 The hub cannot browse an Iceberg REST integration that uses:
 
@@ -219,23 +231,35 @@ in metadata mode without reading rows. The index can miss references or
 match a different connection or namespace. **Refresh** clears snippets and
 rechecks access under your current role. It never reloads a preview or profile.
 
-In full mode, select **Profile** and choose **Load profile**. Each request reads
-up to 20 rows in provider order. Counts apply only to that sample and cover
-the first 50 columns. Distinct counts exclude nulls, arrays, and objects.
-A dash means every non-null value in the column was unsupported.
+In full mode, **Preview** reads up to 20 rows in provider order. **Profile**
+reuses that sample or lets you load statistics alone. Each reload runs a new
+query and requires fresh approval on [Databricks](#databricks-sql).
+Counts cover up to 50 sampled columns. Distinct counts exclude nulls, arrays
+and objects. A dash means every non-null value was unsupported.
 
 Both operations require `integration.use` and share the path prefix
 `/api/v1/projects/{pid}/integrations/{iid}/browse`. If the connection changes
 during a request, refresh the catalog before retrying (`409 Conflict`).
 
-- `GET /notebooks` takes `table`, `namespace` (parts joined with `%1F`), and
+- `GET /notebooks` takes `table`, a repeated `namespace`, and
   optional `limit` (default 20, maximum 50). Matches have `integration_binding`
   set to `unverified`. Check `coverage` for index status and `partial` for omitted
   matches. The 16 KiB limit drops lower-ranked matches first.
-- `POST /profile` takes a JSON body with `table`, a `namespace` array, and
-  optional `sample_rows` (default 20, maximum 100) and `columns` (up to 50 names).
-  The response includes `rows_sampled`, `truncated`, and per-column counts.
-  [Databricks](#databricks-sql) requires approval for each request.
+- `POST /preview` takes `table`, a `namespace` array and optional `limit` (default
+  20, maximum 100). Choose the response with `include_profile`.
+
+| `include_profile`  | CLI flag                     | Response                              |
+| ------------------ | ---------------------------- | ------------------------------------- |
+| Omitted or `false` | Omit                         | Columns and rows                      |
+| `true`             | `--include-profile true`     | Rows and a profile from the same read |
+| `"only"`           | `--include-profile '"only"'` | Profile without raw rows              |
+
+A profile reports `rows_sampled`, `truncated` and per-column counts. Pass
+`columns` to select up to 50 names for statistics. For [Google Sheets](#google-sheets),
+use positional names such as `column_1`. If the profile exceeds
+16 KiB, a combined preview keeps the rows, returns statistics for the first
+columns that fit and sets `profile.truncated`. A statistics-only request
+returns 422 instead. Select fewer columns to retry.
 
 ### Object-store browsing
 
@@ -947,6 +971,8 @@ tab from the refreshed list. After restoring access, click **Refresh**.
 In full browsing mode, **Preview range** reads columns A–Z and up to 100 rows
 below the header. Hub preserves blank cells and duplicate headers, displays
 formatted values from Sheets, and treats formula-like text as plain text.
+Because Sheets headers contain cell data, [profiles](#table-details) use
+`column_1`, `column_2`, and so on for both selection and output.
 
 **Open in Notebook** reads `A1:Z101` on the selected tab using the read-only
 Sheets scope, regardless of the preview size.

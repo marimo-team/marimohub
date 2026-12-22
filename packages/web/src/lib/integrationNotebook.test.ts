@@ -24,7 +24,6 @@ const kind = {
 	json_schema: { type: 'object' },
 	ui_hints: {},
 	supports_test: false,
-	supports_browse: false,
 	browse_surfaces: [],
 	secret_sources: { inline: false, references: [] },
 	requirements: ['pyspark[connect]>=4.2'],

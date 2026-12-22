@@ -2668,7 +2668,7 @@ export interface paths {
 		};
 		/**
 		 * Search table names in one integration (editor or above)
-		 * @description Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.complete is false, coverage.reason explains why the search stopped.
+		 * @description Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.partial is true, coverage.reason explains why the search stopped.
 		 */
 		get: operations['integrations.project.browse.search-tables'];
 		put?: never;
@@ -2707,29 +2707,9 @@ export interface paths {
 		put?: never;
 		/**
 		 * Preview a table's rows (editor or above)
-		 * @description Runs a bounded read-only scan. HTTP-native integrations execute through the guarded browse probe; other integrations use a fresh, isolated preview sandbox.
+		 * @description Runs a bounded read-only scan. HTTP-native integrations execute through the guarded browse probe or an isolated preview sandbox. Profiles count nulls and distinct primitive values in up to 50 sampled columns.
 		 */
 		post: operations['integrations.project.browse.preview'];
-		delete?: never;
-		options?: never;
-		head?: never;
-		patch?: never;
-		trace?: never;
-	};
-	'/api/v1/projects/{pid}/integrations/{iid}/browse/profile': {
-		parameters: {
-			query?: never;
-			header?: never;
-			path?: never;
-			cookie?: never;
-		};
-		get?: never;
-		put?: never;
-		/**
-		 * Profile a bounded preview sample in full mode (editor or above)
-		 * @description Counts apply only to the sampled rows. Distinct counts exclude nulls and unsupported values such as nested objects and arrays.
-		 */
-		post: operations['integrations.project.browse.profile'];
 		delete?: never;
 		options?: never;
 		head?: never;
@@ -6035,6 +6015,10 @@ export interface components {
 				};
 			};
 			supports_test: boolean;
+			/**
+			 * @deprecated
+			 * @description Use browse_surfaces.
+			 */
 			supports_browse: boolean;
 			/** @description The deployment has a query engine for this kind. */
 			supports_sql?: boolean;
@@ -6249,7 +6233,15 @@ export interface components {
 				personal_sign_in?: boolean;
 				notebook_requirements?: string[];
 				tables?: {
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					available: boolean;
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					preview: boolean;
 					reason?: string;
 				};
@@ -6272,9 +6264,25 @@ export interface components {
 					 * @enum {string}
 					 */
 					uri_scheme: 's3' | 'gs' | 'az' | 'unknown';
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					available: boolean;
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					preview: boolean;
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					download: boolean;
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					write?: boolean;
 					/**
 					 * @description Known values: none, bounded-key-name. Unrecognized values normalize to unknown.
@@ -6287,6 +6295,10 @@ export interface components {
 					reason?: string;
 				};
 				query?: {
+					/**
+					 * @deprecated
+					 * @description Use the corresponding operation in capabilities.
+					 */
 					available: boolean;
 					/**
 					 * @description Known values: duckdb, postgresql. Unrecognized values normalize to unknown.
@@ -6325,10 +6337,15 @@ export interface components {
 				total_data_size_bytes?: number;
 			};
 		};
-		IntegrationTablePreview: {
-			columns: string[];
-			rows: unknown[][];
-		};
+		IntegrationTablePreview:
+			| {
+					columns: string[];
+					rows: unknown[][];
+					profile?: components['schemas']['IntegrationTableProfile'];
+			  }
+			| {
+					profile: components['schemas']['IntegrationTableProfile'];
+			  };
 		IntegrationTableProfile: {
 			/** @enum {string} */
 			method: 'preview_sample';
@@ -25340,8 +25357,8 @@ export interface operations {
 				limit?: number;
 				cursor?: string;
 				fresh?: 'true' | 'false';
-				/** @description Namespace parts joined by U+001F (percent-encoded as %1F). */
-				parent?: string;
+				/** @description Repeat the parameter for each namespace part in order. Dots are literal. */
+				parent?: string[];
 			};
 			header?: never;
 			path: {
@@ -25467,8 +25484,8 @@ export interface operations {
 				limit?: number;
 				cursor?: string;
 				fresh?: 'true' | 'false';
-				/** @description Namespace parts joined by U+001F (percent-encoded as %1F). */
-				namespace: string;
+				/** @description Repeat the parameter for each namespace part in order. Dots are literal. */
+				namespace: string[];
 			};
 			header?: never;
 			path: {
@@ -25592,8 +25609,8 @@ export interface operations {
 		parameters: {
 			query: {
 				q: string;
-				/** @description Namespace parts joined by U+001F (percent-encoded as %1F). */
-				namespace?: string;
+				/** @description Repeat the parameter for each namespace part in order. Dots are literal. */
+				namespace?: string[];
 				limit?: number;
 			};
 			header?: never;
@@ -25621,12 +25638,10 @@ export interface operations {
 								table: string;
 							}[];
 							coverage: {
-								complete: boolean;
+								partial: boolean;
 								/** @enum {string|null} */
 								reason: 'limit' | 'bytes' | 'budget' | 'cycle' | 'timeout' | null;
 							};
-							scanned_entries: number;
-							browse_calls: number;
 						};
 					};
 				};
@@ -25719,8 +25734,8 @@ export interface operations {
 	'integrations.project.browse.schema': {
 		parameters: {
 			query: {
-				/** @description Namespace parts joined by U+001F (percent-encoded as %1F). */
-				namespace: string;
+				/** @description Repeat the parameter for each namespace part in order. Dots are literal. */
+				namespace: string[];
 				table: string;
 				fresh?: 'true' | 'false';
 			};
@@ -25852,11 +25867,14 @@ export interface operations {
 					limit?: number;
 					/** @description Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call. */
 					allow_warehouse_cost?: boolean;
+					columns?: string[];
+					/** @description Use true for rows and statistics, false or omit for rows alone, or "only" for statistics without raw rows. CLI values are JSON. */
+					include_profile?: boolean | 'only';
 				};
 			};
 		};
 		responses: {
-			/** @description Column names and a bounded row sample */
+			/** @description A bounded row sample, column statistics, or both */
 			200: {
 				headers: {
 					[name: string]: unknown;
@@ -25956,135 +25974,11 @@ export interface operations {
 			};
 		};
 	};
-	'integrations.project.browse.profile': {
-		parameters: {
-			query?: never;
-			header?: never;
-			path: {
-				pid: string;
-				iid: string;
-			};
-			cookie?: never;
-		};
-		requestBody: {
-			content: {
-				'application/json': {
-					namespace: string[];
-					table: string;
-					/** @description Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call. */
-					allow_warehouse_cost?: boolean;
-					/** @default 20 */
-					sample_rows?: number;
-					columns?: string[];
-				};
-			};
-		};
-		responses: {
-			/** @description Sample statistics for up to 50 columns */
-			200: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': {
-						/** @enum {boolean} */
-						success: true;
-						data: components['schemas']['IntegrationTableProfile'];
-					};
-				};
-			};
-			/** @description Authentication required */
-			401: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Access forbidden */
-			403: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Not found */
-			404: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Conflict */
-			409: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Request body too large */
-			413: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Validation error */
-			422: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Resource limit reached */
-			429: {
-				headers: {
-					/** @description Seconds to wait before retrying. */
-					'Retry-After': string;
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Internal server error */
-			500: {
-				headers: {
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-			/** @description Service unavailable */
-			503: {
-				headers: {
-					/** @description Seconds to wait before retrying. */
-					'Retry-After': string;
-					[name: string]: unknown;
-				};
-				content: {
-					'application/json': components['schemas']['ErrorResponse'];
-				};
-			};
-		};
-	};
 	'integrations.project.browse.notebooks': {
 		parameters: {
 			query: {
-				/** @description Namespace parts joined by U+001F (percent-encoded as %1F). */
-				namespace: string;
+				/** @description Repeat the parameter for each namespace part in order. Dots are literal. */
+				namespace: string[];
 				table: string;
 				limit?: number;
 			};
@@ -26437,7 +26331,8 @@ export interface operations {
 	'integrations.project.browse.query-schema': {
 		parameters: {
 			query?: {
-				focus_namespace?: string;
+				/** @description Repeat the parameter for each namespace part in order. Dots are literal. */
+				focus_namespace?: string[];
 				focus_table?: string;
 			};
 			header?: never;

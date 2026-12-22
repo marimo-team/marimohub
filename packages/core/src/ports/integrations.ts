@@ -82,6 +82,12 @@ export interface IntegrationDataSupport {
 	sql: boolean;
 }
 
+export function isDataKind({
+	data_support: support,
+}: Pick<KindDescriptor, 'data_support'>): boolean {
+	return support.notebook || support.tables || support.objects || support.sql;
+}
+
 /** Serializable kind description used to build integration forms. */
 export interface KindDescriptor {
 	kind: string;

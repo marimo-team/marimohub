@@ -32,7 +32,11 @@ import {
 import type { IntegrationsScope } from '@/api/hooks';
 import { isSkillList, compareSkills, MAX_SKILLS, newSkill, nextSkillName } from '@/lib/agentSkills';
 import type { SavedSkills, Skill } from '@/lib/agentSkills';
-import { supportsObjectBrowse, supportsTableBrowse } from '@/lib/integrationBrowse';
+import {
+	supportsDataOperation,
+	supportsObjectBrowse,
+	supportsTableBrowse,
+} from '@/lib/integrationBrowse';
 import { skillErrors } from '@/components/Skills/skillValidation';
 import type { HistoryContext } from '@/components/Skills/SkillHistoryDialog';
 import { ApiRequestError } from '@/api/client';
@@ -914,7 +918,7 @@ function probeScope(kind: IntegrationKind) {
 		case 'otlp_logs':
 			return 'Sends an empty log request.';
 	}
-	if (kind.data_support?.objects || supportsObjectBrowse(kind))
+	if (supportsDataOperation(kind, 'objects'))
 		return 'Lists storage locations or objects in the configured location.';
 	if (kind.category === 'package_registry') return 'Requests the package repository index.';
 	return 'Runs the provider’s connection check.';

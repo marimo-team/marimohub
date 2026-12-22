@@ -7,6 +7,7 @@ import {
 	ValidationError,
 	withDeadline,
 } from '@marimo-hub/core';
+import type { TablePreview } from '@marimo-hub/core';
 import type { SearchResponse } from '@marimo-hub/core/search';
 import { z } from 'zod';
 import { assertProjectActionOn, authorizeNotebookMeta } from '../shared';
@@ -22,11 +23,9 @@ export const TableSearchResult = z.object({
 		z.object({ integration_id: z.string(), namespace: browse.NamespaceParts, table: z.string() }),
 	),
 	coverage: z.object({
-		complete: z.boolean(),
+		partial: z.boolean(),
 		reason: z.enum(['limit', 'bytes', 'budget', 'cycle', 'timeout']).nullable(),
 	}),
-	scanned_entries: z.number().int().nonnegative(),
-	browse_calls: z.number().int().nonnegative(),
 });
 
 type TableSearchResult = z.infer<typeof TableSearchResult>;
@@ -43,9 +42,7 @@ export async function searchIntegrationTables(
 	let reason: TableSearchResult['coverage']['reason'] = null;
 	const output = () => ({
 		items,
-		coverage: { complete: reason === null, reason },
-		scanned_entries: scanned,
-		browse_calls: calls,
+		coverage: { partial: reason !== null, reason },
 	});
 	let stateToken: string | undefined;
 	const timeout = new UnavailableError('Table search timed out');
@@ -228,21 +225,48 @@ function boundedReferences(data: SearchResponse) {
 }
 
 const PROFILE_COLUMN_LIMIT = 50;
-export const TableProfileBody = browse.TablePreviewBody.omit({ limit: true }).extend({
-	sample_rows: browse.PreviewRowLimit,
+export const TableProfileBody = browse.TablePreviewBody.extend({
 	columns: z.array(z.string()).min(1).max(PROFILE_COLUMN_LIMIT).optional(),
 });
 
-export async function profileIntegrationTable(
+export const TableSampleBody = TableProfileBody.extend({
+	include_profile: z
+		.union([z.boolean(), z.literal('only')])
+		.optional()
+		.describe(
+			'Use true for rows and statistics, false or omit for rows alone, or "only" for statistics without raw rows. CLI values are JSON.',
+		),
+}).strict();
+
+export async function sampleIntegrationTable(
 	target: IntegrationBrowseContext,
-	input: z.infer<typeof TableProfileBody>,
+	input: z.infer<typeof TableSampleBody>,
 ) {
-	const sample = await browse.previewIntegrationTable(target, {
-		...input,
-		limit: input.sample_rows,
-	});
+	if (input.columns && !input.include_profile)
+		throw new ValidationError('Column selection requires a profile.');
+	const sample = await browse.previewIntegrationTable(target, input);
 	target.signal?.throwIfAborted();
-	const rows = sample.rows.slice(0, input.sample_rows);
+	const rows = sample.rows.slice(0, input.limit);
+	const preview = { columns: sample.columns, rows };
+	if (!input.include_profile) return { ...preview, profile: undefined };
+	// Sheets headers are cell values. Use the same positional names for selection and output.
+	const columns =
+		sample.kind === 'google_sheets'
+			? sample.columns.map((_, i) => `column_${i + 1}`)
+			: sample.columns;
+	const profile = sampleProfile({ columns, rows }, input);
+	if (input.include_profile === 'only') return boundedData({ profile });
+
+	// A paid read can fit the provider limit even when its column statistics do not.
+	while (profile.columns.length > 0 && dataBytes({ profile }) > DATA_MAX_BYTES) {
+		profile.columns.pop();
+		profile.truncated = true;
+	}
+	return { ...preview, profile };
+}
+
+function sampleProfile(sample: TablePreview, input: z.infer<typeof TableProfileBody>) {
+	const { rows } = sample;
 	if (input.columns?.some((name) => !sample.columns.includes(name)))
 		throw new ValidationError('A requested column is absent from the table preview.');
 	const indices = sample.columns
@@ -271,12 +295,12 @@ export async function profileIntegrationTable(
 			unsupported_count: unsupported,
 		};
 	});
-	return boundedData({
+	return {
 		method: 'preview_sample' as const,
 		rows_sampled: rows.length,
-		sample_limit: input.sample_rows,
-		truncated: indices.length > columns.length || sample.rows.length >= input.sample_rows,
+		sample_limit: input.limit,
+		truncated: indices.length > columns.length || rows.length >= input.limit,
 		sampling: 'Provider preview order; not a random sample or whole-table estimate.' as const,
 		columns,
-	});
+	};
 }

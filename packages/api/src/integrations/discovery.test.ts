@@ -8,11 +8,11 @@ import {
 import { setupDiscovery } from '../testing/integrationDiscovery';
 import { mcpPrincipal, mcpRequest } from '../testing/mcp';
 import * as browse from './browse';
-import { profileIntegrationTable, searchIntegrationTables } from './discovery';
+import { sampleIntegrationTable, searchIntegrationTables } from './discovery';
 import { DATA_MAX_BYTES, dataBytes } from './bounds';
 
 async function context() {
-	const { deps, project, catalog, listTables } = await setupDiscovery();
+	const { deps, project, catalog, listTables, previewRows } = await setupDiscovery();
 	return {
 		deps,
 		pid: project.id,
@@ -20,6 +20,7 @@ async function context() {
 		user: mcpPrincipal,
 		request: mcpRequest,
 		listTables,
+		previewRows,
 	};
 }
 const search = { q: 'order', namespace: ['sales'], limit: 20 };
@@ -29,6 +30,42 @@ afterEach(() => {
 });
 
 describe('bounded table discovery failures', () => {
+	it.each(['search', 'preview'] as const)(
+		'discards %s results when the credential expires during the read',
+		async (operation) => {
+			const target = await context();
+			const expires = Date.now() + 60_000;
+			target.user = {
+				...mcpPrincipal,
+				credential: { ...mcpPrincipal.credential, expiresAt: new Date(expires).toISOString() },
+			};
+			const expire = () => {
+				vi.spyOn(Date, 'now').mockReturnValue(expires);
+			};
+			target.listTables.mockImplementationOnce(async () => {
+				expire();
+				return { items: ['orders'], next_cursor: null };
+			});
+			target.previewRows.mockImplementationOnce(async () => {
+				expire();
+				return { columns: ['secret'], rows: [[1]] };
+			});
+			const pending =
+				operation === 'search'
+					? searchIntegrationTables(target, search)
+					: sampleIntegrationTable(target, {
+							namespace: ['sales'],
+							table: 'orders',
+							limit: 1,
+							include_profile: 'only',
+						});
+			await expect(pending).rejects.toBeInstanceOf(ForbiddenError);
+			expect(
+				operation === 'search' ? target.listTables : target.previewRows,
+			).toHaveBeenCalledOnce();
+		},
+	);
+
 	it('continues through empty pages and deduplicates repeated table names', async () => {
 		const target = await context();
 		const list = vi
@@ -39,7 +76,7 @@ describe('bounded table discovery failures', () => {
 		expect(result.items).toEqual([
 			{ integration_id: target.iid, namespace: ['sales'], table: 'orders' },
 		]);
-		expect(result.coverage.complete).toBe(true);
+		expect(result.coverage.partial).toBe(false);
 		expect(list).toHaveBeenCalledTimes(2);
 	});
 
@@ -50,13 +87,13 @@ describe('bounded table discovery failures', () => {
 			.mockResolvedValue({ items: ['orders', 'order_items'], next_cursor: null });
 		expect(await searchIntegrationTables(target, { ...search, limit: 1 })).toMatchObject({
 			items: [{ table: 'orders' }],
-			coverage: { complete: false, reason: 'limit' },
+			coverage: { partial: true, reason: 'limit' },
 		});
 		list.mockResolvedValue({ items: ['orders', `order_${'界'.repeat(6000)}`], next_cursor: null });
 		const result = await searchIntegrationTables(target, search);
 		expect(result).toMatchObject({
 			items: [{ table: 'orders' }],
-			coverage: { complete: false, reason: 'bytes' },
+			coverage: { partial: true, reason: 'bytes' },
 		});
 		expect(dataBytes(result)).toBeLessThanOrEqual(DATA_MAX_BYTES);
 	});
@@ -69,8 +106,7 @@ describe('bounded table discovery failures', () => {
 			.mockImplementation(async () => ({ items: [], next_cursor: String(++page) }));
 		expect(await searchIntegrationTables(target, search)).toMatchObject({
 			items: [],
-			browse_calls: 32,
-			coverage: { complete: false, reason: 'budget' },
+			coverage: { partial: true, reason: 'budget' },
 		});
 		expect(list).toHaveBeenCalledTimes(32);
 	});
@@ -83,7 +119,7 @@ describe('bounded table discovery failures', () => {
 			.mockRejectedValue(new ResourceExhaustedError('Rate limited'));
 		expect(await searchIntegrationTables(target, search)).toMatchObject({
 			items: [{ table: 'orders' }],
-			coverage: { complete: false, reason: 'budget' },
+			coverage: { partial: true, reason: 'budget' },
 		});
 		for (const error of [
 			new ForbiddenError('Denied'),
@@ -104,7 +140,7 @@ describe('bounded table discovery failures', () => {
 		}));
 		const wide = { ...search, limit: 50 };
 		const exhausted = await searchIntegrationTables(target, wide);
-		expect(exhausted).toMatchObject({ coverage: { complete: false, reason: 'budget' } });
+		expect(exhausted).toMatchObject({ coverage: { partial: true, reason: 'budget' } });
 		expect(target.listTables).toHaveBeenCalledTimes(32);
 		for (let i = 0; i < 20; i++) {
 			expect(browse.consumeIntegrationBudget(target.deps, 'browse', target.user.id)).toBe(true);
@@ -116,7 +152,7 @@ describe('bounded table discovery failures', () => {
 		target.listTables.mockClear();
 		const partial = await searchIntegrationTables(target, { ...wide, namespace: ['other'] });
 		expect(target.listTables).toHaveBeenCalledTimes(5);
-		expect(partial).toMatchObject({ coverage: { complete: false, reason: 'budget' } });
+		expect(partial).toMatchObject({ coverage: { partial: true, reason: 'budget' } });
 		expect(partial.items).toHaveLength(5);
 	});
 
@@ -124,7 +160,7 @@ describe('bounded table discovery failures', () => {
 		const target = await context();
 		target.listTables.mockResolvedValue({ items: [], next_cursor: 'same' });
 		expect(await searchIntegrationTables(target, search)).toMatchObject({
-			coverage: { complete: false, reason: 'cycle' },
+			coverage: { partial: true, reason: 'cycle' },
 		});
 	});
 
@@ -141,7 +177,7 @@ describe('bounded table discovery failures', () => {
 		const pending = searchIntegrationTables(target, search);
 		await vi.advanceTimersByTimeAsync(6500);
 		const result = await pending;
-		expect(result).toMatchObject({ items: [], coverage: { complete: false, reason: 'timeout' } });
+		expect(result).toMatchObject({ items: [], coverage: { partial: true, reason: 'timeout' } });
 		resolve({ items: ['orders'], next_cursor: null });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(result.items).toEqual([]);
@@ -192,18 +228,24 @@ describe('bounded table discovery failures', () => {
 		const target = await context();
 		const preview = vi
 			.spyOn(browse, 'previewIntegrationTable')
-			.mockResolvedValue({ columns: ['value'], rows: [] });
-		const input = { namespace: ['sales'], table: 'orders', sample_rows: 20 };
-		expect(await profileIntegrationTable(target, input)).toMatchObject({
+			.mockResolvedValue({ kind: 'test_catalog', columns: ['value'], rows: [] });
+		const input = {
+			namespace: ['sales'],
+			table: 'orders',
+			limit: 20,
+			include_profile: 'only' as const,
+		};
+		expect((await sampleIntegrationTable(target, input)).profile).toMatchObject({
 			rows_sampled: 0,
 			columns: [{ null_count: 0, distinct_count: 0 }],
 		});
 		preview.mockResolvedValue({
+			kind: 'test_catalog',
 			columns: ['value'],
 			rows: [[null], [], [1], ['1'], [true], [{ secret: 'private' }]],
 		});
-		const result = await profileIntegrationTable(target, input);
-		expect(result.columns).toEqual([
+		const result = await sampleIntegrationTable(target, input);
+		expect(result.profile?.columns).toEqual([
 			{ name: 'value', null_count: 2, non_null_count: 4, distinct_count: 3, unsupported_count: 1 },
 		]);
 		expect(JSON.stringify(result)).not.toContain('private');

@@ -1,13 +1,14 @@
-import { profileIntegrationTable } from '../integrations/discovery';
+import { sampleIntegrationTable } from '../integrations/discovery';
 import { DATA_MAX_BYTES, dataBytes } from '../integrations/bounds';
 import { localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 import { UserId } from '@marimo-hub/core';
 import { setupNotebookSearch } from '../testing/notebookSearch';
 import { createTestApi, expectOk, expectError } from '../testing';
 import { setupDiscovery } from '../testing/integrationDiscovery';
 import { connectMcpClient, mcpPrincipal, mcpRequest } from '../testing/mcp';
 
+const stats = { include_profile: 'only' as const };
 const table = { namespace: ['sales'], table: 'orders' };
 
 async function fixture({ enableSearch = true, preview = true, classified = false } = {}) {
@@ -43,13 +44,67 @@ async function fixture({ enableSearch = true, preview = true, classified = false
 		resourceSecurity,
 		preview: `${base}/preview`,
 		indexer: search.indexer,
-		profile: `${base}/profile`,
 		references: `${base}/notebooks?namespace=sales&table=orders`,
 	};
 }
 
+it('serves rows and statistics from one bounded read and rejects ambiguous modes', async () => {
+	const { api, preview, previewRows } = await fixture();
+	for (const extra of [{ include_profile: 'invalid' }, { columns: ['id'] }, { sample_rows: 1 }])
+		await expectError(await api.request('POST', preview, { ...table, ...extra }), 422);
+	expect(previewRows).not.toHaveBeenCalled();
+	previewRows.mockResolvedValue({ columns: ['id'], rows: [[1], [2]] });
+	expect(
+		await expectOk(
+			await api.request('POST', preview, { ...table, limit: 1, include_profile: true }),
+		),
+	).toMatchObject({
+		columns: ['id'],
+		rows: [[1]],
+		profile: { rows_sampled: 1, columns: [{ name: 'id', distinct_count: 1 }] },
+	});
+	expect(previewRows).toHaveBeenCalledOnce();
+	expect(
+		await expectOk(
+			await api.request('POST', preview, { ...table, limit: 1, include_profile: false }),
+		),
+	).toEqual({ columns: ['id'], rows: [[1]] });
+});
+
+it('bounds the profile response without serializing raw rows', async () => {
+	const { api, preview, previewRows } = await fixture();
+	previewRows.mockResolvedValueOnce({ columns: ['id'], rows: [['界'.repeat(DATA_MAX_BYTES)]] });
+	const data = await expectOk(await api.request('POST', preview, { ...table, ...stats }));
+	expect(dataBytes(data)).toBeLessThanOrEqual(DATA_MAX_BYTES);
+	previewRows.mockResolvedValueOnce({ columns: ['界'.repeat(DATA_MAX_BYTES)], rows: [] });
+	await expectError(await api.request('POST', preview, { ...table, ...stats }), 422);
+});
+
+it('never substitutes a prefix for an explicit statistics-only selection', async () => {
+	const { api, preview, previewRows, call } = await fixture();
+	const names = Array.from({ length: 50 }, (_, i) => `${'界'.repeat(82)}${i}`);
+	previewRows.mockResolvedValue({ columns: names, rows: [names.map(() => 'private')] });
+	const input = { ...table, columns: [names[49]] };
+	const selected = await expectOk(
+		await api.request('POST', preview, { ...input, ...stats }),
+		'integrations.project.browse.preview',
+	);
+	expect(selected).toMatchObject({ profile: { truncated: false, columns: [{ name: names[49] }] } });
+	expect(JSON.stringify(selected)).not.toContain('private');
+	const result = await call('profile_table', input);
+	expect(result.structuredContent).toEqual(selected.profile);
+	expect(JSON.stringify(result)).not.toContain('private');
+	await expectError(
+		await api.request('POST', preview, { ...table, ...stats, columns: names }),
+		422,
+	);
+	const oversized = await call('profile_table', { ...table, columns: names });
+	expect(oversized.isError).toBe(true);
+	expect(JSON.stringify(oversized)).not.toContain('private');
+});
+
 it('returns only sample statistics for nested values and empty samples', async () => {
-	const { api, previewRows, profile, call } = await fixture();
+	const { api, previewRows, preview, call } = await fixture();
 	previewRows.mockResolvedValue({
 		columns: ['obj', 'id'],
 		rows: [
@@ -58,9 +113,12 @@ it('returns only sample statistics for nested values and empty samples', async (
 			[null, 2],
 		],
 	});
-	const res = await api.request('POST', profile, table);
+	const res = await api.request('POST', preview, { ...table, ...stats });
 	expect(res.headers.get('cache-control')).toBe('no-store');
-	const data = await expectOk(res, 'integrations.project.browse.profile');
+	const result = await expectOk(res, 'integrations.project.browse.preview');
+	expect(Object.keys(result)).toEqual(['profile']);
+	const data = result.profile;
+	assert.isDefined(data);
 	expect(data).toMatchObject({
 		rows_sampled: 3,
 		sample_limit: 20,
@@ -72,9 +130,11 @@ it('returns only sample statistics for nested values and empty samples', async (
 	expect(JSON.stringify(data)).not.toContain('hidden');
 	expect((await call('profile_table', table)).structuredContent).toEqual(data);
 	previewRows.mockResolvedValue({ columns: ['id'], rows: [] });
-	expect(await expectOk(await api.request('POST', profile, table))).toMatchObject({
-		rows_sampled: 0,
-		columns: [{ null_count: 0, distinct_count: 0 }],
+	expect(await expectOk(await api.request('POST', preview, { ...table, ...stats }))).toMatchObject({
+		profile: {
+			rows_sampled: 0,
+			columns: [{ null_count: 0, distinct_count: 0 }],
+		},
 	});
 });
 
@@ -111,17 +171,17 @@ it('checks live notebook access for possible references in metadata mode without
 });
 
 it('handles missing search and rejects invalid sample sizes before upstream access', async () => {
-	const { api, getTableSchema, previewRows, references, profile } = await fixture({
+	const { api, getTableSchema, previewRows, references, preview } = await fixture({
 		enableSearch: false,
 	});
 	await expectError(await api.request('GET', references), 404);
-	await expectError(await api.request('POST', profile, { ...table, sample_rows: 101 }), 422);
+	await expectError(await api.request('POST', preview, { ...table, ...stats, limit: 101 }), 422);
 	expect(getTableSchema).not.toHaveBeenCalled();
 	expect(previewRows).not.toHaveBeenCalled();
 });
 
 it('requires integration.use on both endpoints', async () => {
-	const { api, bucket, project, integrations, getTableSchema, previewRows, references, profile } =
+	const { api, bucket, project, integrations, getTableSchema, previewRows, references, preview } =
 		await fixture();
 	const { request } = createTestApi({
 		bucket,
@@ -136,7 +196,7 @@ it('requires integration.use on both endpoints', async () => {
 		deps: { integrations, dataBrowser: api.deps.dataBrowser, search: api.deps.search },
 	});
 	await expectError(await request('GET', references), 403);
-	await expectError(await request('POST', profile, table), 403);
+	await expectError(await request('POST', preview, { ...table, ...stats }), 403);
 	expect(getTableSchema).not.toHaveBeenCalled();
 	expect(previewRows).not.toHaveBeenCalled();
 });
@@ -166,7 +226,7 @@ it.each(['profile', 'notebooks'])(
 			previewRows,
 			getTableSchema,
 			references,
-			profile,
+			preview,
 		} = await editorFixture();
 		const demote = () => projects.updateMemberRole(project.id, editor, 'viewer', mcpPrincipal.id);
 		if (operation === 'profile') {
@@ -182,32 +242,33 @@ it.each(['profile', 'notebooks'])(
 		}
 		const res =
 			operation === 'profile'
-				? await request('POST', profile, table)
+				? await request('POST', preview, { ...table, ...stats })
 				: await request('GET', references);
 		await expectError(res, 403);
 	},
 );
 
 it('rejects a profile when the integration is renamed during sampling', async () => {
-	const { api, project, catalog, integrations, previewRows, profile } = await fixture();
+	const { api, project, catalog, integrations, previewRows, preview } = await fixture();
 	previewRows.mockImplementationOnce(async () => {
 		await integrations.update(project.id, catalog.id, { name: 'new-warehouse' }, mcpPrincipal.id);
 		return { columns: ['old'], rows: [[42]] };
 	});
-	await expectError(await api.request('POST', profile, table), 409);
+	await expectError(await api.request('POST', preview, { ...table, ...stats }), 409);
 });
 
 it('bounds partial profiles by row and column without including excess values', async () => {
-	const { api, previewRows, profile } = await fixture();
+	const { api, previewRows, preview } = await fixture();
 	const columns = Array.from({ length: 51 }, (_, i) => `field_${i}`);
 	previewRows.mockResolvedValue({
 		columns,
 		rows: [columns, columns.map(() => null), columns.map(() => 'excess')],
 	});
-	const data = await expectOk(
-		await api.request('POST', profile, { ...table, sample_rows: 2 }),
-		'integrations.project.browse.profile',
+	const { profile: data } = await expectOk(
+		await api.request('POST', preview, { ...table, ...stats, limit: 2 }),
+		'integrations.project.browse.preview',
 	);
+	assert.isDefined(data);
 	expect(data).toMatchObject({ rows_sampled: 2, truncated: true, sample_limit: 2 });
 	expect(data.columns).toHaveLength(50);
 	expect(data.columns[49]).toEqual({
@@ -219,10 +280,10 @@ it('bounds partial profiles by row and column without including excess values', 
 	});
 	expect(JSON.stringify(data)).not.toContain('field_50');
 	const selected = await expectOk(
-		await api.request('POST', profile, { ...table, columns: ['field_50'] }),
-		'integrations.project.browse.profile',
+		await api.request('POST', preview, { ...table, ...stats, columns: ['field_50'] }),
+		'integrations.project.browse.preview',
 	);
-	expect(selected).toMatchObject({
+	expect(selected.profile).toMatchObject({
 		rows_sampled: 3,
 		truncated: false,
 		columns: [{ name: 'field_50', distinct_count: 2 }],
@@ -233,7 +294,7 @@ it('does not dispatch an already cancelled profile to the provider', async () =>
 	const { api, project, catalog, previewRows } = await fixture();
 	const signal = AbortSignal.abort(new Error('Stopped'));
 	await expect(
-		profileIntegrationTable(
+		sampleIntegrationTable(
 			{
 				deps: api.deps,
 				user: mcpPrincipal,
@@ -242,7 +303,7 @@ it('does not dispatch an already cancelled profile to the provider', async () =>
 				signal,
 				request: mcpRequest,
 			},
-			{ ...table, sample_rows: 20 },
+			{ ...table, ...stats, limit: 20 },
 		),
 	).rejects.toThrow('Stopped');
 	expect(previewRows).not.toHaveBeenCalled();
@@ -272,7 +333,14 @@ describe.each(changes)('clearance %s during a request', (change) => {
 			changeClearance(change);
 			return { columns: ['restricted'], rows: [[42]] };
 		});
-		await expectError(await api.request('POST', world[operation], table), 404);
+		await expectError(
+			await api.request(
+				'POST',
+				world.preview,
+				operation === 'profile' ? { ...table, ...stats } : table,
+			),
+			404,
+		);
 		expect(previewRows).toHaveBeenCalledOnce();
 	});
 

@@ -47,7 +47,6 @@ export const icebergKind: IntegrationKind = {
 	json_schema: { type: 'object', properties: {} },
 	ui_hints: {},
 	supports_test: true,
-	supports_browse: true,
 	browse_surfaces: ['tables'],
 	requirements: [],
 	secret_sources: { inline: false, references: [] },
@@ -69,7 +68,6 @@ export const objectKind: IntegrationKind = {
 	...icebergKind,
 	kind: 's3',
 	title: 'S3',
-	supports_browse: true,
 	browse_surfaces: ['objects'],
 };
 
@@ -87,7 +85,6 @@ export const pysparkKind: IntegrationKind = {
 	category: 'engine',
 	brand: { icon: 'apachespark', color: '#E25A1C' },
 	supports_test: false,
-	supports_browse: false,
 	browse_surfaces: [],
 	requirements: ['pyspark[connect]>=4.2'],
 };
@@ -272,9 +269,9 @@ function makeFetch({
 			if (objectFailures.preview) return failed(objectFailures.preview);
 			return ok(objectPreview);
 		}
-		if (method === 'POST' && url.endsWith('/browse/profile'))
-			return profileResponse?.() ?? failed('Unexpected profile');
 		if (method === 'POST' && url.endsWith('/browse/preview')) {
+			if (asRecord(JSON.parse(String(init?.body)))?.include_profile === 'only')
+				return profileResponse?.() ?? failed('Unexpected profile');
 			return previewResponse?.() ?? ok({ columns: ['id', 'status'], rows: [[1, 'paid']] });
 		}
 		if (method !== 'GET') throw new Error(`unexpected ${method} ${url}`);

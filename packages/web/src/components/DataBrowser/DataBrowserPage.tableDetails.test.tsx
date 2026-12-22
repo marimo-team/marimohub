@@ -7,7 +7,98 @@ import { IID, PID, databricks, ordersUrl, setup } from './DataBrowserPage.testWo
 const full = { metadata: true, preview: true };
 const tab = (name: string) => screen.findByRole('tab', { name });
 const reads = (fetch: ReturnType<typeof setup>) =>
-	fetch.mock.calls.filter(([url]) => /\/browse\/(profile|preview)$/.test(String(url)));
+	fetch.mock.calls.filter(([url]) => String(url).endsWith('/browse/preview'));
+
+const profileOk = (profile: unknown) => jsonOk({ profile });
+
+it('reuses a paid preview sample on the Profile tab until another explicit execution', async () => {
+	const user = setupUser();
+	const columns = Array.from({ length: 50 }, (_, i) => `${'界'.repeat(82)}${i}`);
+	const fetch = setup(ordersUrl, {
+		...databricks,
+		previewResponse: () =>
+			jsonOk({
+				columns,
+				rows: [columns.map((_, i) => `value-${i}`)],
+				profile: {
+					rows_sampled: 1,
+					sample_limit: 20,
+					truncated: true,
+					columns: columns.slice(0, 48).map((name) => ({
+						name,
+						null_count: 0,
+						non_null_count: 1,
+						distinct_count: 1,
+						unsupported_count: 0,
+					})),
+				},
+			}),
+	});
+	await user.click(await tab('Preview'));
+	await user.click(screen.getByRole('button', { name: 'Accept costs and load preview' }));
+	await screen.findByText('value-49');
+	expect(screen.getByRole('button', { name: 'Accept costs and reload preview' })).toBeVisible();
+	await user.click(await tab('Profile'));
+	await screen.findByText('1 row sampled');
+	expect(screen.getByRole('button', { name: 'Accept costs and reload profile' })).toBeVisible();
+	expect(screen.getByText(/first 48 of 50 columns/)).toBeVisible();
+	await user.click(await tab('Preview'));
+	expect(await screen.findByText('value-49')).toBeVisible();
+	expect(reads(fetch)).toHaveLength(1);
+	expect(JSON.parse(String(reads(fetch)[0][1]?.body))).toMatchObject({
+		include_profile: true,
+		allow_warehouse_cost: true,
+		limit: 20,
+	});
+});
+
+it.each(['rotation', 'expiry'])(
+	'clears a paid sample on credential %s without replaying it',
+	async (change) => {
+		const user = setupUser();
+		const entry = { ...databricks.entry };
+		let expired = false;
+		const denied = () => jsonError('UNAUTHORIZED', 'Access expired', 401);
+		const fetch = setup(ordersUrl, {
+			...databricks,
+			entry,
+			connectionResponse: () => (expired ? denied() : undefined),
+			previewResponse: () =>
+				expired
+					? denied()
+					: jsonOk({
+							columns: ['id'],
+							rows: [['private row']],
+							profile: { rows_sampled: 1, sample_limit: 20, columns: [] },
+						}),
+		});
+		await user.click(await tab('Preview'));
+		await user.click(screen.getByRole('button', { name: 'Accept costs and load preview' }));
+		await screen.findByText('private row');
+		if (change === 'expiry') {
+			expired = true;
+			await user.click(screen.getByRole('button', { name: 'Accept costs and reload preview' }));
+			await screen.findByText(/Access expired/);
+			expect(screen.queryByRole('tab', { name: 'Preview' })).toBeNull();
+			expect(reads(fetch)).toHaveLength(2);
+		} else {
+			entry.current_version++;
+			await user.click(screen.getByRole('button', { name: 'Refresh' }));
+			await waitFor(() =>
+				expect(screen.getByRole('tab', { name: 'Schema' })).toHaveAttribute(
+					'aria-selected',
+					'true',
+				),
+			);
+			await user.click(await tab('Profile'));
+			expect(screen.queryByText('1 row sampled')).toBeNull();
+			await user.click(await tab('Preview'));
+			expect(screen.getByRole('button', { name: 'Accept costs and load preview' })).toBeVisible();
+			expect(reads(fetch)).toHaveLength(1);
+		}
+		expect(screen.queryByText('private row')).toBeNull();
+	},
+);
 
 function matches(title: string, partial = false) {
 	return jsonOk({
@@ -49,7 +140,7 @@ it('searches indexed code only on opening Used in notebooks in metadata mode', a
 	expect(screen.getByText(/omit lower-ranked matches/)).toBeInTheDocument();
 	expect(searches()).toHaveLength(1);
 	const url = new URL(String(searches()[0][0]), 'http://test');
-	expect(url.searchParams.get('namespace')).toBe('main\u001fsales');
+	expect(url.searchParams.getAll('namespace')).toEqual(['main', 'sales']);
 	expect(url.searchParams.get('table')).toBe('orders');
 	expect(reads(fetch)).toHaveLength(0);
 });
@@ -58,7 +149,7 @@ it('explains unavailable search and loads an empty profile only on request', asy
 	const user = setupUser();
 	const fetch = setup(ordersUrl, {
 		capability: full,
-		profileResponse: () => jsonOk({ rows_sampled: 0, sample_limit: 20, columns: [] }),
+		profileResponse: () => profileOk({ rows_sampled: 0, sample_limit: 20, columns: [] }),
 	});
 	await user.click(await tab('Used in notebooks'));
 	expect(screen.getByText(/code search is unavailable/)).toBeInTheDocument();
@@ -70,7 +161,8 @@ it('explains unavailable search and loads an empty profile only on request', asy
 	expect(JSON.parse(String(reads(fetch)[0][1]?.body))).toEqual({
 		namespace: ['main', 'sales'],
 		table: 'orders',
-		sample_rows: 20,
+		limit: 20,
+		include_profile: 'only',
 	});
 });
 
@@ -79,7 +171,7 @@ it('requires each Databricks profile click to accept charges and explains nested
 	const fetch = setup(ordersUrl, {
 		...databricks,
 		profileResponse: () =>
-			jsonOk({
+			profileOk({
 				rows_sampled: 3,
 				sample_limit: 20,
 				columns: [
@@ -163,14 +255,14 @@ it.each(['Profile', 'Used in notebooks'])(
 		await user.click(await tab(name));
 		if (name === 'Profile') await user.click(screen.getByRole('button', { name: 'Load profile' }));
 		const signal = () =>
-			fetch.mock.calls.find(([url]) => /\/browse\/(profile|notebooks)/.test(String(url)))?.[1]
+			fetch.mock.calls.find(([url]) => /\/browse\/(preview|notebooks)/.test(String(url)))?.[1]
 				?.signal;
 		await waitFor(() => expect(signal()?.aborted).toBe(false));
 		await user.click(await screen.findByText('refunds'));
 		await waitFor(() => expect(signal()?.aborted).toBe(true));
 		await act(async () =>
 			pending.resolve(
-				name === 'Profile' ? jsonOk({ rows_sampled: 7, columns: [] }) : matches('Old match'),
+				name === 'Profile' ? profileOk({ rows_sampled: 7, columns: [] }) : matches('Old match'),
 			),
 		);
 		expect(await tab('Schema')).toHaveAttribute('aria-selected', 'true');
@@ -213,7 +305,7 @@ it('flags a limited profile and clears it when a reload fails without retrying',
 		profileResponse: () =>
 			fail
 				? jsonError('SERVICE_UNAVAILABLE', 'Warehouse unavailable', 503)
-				: jsonOk({
+				: profileOk({
 						rows_sampled: 20,
 						sample_limit: 20,
 						truncated: true,
@@ -248,7 +340,7 @@ it.each(['restricted', 'unavailable'])(
 		const fetch = setup(ordersUrl, {
 			...databricks,
 			codeSearch: true,
-			profileResponse: () => jsonOk({ rows_sampled: 0, sample_limit: 20, columns: [] }),
+			profileResponse: () => profileOk({ rows_sampled: 0, sample_limit: 20, columns: [] }),
 			catalogResponse: (url) => {
 				if (url.pathname.endsWith('/browse/notebooks'))
 					return ++searches === 1 ? matches('Private report') : pending.promise;
@@ -271,6 +363,8 @@ it.each(['restricted', 'unavailable'])(
 		await screen.findByText(change === 'restricted' ? /No possible references/ : 'Search failed');
 		expect(screen.queryByText('Private report')).toBeNull();
 		expect(searches).toBe(2);
+		await user.click(await tab('Profile'));
+		expect(screen.queryByText('This sample returned no rows.')).toBeNull();
 		expect(reads(fetch)).toHaveLength(1);
 	},
 );

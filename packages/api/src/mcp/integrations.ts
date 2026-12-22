@@ -2,7 +2,7 @@ import {
 	searchIntegrationTables,
 	findNotebooksUsingTable,
 	TableProfileBody,
-	profileIntegrationTable,
+	sampleIntegrationTable,
 	TableSearchQuery,
 	TABLE_SEARCH_LIMIT,
 } from '../integrations/discovery';
@@ -32,7 +32,6 @@ import {
 	listIntegrationObjects,
 	listIntegrationTables,
 	previewIntegrationObject,
-	previewIntegrationTable,
 	requireIntegrations,
 } from '../integrations/browse';
 import { capabilityAction } from '../integrations/capabilities';
@@ -256,15 +255,18 @@ export function registerIntegrationTools(
 	if (deps.dataBrowser.preview) {
 		registerBrowse(
 			'profile_table',
-			`Count nulls and distinct primitive values in a preview sample. Counts apply only to sampled rows. ${WAREHOUSE_WARNING}`,
-			IntegrationSelector.extend({ ...TableProfileBody.shape, namespace: Namespace }),
-			profileIntegrationTable,
+			`Count nulls and distinct primitive values in a sample without returning rows. Select Sheets columns by position (column_1, column_2, …). ${WAREHOUSE_WARNING}`,
+			IntegrationSelector.extend({ ...TableProfileBody.shape, namespace: Namespace }).strict(),
+			async (target, input) => {
+				const result = await sampleIntegrationTable(target, { ...input, include_profile: 'only' });
+				return result.profile!;
+			},
 		);
 		registerBrowse(
 			'preview_table',
 			`Read a bounded row sample without creating a notebook. May start temporary preview compute. ${WAREHOUSE_WARNING}`,
-			IntegrationSelector.extend({ ...TablePreviewBody.shape, namespace: Namespace }),
-			previewIntegrationTable,
+			IntegrationSelector.extend({ ...TablePreviewBody.shape, namespace: Namespace }).strict(),
+			sampleIntegrationTable,
 		);
 	}
 	if (deps.dataBrowser.query) {

@@ -1,3 +1,5 @@
+import { DATA_MAX_BYTES, dataBytes } from '../integrations/bounds';
+import { connectMcpClient, mcpPrincipal } from '../testing/mcp';
 import { databricksFixture, fetchDatabricks } from '../testing/databricks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from '@hono/zod-openapi';
@@ -39,9 +41,6 @@ import { clearIntegrationBrowseStateForTests } from './integrations';
 const codec = new AesGcmSecretCodec({ kek: '/ECMzY/eM7nlHPPNu+OM2wv0lWiFuHUScSJxNmh64N8=' });
 
 afterEach(() => vi.restoreAllMocks());
-
-/** U+001F, the separator multi-part namespaces use in query params. */
-const SEP = String.fromCharCode(0x1f);
 
 let namespaceSignal: AbortSignal | undefined;
 let tableSignal: AbortSignal | undefined;
@@ -432,7 +431,8 @@ describe('Data browser routes', () => {
 		};
 		const sheets = browserDeps(bucket, undefined, undefined, { database });
 		sheets.dataBrowser.preview = true;
-		const manager = createTestApi({ bucket, userId: ACTOR, deps: sheets }).request;
+		const api = createTestApi({ bucket, userId: ACTOR, deps: sheets });
+		const manager = api.request;
 		const created = await expectOk(
 			await manager('POST', `/projects/${pid}/integrations`, {
 				kind: 'google_sheets',
@@ -444,7 +444,7 @@ describe('Data browser routes', () => {
 		);
 		expect(JSON.stringify(created)).not.toContain('secret-fixture');
 		const connection = `/projects/${pid}/integrations/${created.id}`;
-		return { pid, manager, sheets, connection, base: `${connection}/browse` };
+		return { pid, manager, sheets, deps: api.deps, connection, base: `${connection}/browse` };
 	}
 
 	it.each([
@@ -484,6 +484,43 @@ describe('Data browser routes', () => {
 			release.resolve();
 		}
 		await expectError(await pending, status, code);
+	});
+
+	it('uses positional aliases for Sheets profiles without disclosing header cells', async () => {
+		const read = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+		const { pid, manager, base, deps } = await createSheets(read);
+		const table = { namespace: ['tabs'], table: 'Budget' };
+		const stats = { ...table, include_profile: 'only', columns: ['column_3'] };
+		const selected = await expectOk(
+			await manager('POST', `${base}/preview`, stats),
+			'integrations.project.browse.preview',
+		);
+		expect(selected).toMatchObject({ profile: { columns: [{ name: 'column_3' }] } });
+		expect(selected).not.toHaveProperty('rows');
+		expect(JSON.stringify(selected)).not.toMatch(/Total|\$2/);
+		const mcp = await connectMcpClient(deps, { ...mcpPrincipal, id: ACTOR });
+		const result = await mcp.callTool({
+			name: 'profile_table',
+			arguments: { project: pid, integration: 'budget', ...table },
+		});
+		expect(result.structuredContent).toMatchObject({
+			columns: [{ name: 'column_1' }, { name: 'column_2' }, { name: 'column_3' }],
+		});
+		expect(JSON.stringify(result)).not.toMatch(/Total|\$2/);
+		const combined = await expectOk(
+			await manager('POST', `${base}/preview`, { ...table, include_profile: true }),
+			'integrations.project.browse.preview',
+		);
+		expect(combined).toMatchObject({
+			columns: ['', 'Total', 'Total'],
+			rows: [['', '$2.00', '']],
+			profile: result.structuredContent,
+		});
+		expect(read).toHaveBeenCalledTimes(3);
+		await expectError(
+			await manager('POST', `${base}/preview`, { ...stats, columns: ['Total'] }),
+			422,
+		);
 	});
 
 	it('exposes Sheets tabs, redacted starter and bounded formatted values through table browse', async () => {
@@ -650,7 +687,7 @@ describe('Data browser routes', () => {
 			'VALIDATION_ERROR',
 		);
 		const schema = await expectOk(
-			await manager('GET', `${base}/schema?namespace=main%1Fsales&table=orders`),
+			await manager('GET', `${base}/schema?namespace=main&namespace=sales&table=orders`),
 			'integrations.project.browse.schema',
 		);
 		expect(schema.snippet).toContain('def load_rows():');
@@ -660,18 +697,59 @@ describe('Data browser routes', () => {
 		);
 	});
 
+	it('keeps a paid Databricks preview when long column names overflow the profile', async () => {
+		const { manager, base, probe, deps } = await databricksApi();
+		deps.dataBrowser.preview = true;
+		const columns = Array.from({ length: 50 }, (_, i) => `${'界'.repeat(82)}${i}`);
+		const rows = [columns.map(() => '42')];
+		probe.fetch.mockImplementation(async (url, init) =>
+			init?.method === 'POST'
+				? {
+						ok: true,
+						status: 200,
+						json: async () => ({
+							statement_id: 'statement-1',
+							status: { state: 'SUCCEEDED' },
+							manifest: { schema: { columns: columns.map((name) => ({ name })) } },
+							result: { data_array: rows },
+						}),
+					}
+				: fetchDatabricks(url, init),
+		);
+		const data = await expectOk(
+			await manager('POST', `${base}/preview`, {
+				namespace: ['main', 'sales'],
+				table: 'orders',
+				allow_warehouse_cost: true,
+				include_profile: true,
+			}),
+			'integrations.project.browse.preview',
+		);
+		expect(probe.fetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+		expect(data).toMatchObject({ columns, rows, profile: { truncated: true, rows_sampled: 1 } });
+		const profile = data.profile!;
+		const count = profile.columns.length;
+		expect(count).toBeGreaterThan(0);
+		expect(count).toBeLessThan(columns.length);
+		expect(profile.columns.map((c) => c.name)).toEqual(columns.slice(0, count));
+		expect(dataBytes({ profile })).toBeLessThanOrEqual(DATA_MAX_BYTES);
+		const next = { ...profile.columns[0], name: columns[count] };
+		expect(
+			dataBytes({ profile: { ...profile, columns: [...profile.columns, next] } }),
+		).toBeGreaterThan(DATA_MAX_BYTES);
+	});
+
 	it('requires fresh Databricks warehouse consent for every profile', async () => {
 		const { manager, base, probe, deps } = await databricksApi();
-		const profile = `${base}/profile`;
-		const input = { namespace: ['main', 'sales'], table: 'orders' };
+		const profile = `${base}/preview`;
+		const input = { include_profile: 'only', namespace: ['main', 'sales'], table: 'orders' };
 		const approved = { ...input, allow_warehouse_cost: true };
 		await expectError(await manager('POST', profile, approved), 404);
 		deps.dataBrowser.preview = true;
 		await expectError(await manager('POST', profile, input), 422);
 		expect(probe.fetch).not.toHaveBeenCalled();
 		expect(await expectOk(await manager('POST', profile, approved))).toMatchObject({
-			rows_sampled: 1,
-			columns: [{ name: 'id', distinct_count: 1 }],
+			profile: { rows_sampled: 1, columns: [{ name: 'id', distinct_count: 1 }] },
 		});
 		probe.fetch.mockClear();
 		await expectError(await manager('POST', profile, input), 422);
@@ -787,6 +865,11 @@ describe('Data browser routes', () => {
 			'FORBIDDEN',
 		);
 		const { id: integrationId, base } = await writableUploads(pid);
+		expect(
+			await expectOk(await request('GET', `/projects/${pid}/integrations/${integrationId}/browse`)),
+		).toMatchObject({
+			capabilities: { object_write: { status: 'available' } },
+		});
 		const upload = await expectOk(
 			await request('POST', base, { bucket: 'lake', path: 'data.bin', size: 3 }),
 			'startObjectUpload',
@@ -828,7 +911,10 @@ describe('Data browser routes', () => {
 			await expectOk(
 				await asEditor('GET', `/projects/${pid}/integrations/${integrationId}/browse`),
 			),
-		).toMatchObject({ surfaces: { objects: { write: false } } });
+		).toMatchObject({
+			surfaces: { objects: { write: false } },
+			capabilities: { object_write: { status: 'unavailable', reason: 'permission_denied' } },
+		});
 	});
 
 	async function writableUploads(pid: string, name = 'writable') {
@@ -2423,10 +2509,35 @@ LIMIT
 		const url = `/projects/${pid}/integrations/${created.id}/browse/query/schema`;
 		return {
 			integrations,
-			loadSchema: async () =>
-				expectOk(await query('GET', url), 'integrations.project.browse.query-schema'),
+			loadSchema: async (suffix = '') =>
+				expectOk(await query('GET', url + suffix), 'integrations.project.browse.query-schema'),
 		};
 	}
+
+	it('rejects empty SQL focus segments before catalog traversal', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const { query, integrations } = queryApi();
+		const browse = vi.spyOn(integrations, 'browseNamespaces');
+		await expectError(
+			await query(
+				'GET',
+				`/projects/${pid}/integrations/${created.id}/browse/query/schema?focus_namespace=s&focus_namespace=&focus_table=orders`,
+			),
+			422,
+			'VALIDATION_ERROR',
+		);
+		expect(browse).not.toHaveBeenCalled();
+	});
+
+	it('prioritizes the exact repeated SQL focus namespace and separates cached lookups', async () => {
+		const { loadSchema } = await setupCatalogSchema('small-catalog');
+		const schema = await loadSchema(
+			'?focus_namespace=a.b&focus_namespace=x%2B%26&focus_table=a.b%7Cx%2B%26',
+		);
+		expect(schema.tables[0]).toMatchObject({ namespace: ['a.b', 'x+&'], name: 'a.b|x+&' });
+		expect((await loadSchema()).tables[0].namespace).toEqual(['sales']);
+	});
 
 	it('reports table truncation when namespace traversal reaches its cap', async () => {
 		const { loadSchema } = await setupCatalogSchema('many-namespaces');
@@ -3042,21 +3153,30 @@ LIMIT
 			namespace: [catalog, 'a."b&+'],
 			table: 'Orders',
 		}));
-		expect(await search('q=ord')).toMatchObject({
+		expect(await search('q=ord')).toEqual({
 			items,
-			coverage: { complete: true, reason: null },
+			coverage: { partial: false, reason: null },
 		});
 		expect(await search('q=ord&limit=1')).toMatchObject({
 			items: items.slice(0, 1),
-			coverage: { complete: false, reason: 'limit' },
+			coverage: { partial: true, reason: 'limit' },
 		});
-		const namespace = encodeURIComponent(items[1].namespace.join(SEP));
+		const namespace = items[1].namespace.map(encodeURIComponent).join('&namespace=');
 		expect(await search(`q=ord&namespace=${namespace}`)).toMatchObject({
 			items: items.slice(1),
-			browse_calls: 1,
-			coverage: { complete: true },
+			coverage: { partial: false },
 		});
-		for (const query of ['q=', 'q=x&limit=51', 'q=x&namespace=a%1F']) {
+		for (const query of [
+			'q=',
+			'q=x&limit=51',
+			'q=x&q=y',
+			'q=x&limit=2&limit=3',
+			'q=x&namespace=&namespace=b',
+			'q=x&namespace=a&namespace=b%1Fc',
+			'q=x&namespace=a%1F',
+			'q=x&namespace=a&namespace=',
+			'q=x&namespace=a%1Fb',
+		]) {
 			await expectError(await request('GET', `${base}?${query}`), 422, 'VALIDATION_ERROR');
 		}
 	});
@@ -3243,13 +3363,14 @@ LIMIT
 			items: [table, q + '雪'.repeat(6000)],
 			next_cursor: null,
 		});
-		const params = new URLSearchParams({ q, namespace: namespace.join(SEP) });
+		const params = new URLSearchParams({ q });
+		for (const part of namespace) params.append('namespace', part);
 		const data = await expectOk(
 			await request('GET', `${base}?${params}`),
 			'integrations.project.browse.search-tables',
 		);
 		expect(data.items).toEqual([{ integration_id: created.id, namespace, table }]);
-		expect(data.coverage).toEqual({ complete: false, reason: 'bytes' });
+		expect(data.coverage).toEqual({ partial: true, reason: 'bytes' });
 		params.set('q', `${q}x`);
 		await expectError(await request('GET', `${base}?${params}`), 422, 'VALIDATION_ERROR');
 	});
@@ -3264,7 +3385,7 @@ LIMIT
 			),
 			'integrations.project.browse.search-tables',
 		);
-		expect(result).toMatchObject({ items: [], coverage: { complete: false, reason: 'budget' } });
+		expect(result).toMatchObject({ items: [], coverage: { partial: true, reason: 'budget' } });
 	});
 
 	it('round-trips dotted namespace parts and cursors through the query params', async () => {
@@ -3272,19 +3393,21 @@ LIMIT
 		const created = await createBrowsable(pid);
 		const base = `/projects/${pid}/integrations/${created.id}/browse`;
 
-		const parent = encodeURIComponent(['a.b', 'c'].join(SEP));
 		const namespaces = await expectOk(
-			await request('GET', `${base}/namespaces?parent=${parent}&cursor=page-2&limit=5`),
+			await request('GET', `${base}/namespaces?parent=a.b&parent=c&cursor=page-2&limit=5`),
 			'integrations.project.browse.namespaces',
 		);
 		expect(namespaces.items).toContainEqual(['a.b', 'c']);
 		expect(namespaces.next_cursor).toBe('page-2');
 
 		const tables = await expectOk(
-			await request('GET', `${base}/tables?namespace=${parent}`),
+			await request(
+				'GET',
+				`${base}/tables?namespace=a.b&namespace=a.b&namespace=${encodeURIComponent('x,%1F +&/界')}`,
+			),
 			'integrations.project.browse.tables',
 		);
-		expect(tables.items).toEqual(['a.b|c']);
+		expect(tables.items).toEqual(['a.b|a.b|x,%1F +&/界']);
 
 		const schema = await expectOk(
 			await request('GET', `${base}/schema?namespace=sales&table=orders`),
@@ -3413,10 +3536,10 @@ LIMIT
 
 	it.each([
 		[400, 'namespaces?parent=RETAIL', [{ name: 'SALES' }]],
-		[422, 'tables?namespace=SALES%1FPUBLIC', [{ name: 'ORDERS' }]],
+		[422, 'tables?namespace=SALES&namespace=PUBLIC', [{ name: 'ORDERS' }]],
 		[
 			403,
-			'schema?namespace=SALES%1FPUBLIC&table=ORDERS',
+			'schema?namespace=SALES&namespace=PUBLIC&table=ORDERS',
 			{ name: 'ORDERS', columns: [{ name: 'ID', datatype: 'NUMBER', nullable: false }] },
 		],
 	] as const)(
@@ -3538,8 +3661,10 @@ LIMIT
 			`${base}/tables`,
 			`${base}/tables?namespace=s&fresh=nah`,
 			`${base}/schema?namespace=s`,
-			// Empty identifier parts (bare/leading/trailing joiner) — no catalog
-			// can hold them, so they must not spend an upstream request.
+			`${base}/namespaces?parent=&parent=s`,
+			`${base}/tables?namespace=s&namespace=&namespace=t`,
+			`${base}/schema?namespace=&table=orders`,
+			`${base}/notebooks?namespace=s&namespace=&table=orders`,
 			`${base}/tables?namespace=%1F`,
 			`${base}/tables?namespace=s%1F`,
 			`${base}/namespaces?parent=%1Fs`,

@@ -128,6 +128,64 @@ fn serve_once(status: u16, body: &str) -> (String, thread::JoinHandle<String>) {
 }
 
 #[test]
+fn browse_repeats_namespace_parts_and_sends_json_profile_modes() {
+    for (command, flag, parameter) in [
+        ("tables", "--namespace", "namespace"),
+        ("namespaces", "--parent", "parent"),
+        ("query-schema", "--focus-namespace", "focus_namespace"),
+        ("preview", "--include-profile", "true"),
+        ("preview", "--include-profile", r#""only""#),
+    ] {
+        let (base, server) = serve_sequence(vec![StubResponse::json(
+            200,
+            r#"{"success":true,"data":{}}"#,
+        )]);
+        let mut cli = cargo_bin_cmd!("mohub");
+        cli.args([
+            "--base-url",
+            &base,
+            "--token",
+            "mhub_pat_test",
+            "integrations",
+            "project",
+            "browse",
+            command,
+            "--pid",
+            "p",
+            "--iid",
+            "i",
+        ]);
+        if command == "preview" {
+            cli.args([
+                "--namespace",
+                "a.b",
+                "--namespace",
+                "x +&",
+                "--table",
+                "t",
+                "--limit",
+                "3",
+                flag,
+                parameter,
+            ]);
+        } else {
+            cli.args([flag, "a.b", flag, "x +&"]);
+        }
+        cli.assert().success();
+        let request = &server.join().unwrap()[0];
+        if command == "preview" {
+            let body: serde_json::Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["include_profile"].to_string(), parameter);
+            assert_eq!(body["namespace"], serde_json::json!(["a.b", "x +&"]));
+            assert_eq!(body["limit"], 3);
+        } else {
+            assert!(request.contains(&format!("{parameter}=a.b&{parameter}=x+%2B%26")));
+        }
+    }
+}
+
+#[test]
 fn help_lists_human_and_machine_output_modes() {
     cargo_bin_cmd!("mohub")
         .arg("--help")
