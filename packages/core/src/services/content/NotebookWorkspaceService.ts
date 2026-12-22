@@ -373,7 +373,7 @@ export class NotebookWorkspaceService {
 			if (!object) throw new NotFoundError(`Committed workspace file ${relative} not found`);
 			return fileItem(relative, object);
 		}
-		if ([...context.supporting.keys()].some((path) => path.startsWith(`${relative}/`)))
+		if ([...context.publishedFiles.keys()].some((path) => path.startsWith(`${relative}/`)))
 			return directoryItem(relative);
 		if (underRoot(relative, context.versionedPaths))
 			throw new NotFoundError('Workspace entry not found');
@@ -612,6 +612,7 @@ export class NotebookWorkspaceService {
 			heartbeat: () => Promise<void>,
 			changes: {
 				workspaceSizes: ReadonlyMap<string, number>;
+				beforeSourcePublish?: () => Promise<void>;
 				changeFiles?: (files: SupportingFiles) => void;
 			},
 		) => Promise<NotebookDetail['meta']>,
@@ -634,22 +635,28 @@ export class NotebookWorkspaceService {
 				this.checkFileSize(bytes.length);
 				sizes.set(path, budgetedSize(session, path, bytes.length));
 			}
+			const key = (path: string) => context.prefix + path;
+			const writeFiles = async () => {
+				await this.deleteKeys(plan.before.map(key), lease);
+				await lease.heartbeat();
+
+				await forEachConcurrentUntilFailure({
+					items: plan.writes,
+					concurrency: BUCKET_WRITE_CONCURRENCY,
+					run: async ({ path, bytes, createOnly }) => {
+						lease.assertHeld();
+						await this.putWorkspaceFile(context.prefix, path, bytes, createOnly);
+					},
+				});
+			};
+			// A move out of a versioned folder must land before publication removes its source.
+			const writeFirst = plan.removesVersionedFile && plan.writes.length > 0;
 			const meta = await publish(context.detail, plan.deps, lease.heartbeat, {
 				workspaceSizes: sizes,
 				changeFiles: plan.changeFiles,
+				beforeSourcePublish: writeFirst ? writeFiles : undefined,
 			});
-			const key = (path: string) => context.prefix + path;
-			await this.deleteKeys(plan.before.map(key), lease);
-			await lease.heartbeat();
-
-			await forEachConcurrentUntilFailure({
-				items: plan.writes,
-				concurrency: BUCKET_WRITE_CONCURRENCY,
-				run: async ({ path, bytes, createOnly }) => {
-					lease.assertHeld();
-					await this.putWorkspaceFile(context.prefix, path, bytes, createOnly);
-				},
-			});
+			if (!writeFirst) await writeFiles();
 			await this.deleteKeys(plan.after.map(key), lease);
 			await lease.heartbeat();
 			// The old context still points at the previous version's dependencies and supporting files.

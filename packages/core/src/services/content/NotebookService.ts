@@ -1187,7 +1187,7 @@ export class NotebookService {
 				app_base_image: meta.app_base_image,
 				compute_profile: meta.compute_profile,
 				app_compute_profile: meta.app_compute_profile,
-				entry_notebook: local?.entry_notebook,
+				entry_notebook: source.entry_notebook,
 				workspaceFiles,
 			},
 			actor,
@@ -1389,10 +1389,12 @@ export class NotebookService {
 		assertWritable?: () => Promise<void>,
 		{
 			restoreVersionId,
+			beforeSourcePublish,
 			workspaceSizes,
 			changeFiles,
 		}: {
 			restoreVersionId?: VersionId;
+			beforeSourcePublish?: () => Promise<void>;
 			workspaceSizes?: ReadonlyMap<string, number>;
 			changeFiles?: (files: SupportingFiles) => void;
 		} = {},
@@ -1535,6 +1537,7 @@ export class NotebookService {
 			{ notFound: () => new NotFoundError(`Notebook ${notebookId} not found`) },
 		);
 		const now = updated.updated_at;
+		await beforeSourcePublish?.();
 
 		if (input.readme !== undefined && readmeChanged) {
 			await assertWritable?.();

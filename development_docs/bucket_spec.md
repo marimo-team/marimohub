@@ -1010,7 +1010,10 @@ and remove stages older than one minute, including abandoned stages that never
 obtained a reservation.
 
 Two concurrent configuration edits both create history records. The head points
-to the larger committed version number. Session records pin each rendered
+to the larger committed version number. When a writer skips over staged
+versions, the head records their numbers in `unpublished_versions`. History,
+comparison, and restore exclude them until each writer publishes its own
+version through the head CAS. Session records pin each rendered
 integration as `{ id, name, kind, version }`. This pin identifies the exact
 configuration while the integration exists.
 

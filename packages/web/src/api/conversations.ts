@@ -1,3 +1,4 @@
+import { truncateChatTitle } from '@marimo-hub/core/chat/limits';
 import { isRecord } from '@marimo-hub/core/validation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
@@ -49,6 +50,7 @@ export function conversationKeys(owner: string, pid: string, verified = true) {
 		list,
 		detail: (cid: string) => [...list, cid] as const,
 		permissions: ['chat-permissions', owner, pid] as const,
+		mcpCatalog: catalogQuery(pid, 'chat-mcp-servers', owner).queryKey,
 	};
 }
 export type ConversationKeys = ReturnType<typeof conversationKeys>;
@@ -108,7 +110,7 @@ function privateChatQuery(keys: ConversationKeys, enabled = true) {
 
 export type ChatMcpServer = components['schemas']['ChatMcpServerSummary'];
 function mcpCatalogKey(keys: ConversationKeys, cid: string | null) {
-	return catalogQuery(keys.pid, 'chat-mcp-servers', keys.owner, cid).queryKey;
+	return [...keys.mcpCatalog, cid] as const;
 }
 export function useChatMcpServers(keys: ConversationKeys, cid: string | null) {
 	const { pid } = keys;
@@ -259,7 +261,7 @@ export function useCreateConversation(keys: ConversationKeys) {
 			const result = await apiData(
 				apiClient.POST('/api/v1/projects/{pid}/conversations', {
 					params: { path: { pid } },
-					body: typeof input === 'string' ? { title: input.slice(0, 120) } : input,
+					body: typeof input === 'string' ? { title: truncateChatTitle(input) } : input,
 				}),
 			);
 			client.setQueryData(keys.detail(result.conversation.id), result);
@@ -342,8 +344,10 @@ export function useUpdateConversation(keys: ConversationKeys) {
 				]);
 			}
 		},
-		onSuccess: (result, input) => {
-			client.setQueryData(keys.detail(input.cid), result);
+		onSuccess: async (result, input) => {
+			const queryKey = keys.detail(input.cid);
+			await client.cancelQueries({ queryKey, exact: true });
+			client.setQueryData(queryKey, result);
 		},
 	});
 }

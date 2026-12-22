@@ -682,6 +682,35 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		]);
 	}, 15_000);
 
+	it('preserves signed interval components and exact timestamps in nested values', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT {
+			'deltas': [NULL, INTERVAL '-1 year 2 days -3 hours'],
+			'events': map(['before', 'at', 'after'], [
+				TIMESTAMP_NS '1969-12-31 23:59:59.999999999',
+				TIMESTAMP_NS '1970-01-01 00:00:00',
+				TIMESTAMP_NS '1970-01-01 00:00:00.000000001'
+			]),
+			'ends': [TIMESTAMP 'infinity', TIMESTAMP '-infinity', NULL]
+		}, DATE '-infinity'`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows).toEqual([
+			[
+				{
+					deltas: [null, { months: -12, days: 2, nanoseconds: '-10800000000000' }],
+					events: { before: '-0.000001', at: 0, after: '0.000001' },
+					ends: ['infinity', '-infinity', null],
+				},
+				'-infinity',
+			],
+		]);
+	}, 15_000);
+
 	it('rejects multiple statements and ambient external access', async ({ expect }) => {
 		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(
 			new AbortController().signal,

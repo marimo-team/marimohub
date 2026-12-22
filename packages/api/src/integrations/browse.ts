@@ -247,7 +247,11 @@ export async function requireAuthorizedObjectAccess(
 		deps,
 	);
 	const access = await resolveObjectAccess(deps, project, user, integrations, pid, iid, signal);
-	return { context: access.context, ...requireObjectCapability(access.capability) };
+	return {
+		context: access.context,
+		federated: !!federationFor(project, deps.wif),
+		...requireObjectCapability(access.capability),
+	};
 }
 
 /**
@@ -281,7 +285,7 @@ interface BrowseEndpointOptions<K extends keyof BrowseResults> extends BrowseCac
 	budget?: IntegrationBudgetName;
 	load: () => Promise<BrowseResults[K]>;
 	observation?: { metrics: ApiDeps['metrics']; operation: string };
-	confirmAccess?: () => Promise<unknown>;
+	confirmAccess: () => Promise<unknown>;
 }
 
 async function cachedBrowse<K extends keyof BrowseResults>(
@@ -307,8 +311,8 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 	if (hit) cache.delete(key);
 	// Charge before joining so a rate-limited caller cannot fail the shared load.
 	charge();
-	// A fresh catalog lookup may discover revoked access. Do not fall back to the old entry.
-	if (fresh && confirmAccess) cache.delete(key);
+	// A fresh lookup may discover revoked access. Do not fall back to the old entry.
+	if (fresh) cache.delete(key);
 	const coalesced = !fresh && cache.hasPending(key);
 	record(coalesced ? 'coalesced' : fresh ? 'refresh' : 'miss');
 	const pending = cache.getOrLoad(
@@ -327,7 +331,7 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 				}
 				throw error;
 			}
-			if (confirmAccess) await confirmAccess();
+			await confirmAccess();
 			return { expiresAt, values };
 		},
 		{
@@ -340,7 +344,7 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 	);
 	const loaded = await pending;
 	// Callers sharing a cache key can have different credentials.
-	if (coalesced && confirmAccess) await confirmAccess();
+	if (coalesced) await confirmAccess();
 	const result = loaded.values[operation];
 	if (result === undefined) throw new Error('Mismatched browse cache operation');
 	return result;
@@ -361,20 +365,18 @@ async function browseEndpoint<K extends keyof BrowseResults>(
 	]);
 	// Reusing an evicted ID could make a revoked result reachable again.
 	const { page } = options;
-	const id = options.confirmAccess
-		? (state.listings.get(scope) ?? ++state.nextListingId)
-		: undefined;
-	const key = id === undefined ? scope : JSON.stringify([id, page?.limit, page?.cursor]);
+	const id = state.listings.get(scope) ?? ++state.nextListingId;
+	const key = JSON.stringify([id, page?.limit, page?.cursor]);
 	const charge = () => {
 		assertIntegrationBudget(options.deps, options.budget ?? 'browse', options.user.id);
-		if (id !== undefined) state.listings.set(scope, id);
+		state.listings.set(scope, id);
 	};
 	const retireListing = () => {
-		if (id !== undefined && state.listings.peek(scope) === id) state.listings.delete(scope);
+		if (state.listings.peek(scope) === id) state.listings.delete(scope);
 	};
 	const result = await cachedBrowse(state.cache, key, options, charge, retireListing);
 	// A refresh can revoke access while a coalesced caller is rechecking its credentials.
-	if (id !== undefined && state.listings.peek(scope) !== id) throw new ForbiddenError();
+	if (state.listings.peek(scope) !== id) throw new ForbiddenError();
 	return result;
 }
 
@@ -524,10 +526,43 @@ export async function confirmCatalogAccess(
 	return { deps, project: current.project };
 }
 
-async function authorizedObjectBrowse({ deps, user, pid, iid, signal }: IntegrationBrowseContext) {
+export async function authorizedObjectBrowse({
+	deps,
+	user,
+	pid,
+	iid,
+	signal,
+}: IntegrationBrowseContext) {
 	const { integrations } = requireDataBrowser(deps);
 	const access = await requireAuthorizedObjectAccess(deps, user, integrations, pid, iid, signal);
-	return { integrations, ...access };
+	// Project federation can change independently of the integration revision.
+	const stateToken = JSON.stringify([access.stateToken, access.federated]);
+	const confirmAccess = async () => {
+		const fresh = withRequestMemo(deps);
+		const project = await assertProjectRole(
+			fresh.services.projects,
+			pid,
+			user,
+			'integration.use',
+			fresh,
+		);
+		// Recheck the read's credential context without a second WIF exchange.
+		const current = await runObjectBrowse(() =>
+			integrations.browseCapability(
+				pid,
+				iid,
+				{ ...access.context, signal: undefined },
+				fresh.sandbox.personalOAuth?.profiles,
+			),
+		);
+		if (await delegatedPrincipalFailure(fresh, user)) throw new ForbiddenError();
+		if (
+			access.federated !== !!federationFor(project, fresh.wif) ||
+			requireObjectCapability(current).stateToken !== access.stateToken
+		)
+			throw new ConflictError('The connection changed. Try again.');
+	};
+	return { integrations, ...access, stateToken, confirmAccess };
 }
 
 export async function listIntegrationNamespaces(
@@ -640,13 +675,15 @@ export async function listIntegrationObjectBuckets(
 ) {
 	const { deps, pid, iid } = browse;
 	const { limit, cursor, fresh } = input;
-	const { integrations, context, stateToken } = await authorizedObjectBrowse(browse);
+	const { integrations, context, stateToken, confirmAccess } = await authorizedObjectBrowse(browse);
 	const browseRequest = { limit, ...(cursor ? { cursor } : {}) };
 	return browseEndpoint({
 		...browse,
 		stateToken,
+		confirmAccess,
 		operation: 'object-buckets',
-		key: [browseRequest],
+		key: [],
+		page: { limit, cursor },
 		ttlMs: OBJECT_METADATA_TTL_MS,
 		fresh,
 		load: () =>
@@ -661,7 +698,7 @@ export async function listIntegrationObjects(
 ) {
 	const { deps, pid, iid } = browse;
 	const { bucket, prefix, limit, cursor, fresh } = input;
-	const { integrations, context, stateToken } = await authorizedObjectBrowse(browse);
+	const { integrations, context, stateToken, confirmAccess } = await authorizedObjectBrowse(browse);
 	const browseRequest = {
 		bucket,
 		limit,
@@ -671,8 +708,10 @@ export async function listIntegrationObjects(
 	return browseEndpoint({
 		...browse,
 		stateToken,
+		confirmAccess,
 		operation: 'objects',
-		key: [browseRequest],
+		key: [bucket, prefix ?? ''],
+		page: { limit, cursor },
 		ttlMs: OBJECT_METADATA_TTL_MS,
 		fresh,
 		load: () => runObjectBrowse(() => integrations.browseObjects(pid, iid, context, browseRequest)),
@@ -686,10 +725,14 @@ export async function getIntegrationObjectMetadata(
 ) {
 	const { deps, user, pid, iid } = browse;
 	const { bucket, key, version_id } = input;
-	const { integrations, context } = await authorizedObjectBrowse(browse);
+	const { integrations, context, confirmAccess } = await authorizedObjectBrowse(browse);
 	const browseRequest = { bucket, key, ...(version_id ? { version_id } : {}) };
 	assertIntegrationBudget(deps, 'browse', user.id);
-	return runObjectBrowse(() => integrations.browseObjectDetail(pid, iid, context, browseRequest));
+	const data = await runObjectBrowse(() =>
+		integrations.browseObjectDetail(pid, iid, context, browseRequest),
+	);
+	await confirmAccess();
+	return data;
 }
 
 export async function previewIntegrationObject(
@@ -698,7 +741,7 @@ export async function previewIntegrationObject(
 ) {
 	const { deps, user, pid, iid, request } = browse;
 	const body = input;
-	const { integrations, capability, context } = await authorizedObjectBrowse(browse);
+	const { integrations, capability, context, confirmAccess } = await authorizedObjectBrowse(browse);
 	if (!capability.preview) throw new NotFoundError('Object preview is not enabled.');
 	assertIntegrationBudget(deps, 'objectPreview', user.id);
 	const contentParams = new URLSearchParams({ bucket: body.bucket, key: body.key, inline: 'true' });
@@ -725,6 +768,7 @@ export async function previewIntegrationObject(
 			}),
 		);
 	}
+	await confirmAccess();
 	return data;
 }
 
@@ -757,6 +801,22 @@ export async function requireQueryCapability(
 	return { capability, dialect: capability.surfaces.query.dialect };
 }
 
+export async function confirmDataQueryAccess(
+	context: IntegrationBrowseContext,
+	initial: BrowseCapabilityResult,
+) {
+	const deps = withRequestMemo(context.deps);
+	const integrations = await authorizeDataQuery({ ...context, deps });
+	const { capability } = await requireQueryCapability(integrations, context.pid, context.iid);
+	if (await delegatedPrincipalFailure(deps, context.user)) throw new ForbiddenError();
+	if (
+		capability.current_version !== initial.current_version ||
+		capability.updated_at !== initial.updated_at
+	)
+		throw new ConflictError('The connection changed. Try again.');
+	return capability;
+}
+
 export async function queryIntegrationData(
 	context: IntegrationBrowseContext,
 	input: z.infer<typeof DataQueryBody>,
@@ -767,7 +827,7 @@ export async function queryIntegrationData(
 	if (deps.dataBrowser?.query !== true) {
 		throw new NotFoundError('Run SQL is not enabled on this deployment');
 	}
-	await requireQueryCapability(integrations, pid, iid);
+	const { capability } = await requireQueryCapability(integrations, pid, iid);
 	assertIntegrationBudget(deps, 'dataQuery', user.id);
 	const data = await integrations.runDataQuery(
 		pid,
@@ -789,5 +849,6 @@ export async function queryIntegrationData(
 		}),
 	);
 
+	await confirmDataQueryAccess(context, capability);
 	return { ...data, execution_ms: data.execution_ms ?? 0 };
 }

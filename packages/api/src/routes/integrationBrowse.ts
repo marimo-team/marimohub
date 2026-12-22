@@ -1,4 +1,4 @@
-import { withRequestMemo } from '../requestMemo';
+import { deploymentState } from '../requestMemo';
 import { SearchResponse } from '../search/schema';
 import {
 	findNotebooksUsingTable,
@@ -18,6 +18,7 @@ import {
 	requireObjectCapability,
 	getIntegrationCapabilities,
 	requireAuthorizedObjectAccess,
+	authorizedObjectBrowse,
 	assertIntegrationBudget,
 	consumeIntegrationBudget,
 	clearBrowseStateForTests,
@@ -25,6 +26,7 @@ import {
 	listIntegrationTables,
 	getIntegrationTableSchema,
 	authorizeDataQuery,
+	confirmDataQueryAccess,
 	requireQueryCapability,
 	queryIntegrationData,
 	DataQueryBody,
@@ -60,7 +62,7 @@ import {
 	NotFoundError,
 	ValidationError,
 	assertValidDataQuerySql,
-	StaleWhileRevalidateCache,
+	LazyMap,
 } from '@marimo-hub/core';
 import type { AuthUser, ProjectId, ProjectIntegrationsService } from '@marimo-hub/core';
 import {
@@ -898,6 +900,7 @@ async function collectQuerySchema(
 	const seen = new Set<string>();
 	let namespaceTraversalTruncated = false;
 	let workLimitReached = false;
+	let cacheable = true;
 	const focusNamespace = focus.focus_namespace;
 	if (focusNamespace) {
 		const key = focusNamespace.join(NAMESPACE_JOINER);
@@ -920,6 +923,7 @@ async function collectQuerySchema(
 				cursor,
 				query_user: queryUser,
 			});
+			if (page.cacheable === false) cacheable = false;
 			for (const namespace of page.items) {
 				const key = namespace.join(NAMESPACE_JOINER);
 				if (seen.has(key)) continue;
@@ -951,6 +955,7 @@ async function collectQuerySchema(
 	tableTraversal: for (const namespace of namespaces) {
 		let cursor: string | undefined;
 		const cursors = new Set<string>();
+		const names = new Set<string>();
 		do {
 			if (!chargeWork()) {
 				workLimitReached = true;
@@ -961,7 +966,16 @@ async function collectQuerySchema(
 				cursor,
 				query_user: queryUser,
 			});
-			tableRefs.push(...page.items.map((name) => ({ namespace, name })));
+			if (page.cacheable === false) cacheable = false;
+			for (const name of page.items) {
+				if (names.has(name)) continue;
+				if (tableRefs.length >= QUERY_SCHEMA_MAX_TABLES) {
+					tableLimitReached = true;
+					break;
+				}
+				names.add(name);
+				tableRefs.push({ namespace, name });
+			}
 			const nextCursor = page.next_cursor ?? undefined;
 			if (nextCursor && cursors.has(nextCursor)) tableLimitReached = true;
 			cursor = nextCursor && !cursors.has(nextCursor) ? nextCursor : undefined;
@@ -1008,6 +1022,7 @@ async function collectQuerySchema(
 			table.name,
 			{ query_user: queryUser },
 		);
+		if (schema.cacheable === false) cacheable = false;
 		const remaining = QUERY_SCHEMA_MAX_COLUMNS - columnCount;
 		const columns = schema.columns.slice(0, Math.max(0, remaining)).map((column) => ({
 			name: column.name,
@@ -1046,7 +1061,7 @@ async function collectQuerySchema(
 		tableLimitReached ||
 		Date.now() >= deadline
 	);
-	return {
+	const snapshot = {
 		tables,
 		truncated: {
 			tables: !discoveryComplete || tables.length < tableRefs.length,
@@ -1060,18 +1075,16 @@ async function collectQuerySchema(
 			discovery_complete: discoveryComplete,
 		},
 	};
+	return { snapshot, cacheable: cacheable && !workLimitReached && Date.now() < deadline };
 }
 
 const QUERY_SCHEMA_CACHE_TTL_MS = 300_000;
 const QUERY_SCHEMA_CACHE_MAX_ENTRIES = 128;
 
-const querySchemaCache = new StaleWhileRevalidateCache<
-	string,
-	Awaited<ReturnType<typeof collectQuerySchema>>
->({
-	ttl: () => ({ freshForMs: QUERY_SCHEMA_CACHE_TTL_MS, staleForMs: 0 }),
-	maxSize: QUERY_SCHEMA_CACHE_MAX_ENTRIES,
-});
+type SchemaEntry = Awaited<ReturnType<typeof collectQuerySchema>> & { expiresAt: number };
+const querySchemaCache = deploymentState(
+	() => new LazyMap<string, SchemaEntry>({ maxSize: QUERY_SCHEMA_CACHE_MAX_ENTRIES }),
+);
 
 async function loadQuerySchema(
 	context: IntegrationBrowseContext,
@@ -1098,25 +1111,26 @@ async function loadQuerySchema(
 		focus.focus_table ?? null,
 	]);
 	const confirm = async () => {
-		const authorized = await authorizeDataQuery({ ...context, deps: withRequestMemo(deps) });
-		const { capability: current } = await requireQueryCapability(authorized, pid, iid);
+		const current = await confirmDataQueryAccess(context, capability);
 		if (!current.surfaces.tables?.available) throw new NotFoundError('SQL schema is unavailable');
-		if (
-			current.current_version !== capability.current_version ||
-			current.updated_at !== capability.updated_at
-		)
-			throw new ConflictError('The connection changed. Try again.');
 	};
-	const coalesced = querySchemaCache.hasPending(schemaKey);
-	const snapshot = await querySchemaCache.get(schemaKey, async () => {
-		const collected = await collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
-			consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
-		);
-		await confirm();
-		return collected;
-	});
+	const cache = querySchemaCache(deps);
+	const cached = cache.getIfPresent(schemaKey);
+	if (cached && cached.expiresAt <= Date.now()) cache.delete(schemaKey);
+	const coalesced = cache.hasPending(schemaKey);
+	const { snapshot } = await cache.getOrLoad(
+		schemaKey,
+		async () => {
+			const collected = await collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
+				consumeIntegrationBudget(deps, 'querySchemaWork', user.id),
+			);
+			await confirm();
+			return { ...collected, expiresAt: Date.now() + QUERY_SCHEMA_CACHE_TTL_MS };
+		},
+		{ cacheIf: (entry) => entry.cacheable },
+	);
 	if (coalesced) await confirm();
-	return { snapshot, dialect, integrationKind: capability.integration_kind };
+	return { snapshot, dialect, integrationKind: capability.integration_kind, confirm };
 }
 
 export function clearIntegrationBrowseStateForTests(): void {
@@ -1519,7 +1533,13 @@ async function catalogQuerySource(
 					.join(', ')})`,
 		)
 		.join('\n');
-	return { schema, dialect, integrationKind, tableCount: snapshot.tables.length };
+	return {
+		schema,
+		dialect,
+		integrationKind,
+		tableCount: snapshot.tables.length,
+		confirm: source.confirm,
+	};
 }
 
 app.openapi(generateDataQuerySql, async (c) => {
@@ -1535,8 +1555,8 @@ app.openapi(generateDataQuerySql, async (c) => {
 	const file = body.inspection
 		? await fileQuerySource(context, integrations, body.inspection, body.instruction)
 		: undefined;
-	const { schema, dialect, integrationKind, tableCount } =
-		file ?? (await catalogQuerySource(context, integrations));
+	const source = file ?? (await catalogQuerySource(context, integrations));
+	const { schema, dialect, integrationKind, tableCount } = source;
 	let current = body.sql;
 	if (file) current = body.mode === 'revise' ? file.revision(body.sql ?? '') : undefined;
 	const generated = await generateSql({
@@ -1556,7 +1576,8 @@ app.openapi(generateDataQuerySql, async (c) => {
 	if (sql.length === 0 || utf8ByteLength(sql) > MAX_DATA_QUERY_SQL_BYTES) {
 		throw new ValidationError('Managed AI returned invalid SQL.');
 	}
-	if (file) sql = await file.restore(sql);
+	if ('restore' in source) sql = await source.restore(sql);
+	else await source.confirm();
 	try {
 		assertValidDataQuerySql(sql, integrationKind);
 	} catch {
@@ -1612,14 +1633,8 @@ app.openapi(searchObjects, async (c) => {
 	) {
 		throw new ValidationError('modified_after cannot be later than modified_before.');
 	}
-	const { integrations } = requireDataBrowser(deps);
-	const { capability, context } = await requireAuthorizedObjectAccess(
-		deps,
-		user,
-		integrations,
-		pid,
-		iid,
-		c.req.raw.signal,
+	const { integrations, capability, context, confirmAccess } = await authorizedObjectBrowse(
+		browseContext(c, { pid, iid }),
 	);
 	if (capability.search !== 'bounded-key-name') {
 		throw new ValidationError('Object search is unavailable.');
@@ -1643,6 +1658,7 @@ app.openapi(searchObjects, async (c) => {
 			...(query.max_size !== undefined ? { max_size: query.max_size } : {}),
 		}),
 	);
+	await confirmAccess();
 	return c.json({ success: true, data }, 200);
 });
 
@@ -1657,14 +1673,8 @@ app.openapi(browseObjectVersions, async (c) => {
 	const user = c.get('user');
 	const { pid, iid } = c.req.valid('param');
 	const { bucket, key, version_id, limit, cursor } = c.req.valid('query');
-	const { integrations } = requireDataBrowser(deps);
-	const { capability, context } = await requireAuthorizedObjectAccess(
-		deps,
-		user,
-		integrations,
-		pid,
-		iid,
-		c.req.raw.signal,
+	const { integrations, capability, context, confirmAccess } = await authorizedObjectBrowse(
+		browseContext(c, { pid, iid }),
 	);
 	if (!capability.versions) throw new ValidationError('Object versions are unavailable.');
 	assertIntegrationBudget(deps, 'browse', user.id);
@@ -1677,6 +1687,7 @@ app.openapi(browseObjectVersions, async (c) => {
 			...(cursor ? { cursor } : {}),
 		}),
 	);
+	await confirmAccess();
 	return c.json({ success: true, data }, 200);
 });
 

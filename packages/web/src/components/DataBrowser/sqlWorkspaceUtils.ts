@@ -53,15 +53,9 @@ export function selectedOrCurrentStatement(state: EditorState): string {
 export function sqlTargetAtState(state: EditorState): SqlTarget {
 	const document = state.doc.toString();
 	const selection = state.selection.main;
-	if (state.sliceDoc(selection.from, selection.to).trim()) {
-		return {
-			from: selection.from,
-			to: selection.to,
-			sql: state.sliceDoc(selection.from, selection.to),
-			document,
-		};
-	}
-	const range = sqlStatementRangeAtCursor(document, selection.head);
+	const range = state.sliceDoc(selection.from, selection.to).trim()
+		? selection
+		: sqlStatementRangeAtCursor(document, selection.head);
 	let from = range.from;
 	let to = range.to;
 	while (from < to && /\s/.test(document[from])) from++;
@@ -88,7 +82,7 @@ function sqlStatementRangeAtCursor(sql: string, cursor: number): { from: number;
 }
 
 function isIdentifierContinuation(character: string | undefined): boolean {
-	return character !== undefined && /[A-Za-z0-9_$]/.test(character);
+	return character !== undefined && /[A-Za-z0-9_$\u0080-\uffff]/.test(character);
 }
 
 function isEscapeStringPrefix(sql: string, quoteIndex: number): boolean {
@@ -172,7 +166,9 @@ function sqlStatementRanges(sql: string): { from: number; to: number }[] {
 			continue;
 		}
 		if (character === '$' && !isIdentifierContinuation(sql[index - 1])) {
-			const delimiter = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(index))?.[0];
+			const delimiter = /^\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/.exec(
+				sql.slice(index),
+			)?.[0];
 			if (delimiter !== undefined) {
 				hasToken = true;
 				dollarDelimiter = delimiter;

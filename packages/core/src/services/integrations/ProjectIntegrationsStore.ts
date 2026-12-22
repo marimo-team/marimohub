@@ -246,6 +246,14 @@ const ORG_SCOPE: IntegrationScope = {
 	where: 'at the org level',
 };
 
+// An immutable version can be staged before another writer publishes a higher number.
+// Only the skipped writer's successful head CAS makes that version visible in history.
+function unpublishedVersions(head: IntegrationRecord, version: number) {
+	const pending = (head.unpublished_versions ?? []).filter((n) => n !== version);
+	for (let n = head.current_version + 1; n < version; n++) pending.push(n);
+	return pending.length > 0 ? pending : undefined;
+}
+
 function activeHeads(
 	scope: IntegrationScope,
 	project: IntegrationRecord[],
@@ -981,6 +989,9 @@ class ScopedIntegrationsStore {
 						previousRevision = current.updated_at;
 						attempted = {
 							...current,
+							...(appended !== undefined
+								? { unpublished_versions: unpublishedVersions(current, appended) }
+								: {}),
 							...(renameToken ? { rename_from: undefined, rename_token: undefined } : {}),
 							...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
 							// Two concurrent config edits both land in history; the higher version
@@ -998,7 +1009,17 @@ class ScopedIntegrationsStore {
 					},
 					{
 						...headNotFound,
-						beforeApply: publication?.beforePublish,
+						beforeApply: async () => {
+							if (
+								head.kind === 'agent_context' &&
+								(input.enabled ?? head.enabled) &&
+								(sealed || input.enabled)
+							) {
+								const proposed = { ...head, enabled: true, name: newName ?? head.name };
+								await this.checkActiveSkills(scope, proposed, sealed?.config);
+							}
+							await publication?.beforePublish();
+						},
 						// A known CAS loss cannot require ambiguous-write recovery if the next guard fails.
 						onConflict: () => {
 							attempted = undefined;
@@ -1172,7 +1193,12 @@ class ScopedIntegrationsStore {
 
 	private async revision(scope: IntegrationScope, id: IntegrationId, version: number) {
 		const head = await this.getHead(scope, id);
-		if (!Number.isSafeInteger(version) || version < 1 || version >= head.current_version)
+		if (
+			!Number.isSafeInteger(version) ||
+			version < 1 ||
+			version >= head.current_version ||
+			head.unpublished_versions?.includes(version)
+		)
 			throw new NotFoundError('Previous integration version not found.');
 		const current = await this.loadCurrent(scope, head);
 		const record = await this.getVersion(scope, head, version, false);
@@ -1222,15 +1248,7 @@ class ScopedIntegrationsStore {
 			{ config, change_note: `Restored settings from v${version}` },
 			actor,
 			head.updated_at,
-			{
-				...publication,
-				beforePublish: async () => {
-					if (revision.selectedSkills.length > 0) {
-						await this.checkRestoredSkills(scope, head, new Set(revision.selectedSkills));
-					}
-					await publication?.beforePublish();
-				},
-			},
+			publication,
 		);
 	}
 
@@ -1270,6 +1288,7 @@ class ScopedIntegrationsStore {
 				versions,
 				BUCKET_SCAN_CONCURRENCY,
 				async (version) => {
+					if (head.unpublished_versions?.includes(version)) return null;
 					const key = integrationPaths.version(version);
 					const body = await this.bucket.get(key);
 					if (!body) return null;
@@ -1327,15 +1346,27 @@ class ScopedIntegrationsStore {
 			},
 		});
 		if (head.kind === 'agent_context') delete resolved.allow_skill_updates_from_chat;
+		const name = options.name ?? head.name;
 		return this.create(
 			target,
 			{
 				kind: head.kind,
-				name: options.name ?? head.name,
+				name,
 				config: resolved,
 				change_note: `Copied "${head.name}" from project ${source.projectId ?? 'org'}`,
 			},
 			actor,
+			{
+				beforePublish: async (candidate) => {
+					if (head.kind === 'agent_context') {
+						await this.checkActiveSkills(
+							target,
+							{ ...head, id: candidate, project_id: target.projectId, name, enabled: true },
+							resolved,
+						);
+					}
+				},
+			},
 		);
 	}
 
@@ -2430,16 +2461,23 @@ class ScopedIntegrationsStore {
 		return heads;
 	}
 
-	private async checkRestoredSkills(
+	private async checkActiveSkills(
 		scope: IntegrationScope,
 		target: IntegrationRecord,
-		names: Set<string>,
+		config?: Record<string, unknown>,
 	) {
+		const names = new Set(
+			(await this.readSkills(scope, target, config)).map((skill) => skill.name),
+		);
+		if (names.size === 0) return;
 		const [project, org] = await Promise.all([
 			scope.projectId ? this.listHeads(scope) : [],
 			this.listHeads(ORG_SCOPE),
 		]);
-		await this.checkSkillConflicts(activeHeads(scope, project, org), target, names);
+		const proposed = scope.projectId
+			? [...project.filter((head) => head.id !== target.id), target]
+			: project;
+		await this.checkSkillConflicts(activeHeads(scope, proposed, org), target, names);
 	}
 
 	private async readSkills(
@@ -2477,7 +2515,7 @@ class ScopedIntegrationsStore {
 				throw new ValidationError(
 					rename
 						? 'Renaming this integration would cause a skill name conflict.'
-						: 'Restoring this revision would cause a skill name conflict.',
+						: 'Saving this integration would cause a skill name conflict.',
 				);
 			}
 		});

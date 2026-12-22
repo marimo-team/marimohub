@@ -1,3 +1,4 @@
+import { useScopedGeneration } from '@/hooks/useGeneration';
 import { asRecord } from '@marimo-hub/core/validation';
 import { canEditProject } from '@/lib/roles';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -41,6 +42,7 @@ function useJobsPageModel() {
 	const notebookId = nid!;
 	const location = useLocation();
 	const navigate = useNavigate();
+	const selection = useScopedGeneration(location.key);
 	const [searchParams, setSearchParams] = useSearchParams();
 	const { data: project } = useProjectQuery(projectId);
 	const { data: notebook } = useNotebookQuery(projectId, notebookId);
@@ -107,10 +109,11 @@ function useJobsPageModel() {
 	const cancel = useCancelJobRun(projectId, notebookId);
 
 	const runNow = async (job: Job) => {
+		const generation = selection.current();
 		try {
 			const run = await trigger.mutateAsync({ jobId: job.id });
 			toast.success('Run queued');
-			select({ job: job.id, run: run.run_id });
+			if (selection.isCurrent(generation)) select({ job: job.id, run: run.run_id });
 		} catch (err) {
 			toastError(err);
 		}
@@ -124,11 +127,12 @@ function useJobsPageModel() {
 	};
 	const confirmDelete = async () => {
 		const job = deleteDialog.target;
+		const generation = selection.current();
 		if (!job) return;
 		try {
 			await remove.mutateAsync({ jobId: job.id, updatedAt: job.updated_at });
 			deleteDialog.close();
-			if (selectedJobId === job.id) select({ job: null });
+			if (selectedJobId === job.id && selection.isCurrent(generation)) select({ job: null });
 			toast.success('Job deleted');
 		} catch (err) {
 			toastError(err);

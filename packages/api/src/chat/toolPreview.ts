@@ -288,12 +288,14 @@ export function boundedOutput(data: Record<string, unknown>): Record<string, unk
 			const item = visit(entry, `${path}[${index}]`, 2);
 			if (remaining <= 0 && truncated.length > before) {
 				truncated.length = before;
-				pageCut = true;
 				break;
 			}
 			kept.push(item);
 		}
-		if (pageCut || items.length > MODEL_OUTPUT_ITEMS) truncated.push(path);
+		if (kept.length < items.length) {
+			pageCut = true;
+			truncated.push(path);
+		}
 		return kept;
 	};
 	// A cut cursor or count is unusable, so small top-level scalars bypass the budget.

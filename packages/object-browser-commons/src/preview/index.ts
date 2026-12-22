@@ -15,6 +15,19 @@ import { decodeAscii, detectRasterImage } from '../formats';
 import type { ObjectBrowserLimits } from '../limits';
 import { arrayBuffer } from '../streams';
 
+function parseJson(text: string): unknown {
+	return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) => {
+		if (
+			typeof value === 'number' &&
+			!Number.isSafeInteger(value) &&
+			context?.source &&
+			/^-?\d+$/.test(context.source)
+		)
+			return context.source;
+		return value;
+	});
+}
+
 const MAX_TEXT_BYTES = 512 * 1024;
 const MAX_COLUMNS = 200;
 const MAX_CELL_BYTES = 8 * 1024;
@@ -195,7 +208,7 @@ function previewJsonLines(bytes: Uint8Array, totalBytes: number, limit: number):
 	for (const line of lines) {
 		if (!line.trim()) continue;
 		try {
-			values.push(JSON.parse(line));
+			values.push(parseJson(line));
 		} catch {
 			throw new ObjectBrowseError('unsupported', 'The JSON Lines file is malformed.');
 		}
@@ -208,7 +221,7 @@ function previewJson(bytes: Uint8Array, totalBytes: number, limit: number): Obje
 	const truncated = bytes.byteLength < totalBytes;
 	let value: unknown;
 	try {
-		value = JSON.parse(decodeUtf8(bytes, truncated));
+		value = parseJson(decodeUtf8(bytes, truncated));
 	} catch {
 		if (truncated) {
 			return unsupported('The JSON value exceeds the preview byte limit.', 'json', totalBytes);
@@ -268,13 +281,17 @@ function valuesToTable(
 		});
 	}
 	const columns: string[] = [];
+	let columnsTruncated = false;
 	const seen = new Set<string>();
 	for (const record of records) {
 		for (const key of Object.keys(record)) {
-			if (!seen.has(key) && columns.length < MAX_COLUMNS) {
-				seen.add(key);
-				columns.push(key);
+			if (seen.has(key)) continue;
+			if (columns.length === MAX_COLUMNS) {
+				columnsTruncated = true;
+				break;
 			}
+			seen.add(key);
+			columns.push(key);
 		}
 	}
 	return boundTable({
@@ -283,8 +300,12 @@ function valuesToTable(
 		columns: columns.map((name) => ({ name })),
 		rows: records
 			.slice(0, limit)
-			.map((record) => columns.map((column) => normalizeValue(record[column], warnings))),
-		truncated: alreadyTruncated || values.length > limit,
+			.map((record) =>
+				columns.map((column) =>
+					normalizeValue(Object.hasOwn(record, column) ? record[column] : null, warnings),
+				),
+			),
+		truncated: columnsTruncated || alreadyTruncated || values.length > limit,
 		bytes_read: bytesRead,
 		total_bytes: totalBytes,
 		warnings,
@@ -417,12 +438,13 @@ function detectDelimiter(bytes: Uint8Array, truncated: boolean): ',' | '\t' | ';
 }
 
 function normalizeHeaders(values: unknown[]): string[] {
-	const seen = new Map<string, number>();
+	const seen = new Set<string>();
 	return values.map((value, index) => {
 		const base = scalarText(value).trim() || `column_${index + 1}`;
-		const count = (seen.get(base) ?? 0) + 1;
-		seen.set(base, count);
-		return count === 1 ? base : `${base}_${count}`;
+		let name = base;
+		for (let suffix = 2; seen.has(name); suffix++) name = `${base}_${suffix}`;
+		seen.add(name);
+		return name;
 	});
 }
 
@@ -449,7 +471,7 @@ function normalizeValue(value: unknown, warnings: string[], depth = 0): unknown 
 						.slice(0, 100)
 						.map(([key, child]) => [key, normalizeValue(child, warnings, depth + 1)]),
 				);
-		return truncateCell(JSON.stringify(normalized), warnings);
+		return depth === 0 ? truncateCell(JSON.stringify(normalized), warnings) : normalized;
 	}
 	return truncateCell(scalarText(value), warnings);
 }

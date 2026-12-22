@@ -1132,25 +1132,28 @@ function CopyView({
 		setProjectInput(projectsQuery.data?.find((p) => p.id === id)?.name ?? id);
 	};
 
-	const submit = async () => {
-		if (!sourcePid || !sourceEntry) return;
+	const canCopy =
+		canManageSource &&
+		!sourceProject.isError &&
+		!entriesQuery.isError &&
+		entries.some((entry) => entry.id === sourceEntry?.id);
+	const submit = () => {
+		if (!sourcePid || !sourceEntry || !canCopy || copyIntegration.isPending) return;
 		const trimmed = name.trim();
 		if (!INTEGRATION_NAME_RE.test(trimmed)) {
 			setNameError('Lowercase letters, digits, and hyphens; starting with a letter.');
 			return;
 		}
 		setNameError(undefined);
-		try {
-			await copyIntegration.mutateAsync({
-				source_project_id: sourcePid,
-				source_integration_id: sourceEntry.id,
-				name: trimmed,
-			});
-			toast.success(`Copied ${trimmed}`);
-			onDone();
-		} catch {
-			return;
-		}
+		copyIntegration.mutate(
+			{ source_project_id: sourcePid, source_integration_id: sourceEntry.id, name: trimmed },
+			{
+				onSuccess() {
+					toast.success(`Copied ${trimmed}`);
+					onDone();
+				},
+			},
+		);
 	};
 
 	return (
@@ -1236,12 +1239,12 @@ function CopyView({
 				<Skeleton className="h-16" />
 			) : null}
 
-			{sourceEntry && (
+			{canCopy && (
 				<form
 					className="flex flex-col gap-4 border-t pt-4"
 					onSubmit={(e) => {
 						e.preventDefault();
-						void submit();
+						submit();
 					}}
 				>
 					<TextField

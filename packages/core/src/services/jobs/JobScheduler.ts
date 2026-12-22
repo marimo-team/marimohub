@@ -50,7 +50,7 @@ export interface JobSchedulerDeps {
 	catalog: CatalogService;
 	jobs: JobsService;
 	runs: JobRunService;
-	runner: { execute(run: JobRun): Promise<JobRun> };
+	runner: { execute(run: JobRun, onDestroyed?: (id: SandboxId) => void): Promise<JobRun> };
 	compute: SandboxProvider;
 	notebooks: NotebookService;
 	projects: ProjectService;
@@ -93,10 +93,6 @@ interface LocalExecution {
 
 function jobKey(projectId: ProjectId, notebookId: JobRun['notebook_id'], jobId: JobRun['job_id']) {
 	return `${projectId}/${notebookId}/${jobId}`;
-}
-
-function sandboxToReclaim(run: JobRun) {
-	return run.status === 'cancelled' || run.status === 'timed_out' ? run.sandbox_id : undefined;
 }
 
 export function jobRunFinishEvent(run: JobRun) {
@@ -325,7 +321,7 @@ export class JobScheduler {
 					result.markersPruned++;
 				} catch (err) {
 					result.errors++;
-					if (sandboxToReclaim(run)) running.push(run);
+					if (run.sandbox_id) running.push(run);
 					logOperationalError(
 						'job_finalization_failed',
 						{ operation: 'job.scheduler.finalize', run_id: run.run_id },
@@ -694,9 +690,14 @@ export class JobScheduler {
 	private dispatch(run: JobRun): void {
 		const local: LocalExecution = { finalizedExternally: false };
 		this.executing.set(run.run_id, local);
+		let destroyed: SandboxId | undefined;
 		const execution = this.deps.runner
-			.execute(run)
-			.then((finished) => (local.finalizedExternally ? undefined : this.finalize(finished)))
+			.execute(run, (id) => {
+				destroyed = id;
+			})
+			.then((finished) =>
+				local.finalizedExternally ? undefined : this.finalize(finished, destroyed),
+			)
 			.catch((err: unknown) => {
 				logOperationalError(
 					'job_dispatch_failed',
@@ -726,9 +727,16 @@ export class JobScheduler {
 		const marker = await this.deps.runs.getMarker(finished);
 		if (!marker) return;
 		// A failed destroy must keep the marker and capacity until cleanup succeeds.
-		const sandboxId = sandboxToReclaim(finished);
+		const sandboxId = finished.sandbox_id;
 		if (sandboxId && sandboxId !== destroyed) {
-			await this.deps.compute.create(SandboxId.parse(sandboxId)).destroy();
+			const id = SandboxId.parse(sandboxId);
+			if (this.deps.compute.destroyExisting) {
+				await this.deps.compute.destroyExisting(id, {
+					reconnectReference: finished.reconnect_reference,
+				});
+			} else {
+				await this.deps.compute.create(id).destroy();
+			}
 		}
 		// A locator write that fails must retry on the next tick before any alert is sent.
 		await this.deps.runs.publishProjectRun(finished);

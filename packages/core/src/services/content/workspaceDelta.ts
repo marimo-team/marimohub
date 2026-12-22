@@ -128,5 +128,12 @@ export function planWorkspaceDelta(
 			else files.set(path, bytes);
 		}
 	}
-	return { deps, writes, before, after, changeFiles: versioned.size > 0 ? changeFiles : undefined };
+	return {
+		deps,
+		writes,
+		before,
+		after,
+		removesVersionedFile: [...versioned.values()].includes(null),
+		changeFiles: versioned.size > 0 ? changeFiles : undefined,
+	};
 }

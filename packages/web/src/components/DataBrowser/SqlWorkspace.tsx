@@ -251,7 +251,7 @@ function SqlWorkspaceSession({
 				? (editorRef.current?.getAllSql() ?? [])
 				: [editorRef.current?.getRunTarget().sql ?? ''];
 			if (sqlTexts.every((sqlText) => !sqlText.trim())) return;
-			abortRef.current?.abort();
+			if (abortRef.current) return;
 			const controller = new AbortController();
 			abortRef.current = controller;
 			setError(null);
@@ -260,7 +260,7 @@ function SqlWorkspaceSession({
 			try {
 				const statements = sqlTexts.filter((sqlText) => sqlText.trim());
 				let completed: QueryExecution[] = [];
-				let nextHistory = historyItems;
+
 				const executeStatement = async (index: number): Promise<void> => {
 					const sqlText = statements[index];
 					if (sqlText === undefined) return;
@@ -270,13 +270,14 @@ function SqlWorkspaceSession({
 					completed = [...completed, { id: index, sql: sqlText, result: data }];
 					setExecutions(completed);
 					setActiveResultIndex(index);
-					nextHistory = [sqlText, ...nextHistory.filter((item) => item !== sqlText)].slice(
+					const latest = readStoredWorkspace(storageKey);
+					const nextHistory = [sqlText, ...latest.history.filter((item) => item !== sqlText)].slice(
 						0,
 						MAX_HISTORY,
 					);
 					setHistoryItems(nextHistory);
 					writeStoredWorkspace(storageKey, {
-						draft: editorRef.current?.getSql() ?? sqlText,
+						draft: latest.draft,
 						history: nextHistory,
 					});
 					return executeStatement(index + 1);
@@ -284,13 +285,13 @@ function SqlWorkspaceSession({
 				await executeStatement(0);
 			} catch (cause) {
 				if (!controller.signal.aborted) {
-					if (s3) setInspection(undefined);
+					if (s3) setInspection((current) => (current === inspection ? undefined : current));
 					setError(errorMessage(cause));
 				}
 			}
 			if (abortRef.current === controller) abortRef.current = null;
 		},
-		[historyItems, query, storageKey, s3],
+		[inspection, query, storageKey, s3],
 	);
 
 	if (inspection && (s3?.file || schemaQuery.isError)) setInspection(undefined);
@@ -519,7 +520,7 @@ function SqlAssistant({
 						return;
 					}
 					editorRef.current.focus();
-					setInstruction('');
+					setInstruction((current) => (current === instruction ? '' : current));
 				},
 				onError(cause) {
 					if (
@@ -793,9 +794,10 @@ const SqlEditor = forwardRef(function SqlEditor(
 			) {
 				return false;
 			}
+			const insert = target.document[target.to] === ';' ? next.replace(/;\s*$/, '') : next;
 			view.dispatch({
-				changes: { from: target.from, to: target.to, insert: next },
-				selection: runtime.EditorSelection.cursor(target.from + next.length),
+				changes: { from: target.from, to: target.to, insert },
+				selection: runtime.EditorSelection.cursor(target.from + insert.length),
 			});
 			return true;
 		},
@@ -1165,7 +1167,7 @@ function QueryResultTable({ result }: { result: QueryResult }) {
 												onClick={() => void navigator.clipboard.writeText(rendered)}
 												className={cn(
 													'w-full cursor-copy truncate px-3 py-1.5 text-left',
-													rendered === 'null' && 'italic text-muted-foreground',
+													row[columnIndex] === null && 'italic text-muted-foreground',
 												)}
 											>
 												{rendered}
@@ -1186,8 +1188,9 @@ function compareQueryValues(left: unknown, right: unknown): number {
 	const a = parseNumericCell(left);
 	const b = parseNumericCell(right);
 	if (a !== undefined && b !== undefined) {
-		if (a < b) return -1;
-		if (a > b) return 1;
+		if (a.sign !== b.sign) return a.sign - b.sign;
+		if (a.magnitude !== b.magnitude) return a.sign * (a.magnitude - b.magnitude);
+		if (a.digits !== b.digits) return a.sign * (a.digits < b.digits ? -1 : 1);
 		return formatCell(left).localeCompare(formatCell(right));
 	}
 	if (a !== undefined) return -1;
@@ -1195,15 +1198,22 @@ function compareQueryValues(left: unknown, right: unknown): number {
 	return formatCell(left).localeCompare(formatCell(right), undefined, { numeric: true });
 }
 
-function parseNumericCell(value: unknown): number | bigint | undefined {
-	if (typeof value === 'bigint') return value;
-	if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
-	if (typeof value !== 'string') return undefined;
-	const text = value.trim();
-	if (!text) return undefined;
-	if (/^[+-]?\d+$/.test(text)) return BigInt(text);
-	const number = Number(text);
-	return Number.isFinite(number) ? number : undefined;
+// Compare significant digits directly so DECIMAL and BIGINT strings never round through Number.
+function parseNumericCell(value: unknown) {
+	if (typeof value !== 'number' && typeof value !== 'bigint' && typeof value !== 'string') return;
+	const parts = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(String(value).trim());
+	if (!parts || (!parts[2] && !parts[3])) return;
+	const exponent = Number(parts[4] ?? 0);
+	if (!Number.isSafeInteger(exponent)) return;
+	const digits = (parts[2] + (parts[3] ?? '')).replace(/^0+/, '');
+	if (!digits) return { sign: 0, magnitude: 0, digits: '' };
+	let end = digits.length;
+	while (digits[end - 1] === '0') end--;
+	return {
+		sign: parts[1] === '-' ? -1 : 1,
+		magnitude: digits.length - (parts[3]?.length ?? 0) + exponent,
+		digits: digits.slice(0, end),
+	};
 }
 
 function keyedValues(values: string[]): { key: string; value: string }[] {

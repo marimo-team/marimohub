@@ -28,7 +28,8 @@ const ARTIFACT_TABS = ['output', 'logs'] as const;
 type ArtifactTab = (typeof ARTIFACT_TABS)[number];
 
 export function RunDetail({ projectId, notebookId, job, run, canEdit, onCancel }: RunDetailProps) {
-	const [tab, setTab] = useState<ArtifactTab>('output');
+	const [selectedTab, setTab] = useState<ArtifactTab>('output');
+	const tab = canEdit ? selectedTab : 'output';
 	const tabSetId = useId();
 	const terminal = isTerminalRun(run);
 	const active =

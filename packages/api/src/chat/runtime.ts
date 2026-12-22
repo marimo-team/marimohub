@@ -45,6 +45,7 @@ export interface RuntimeInput {
 	};
 	messages: Conversation['messages'];
 	continuation?: ConversationContinuation;
+	resumeMessageId?: string;
 	review?: ConversationContinuation;
 	tools: Readonly<Record<string, RuntimeTool>>;
 	budgets: {

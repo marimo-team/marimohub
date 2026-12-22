@@ -879,7 +879,12 @@ function ObjectDetail({
 		objectKey,
 		versionsAvailable,
 	);
-	const preview = useObjectPreview(projectId, integration.id, detail.data?.etag);
+	// A denied read must also invalidate previews of objects with no ETag.
+	const preview = useObjectPreview(
+		projectId,
+		integration.id,
+		detail.data ? (detail.data.etag ?? '') : undefined,
+	);
 	if (!detail.data) {
 		return detail.error ? (
 			<p className="text-destructive">

@@ -1307,9 +1307,14 @@ async function guardBrowseAccess<T>(
 	}
 }
 
-export function useBrowseCapabilityQuery(projectId: string, integrationId: string, enabled = true) {
+export function useBrowseCapabilityQuery(
+	projectId: string,
+	integrationId: string,
+	enabled = true,
+	revision?: string,
+) {
 	return useQuery<IntegrationBrowseCapability | null>({
-		queryKey: browseKeys.capability(projectId, integrationId),
+		queryKey: [...browseKeys.capability(projectId, integrationId), revision],
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
 		queryFn: (context) =>
@@ -1642,19 +1647,22 @@ export function useObjectDetailQuery(
 		queryKey: browseKeys.objectDetail(projectId, integrationId, bucket, key, versionId),
 		enabled: bucket !== '' && key !== '',
 		staleTime: BROWSE_LIST_STALE_MS,
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/objects/head', {
-					params: {
-						path: browsePath(projectId, integrationId),
-						query: {
-							bucket,
-							key,
-							...(versionId ? { version_id: versionId } : {}),
+		queryFn: (context) =>
+			guardBrowseAccess(
+				context,
+				apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/objects/head', {
+						params: {
+							path: browsePath(projectId, integrationId),
+							query: {
+								bucket,
+								key,
+								...(versionId ? { version_id: versionId } : {}),
+							},
 						},
-					},
-					signal,
-				}),
+						signal: context.signal,
+					}),
+				),
 			),
 	});
 }

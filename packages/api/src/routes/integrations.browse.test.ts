@@ -2619,7 +2619,10 @@ LIMIT
 			await query('POST', `${base}/generate`, { mode: 'generate', instruction: 'Show rows' }),
 		);
 		expect(generateSql).toHaveBeenCalledOnce();
-		expect(capability).toHaveBeenCalledTimes(2);
+		expect(capability).toHaveBeenCalledTimes(3);
+		expect(capability.mock.invocationCallOrder[2]).toBeGreaterThan(
+			generateSql.mock.invocationCallOrder[0],
+		);
 		expect(schemas).toHaveBeenCalledOnce();
 		expect(browseNamespaces).toHaveBeenCalledTimes(callsAfterMiss);
 	});

@@ -1,4 +1,5 @@
-import { useNavigate } from 'react-router-dom';
+import { useScopedGeneration } from '@/hooks/useGeneration';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useCreateNotebook } from '@/api/hooks';
 import { Check, Copy, NotebookPen } from 'lucide-react';
@@ -23,12 +24,15 @@ export function OpenInNotebookButton({
 }) {
 	const { mutateAsync, isPending } = useCreateNotebook(projectId);
 	const navigate = useNavigate();
+	const selection = useScopedGeneration(useLocation().key);
 
 	async function openNotebook() {
 		const { title, description } = notebook;
+		const generation = selection.current();
 		try {
 			const created = await mutateAsync({ title, description, code: seededNotebookCode(notebook) });
 			toast.success(`Created "${title}"`);
+			if (!selection.isCurrent(generation)) return;
 			void navigate(`/projects/${projectId}/notebooks/${created.id}`, { state: { title } });
 		} catch {
 			// The shared mutation handler reports the failure. Keep the current selection.

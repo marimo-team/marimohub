@@ -1,8 +1,8 @@
 import { isRecord } from '@marimo-hub/core/validation';
 import { fileURLToPath } from 'node:url';
 import * as duckdb from '@duckdb/duckdb-wasm/blocking';
-import type { Field, Schema } from 'apache-arrow';
-import { DataType } from 'apache-arrow';
+import type { RecordBatch, Table, Vector } from 'apache-arrow';
+import { DataType, IntervalUnit, TimeUnit } from 'apache-arrow';
 import type { DataQueryExecution, DataQueryResult } from '@marimo-hub/core/data-query-contracts';
 import type { DuckDBPreviewProgram } from '@marimo-hub/core/data-preview-programs';
 import type { TablePreview } from '@marimo-hub/core/ports/integrations';
@@ -237,11 +237,7 @@ function closeReadOnlyConnection(
 	return cleanupError;
 }
 
-interface PreviewTable {
-	schema: Schema<Record<string, DataType>>;
-	numRows: number;
-	getChildAt(index: number): { get(index: number): unknown } | null;
-}
+type PreviewTable = Table<Record<string, DataType>>;
 
 function runStatement(
 	connection: Connection,
@@ -293,19 +289,107 @@ function classifyUserStatementError(error: unknown): unknown {
 	return error;
 }
 
-function* tableRows(table: PreviewTable): Generator<unknown[]> {
-	const fields = table.schema.fields.map((field, index) => ({
-		type: field.type,
-		column: table.getChildAt(index)!,
-	}));
-	for (let index = 0; index < table.numRows; index++) {
-		yield fields.map(({ type, column }) => jsonValue(column.get(index), type));
+function* tableRows(batch: RecordBatch): Generator<unknown[]> {
+	const readers = batch.schema.fields.map((_, index) => columnReader(batch.getChildAt(index)!));
+	for (let index = 0; index < batch.numRows; index++) {
+		yield readers.map((read) => read(index));
 	}
+}
+
+type CellReader = (index: number) => unknown;
+
+// Read within a single record batch. Arrow's row accessors lose sub-millisecond
+// timestamps and interpret month-day-nano intervals as year-month intervals.
+function columnReader(column: Vector<DataType>): CellReader {
+	const { type } = column;
+	const data = column.data[0];
+	const values: unknown = data.values;
+	const nullable =
+		(read: CellReader): CellReader =>
+		(index) =>
+			column.isValid(index) ? read(index) : null;
+	if (DataType.isTimestamp(type)) {
+		if (!(values instanceof BigInt64Array)) throw new Error('Invalid Arrow timestamp buffer.');
+		return nullable((index) => timestampMillis(values[index], type.unit));
+	}
+	if (DataType.isInterval(type) && type.unit === IntervalUnit.MONTH_DAY_NANO) {
+		if (!(values instanceof Int32Array)) throw new Error('Invalid Arrow interval buffer.');
+		const view = new DataView(values.buffer, values.byteOffset, values.byteLength);
+		return nullable((index) => ({
+			months: values[4 * index],
+			days: values[4 * index + 1],
+			nanoseconds: view.getBigInt64(16 * index + 8, true).toString(),
+		}));
+	}
+	if (DataType.isMap(type)) {
+		const entries = column.getChildAt(0)!;
+		const key = columnReader(entries.getChildAt(0)!);
+		const value = columnReader(entries.getChildAt(1)!);
+		const offset = listOffsets(data.valueOffsets);
+		return nullable((index) => {
+			const start = offset(index);
+			return Object.fromEntries(
+				Array.from({ length: offset(index + 1) - start }, (_, i) => [
+					String(key(start + i)),
+					value(start + i),
+				]),
+			);
+		});
+	}
+	if (DataType.isList(type) || DataType.isFixedSizeList(type)) {
+		const item = columnReader(column.getChildAt(0)!);
+		const offset = DataType.isFixedSizeList(type)
+			? (index: number) => index * type.listSize
+			: listOffsets(data.valueOffsets);
+		return nullable((index) => {
+			const start = offset(index);
+			return Array.from({ length: offset(index + 1) - start }, (_, i) => item(start + i));
+		});
+	}
+	if (DataType.isStruct(type)) {
+		const fields = type.children.map((field, index) => ({
+			name: field.name,
+			read: columnReader(column.getChildAt(index)!),
+		}));
+		return nullable((index) =>
+			Object.fromEntries(fields.map(({ name, read }) => [name, read(index)])),
+		);
+	}
+	return (index) => jsonValue(column.get(index), type);
+}
+
+function listOffsets(offsets: unknown) {
+	if (!(offsets instanceof Int32Array)) throw new Error('Invalid Arrow list offsets.');
+	return (index: number) => offsets[index];
+}
+
+const TIMESTAMP_INFINITY = (1n << 63n) - 1n;
+const DATE_INFINITY_MS = 2_147_483_647 * 86_400_000;
+
+function timestampMillis(value: bigint, unit: TimeUnit) {
+	if (value === TIMESTAMP_INFINITY) return 'infinity';
+	if (value === -TIMESTAMP_INFINITY) return '-infinity';
+	// Preserve the existing epoch-millisecond format without rounding fractional ticks.
+	const divisor =
+		unit === TimeUnit.NANOSECOND ? 1_000_000n : unit === TimeUnit.MICROSECOND ? 1_000n : 1n;
+	if (value % divisor !== 0n)
+		return scaledInteger(value.toString(), unit === TimeUnit.NANOSECOND ? 6 : 3);
+	const millis = unit === TimeUnit.SECOND ? value * 1_000n : value / divisor;
+	const numeric = Number(millis);
+	return Number.isSafeInteger(numeric) ? numeric : millis.toString();
+}
+
+function scaledInteger(integer: string, scale: number) {
+	if (scale === 0) return integer;
+	if (scale < 0) return integer + '0'.repeat(-scale);
+	const negative = integer.startsWith('-');
+	const digits = (negative ? integer.slice(1) : integer).padStart(scale + 1, '0');
+	return `${negative ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
 }
 
 function normalizeResult(result: PreviewTable): TablePreview {
 	const columns = result.schema.fields.map((field) => field.name);
-	const rows = [...tableRows(result)];
+	const rows = result.batches.flatMap((batch) => [...tableRows(batch)]);
 	const preview = { columns, rows };
 	if (new TextEncoder().encode(JSON.stringify(preview)).byteLength > MAX_RESULT_BYTES) {
 		throw new Error('DuckDB-Wasm result exceeded the response limit.');
@@ -364,37 +448,20 @@ function queryResponseBaseBytes(columns: string[]): number {
 
 function jsonValue(value: unknown, type?: DataType): unknown {
 	if (type && DataType.isDecimal(type) && value instanceof Uint32Array) {
-		const scale = type.scale;
-		const integer = value.toString();
-		if (scale === 0) return integer;
-		if (scale < 0) return integer + '0'.repeat(-scale);
-		const negative = integer.startsWith('-');
-		const digits = (negative ? integer.slice(1) : integer).padStart(scale + 1, '0');
-		return `${negative ? '-' : ''}${digits.slice(0, -scale)}.${digits.slice(-scale)}`;
+		return scaledInteger(value.toString(), type.scale);
 	}
 	if (typeof value === 'bigint') return value.toString();
 	if (typeof value === 'number' && type && DataType.isDate(type)) {
+		if (value === DATE_INFINITY_MS) return 'infinity';
+		if (value === -DATE_INFINITY_MS) return '-infinity';
 		return new Date(value).toISOString();
 	}
 	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
 	if (value instanceof Date) return value.toISOString();
 	if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
-	if (type && DataType.isStruct(type) && isRecord(value)) {
-		const row = value;
-		return Object.fromEntries(
-			type.children.map((field: Field<DataType>) => [
-				field.name,
-				jsonValue(row[field.name], field.type),
-			]),
-		);
-	}
-	const child: Field<DataType> | undefined =
-		type && (DataType.isList(type) || DataType.isFixedSizeList(type))
-			? type.children[0]
-			: undefined;
-	if (Array.isArray(value)) return value.map((item) => jsonValue(item, child?.type));
+	if (Array.isArray(value)) return value.map((item) => jsonValue(item));
 	if (value && typeof value === 'object' && isIterable(value)) {
-		return Array.from(value, (item) => jsonValue(item, child?.type));
+		return Array.from(value, (item) => jsonValue(item));
 	}
 	if (isRecord(value)) {
 		return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, jsonValue(item)]));

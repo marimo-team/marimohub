@@ -4,7 +4,7 @@ import { apiClient, apiData, ApiRequestError } from './client';
 import { useApiMutation, useInvalidate } from './mutation';
 import { createProjectIntegration, integrationsInvalidations } from './hooks';
 
-export function useStartSetup(pid: string, destination: 'data' | 'chat') {
+export function useStartSetup(pid: string, destination: 'data' | 'chat' | 'mcp') {
 	return useApiMutation((kind: string) =>
 		apiData(
 			apiClient.POST('/api/v1/projects/{pid}/integration-setup', {

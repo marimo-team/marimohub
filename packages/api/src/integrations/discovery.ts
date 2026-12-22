@@ -83,6 +83,7 @@ export async function searchIntegrationTables(
 							limit: 20,
 						});
 						signal.throwIfAborted();
+						const children: Work[] = [];
 						for (const namespace of page.items) {
 							if (scanned >= 1000) {
 								reason = 'budget';
@@ -92,8 +93,10 @@ export async function searchIntegrationTables(
 							const key = JSON.stringify(namespace);
 							if (namespaces.has(key)) continue;
 							namespaces.add(key);
-							queue.push({ kind: 'tables', namespace }, { kind: 'namespaces', namespace });
+							children.push({ kind: 'tables', namespace }, { kind: 'namespaces', namespace });
 						}
+						// Reach tables in nested catalogs before siblings consume the call budget.
+						queue.unshift(...children);
 						if (page.next_cursor) queue.push({ ...work, cursor: page.next_cursor });
 					} else {
 						const namespace = work.namespace!;

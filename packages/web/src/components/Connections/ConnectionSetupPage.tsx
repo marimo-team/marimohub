@@ -16,7 +16,8 @@ type SetupProps = { pid: string; actor: string };
 
 function ChooseConnection({ pid, actor, manager }: SetupProps & { manager: boolean }) {
 	const [params] = useSearchParams();
-	const destination = params.get('from') === 'chat' ? 'chat' : 'data';
+	const from = params.get('from');
+	const destination = from === 'chat' || from === 'mcp' ? from : 'data';
 	const start = useStartSetup(pid, destination);
 	const [direct, setDirect] = useState<string>();
 	const kinds = useIntegrationKindsQuery();

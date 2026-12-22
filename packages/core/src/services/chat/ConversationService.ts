@@ -1,5 +1,6 @@
 import { ChatUploadsSchema, decodeChatFile } from './attachments';
 import type { ChatUpload } from './attachments';
+import { truncateChatTitle } from './limits';
 import { ulid } from 'ulidx';
 import { z } from 'zod';
 import type { ProjectIntegrationsService } from '../integrations/contracts';
@@ -190,10 +191,18 @@ export function sameRepositoryPin(a: ChatRepository, b: ChatRepository) {
 function interruptAssistant(head: StoredConversation) {
 	const last = head.messages.at(-1);
 	if (last?.role !== 'assistant') return;
+	last.parts = last.parts.filter((part) => part.type !== 'text' || part.text.trim());
 	if (last.parts.length === 0 && !last.metadata.skill_issue && !last.metadata.loaded_skills?.length)
 		head.messages.pop();
 	for (const part of last.parts) {
 		if (part.type === 'text' && part.state === 'streaming') part.state = 'done';
+		if (
+			part.type === 'dynamic-tool' &&
+			(part.state === 'input-streaming' || part.state === 'input-available')
+		) {
+			part.state = 'output-error';
+			part.errorText = 'The response stopped before a tool result was recorded.';
+		}
 		if (part.type === 'data-permission' && part.data.status === 'open')
 			part.data.status = 'cancelled';
 	}
@@ -553,12 +562,39 @@ export class ConversationService {
 		return this.updateContext(pid, owner, id, { working_notebook: notebook });
 	}
 
+	async selectCreatedNotebook(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		assistantId: string,
+		notebook: NotebookId,
+	): Promise<boolean> {
+		let selected = false;
+		await this.mutate(pid, owner, id, (head) => {
+			selected =
+				!head.working_notebook &&
+				this.live(head.pending) &&
+				!head.pending?.stop_requested &&
+				head.messages.at(-1)?.id === assistantId;
+			if (!selected) return false;
+			head.working_notebook = notebook;
+			head.updated_at = new Date(this.now()).toISOString();
+		});
+		return selected;
+	}
+
 	/** Drop the saved task without resuming it. Refused while a turn is running. */
 	async dismissContinuation(pid: ProjectId, owner: UserId, id: string): Promise<Conversation> {
+		let lastMessageId: string | undefined;
 		return ConversationSchema.parse(
 			await this.mutate(pid, owner, id, (head) => {
 				if (this.live(head.pending))
 					throw new ConflictError('Wait for the active response before dismissing the task');
+				if (!head.continuation && !head.last_error) return false;
+				// A resumed task keeps its origin ID but appends a new turn.
+				lastMessageId ??= head.messages.at(-1)?.id;
+				if (head.messages.at(-1)?.id !== lastMessageId)
+					throw new ConflictError('Conversation changed; refresh and retry');
 				head.continuation = undefined;
 				head.last_error = undefined;
 				head.updated_at = new Date(this.now()).toISOString();
@@ -567,15 +603,26 @@ export class ConversationService {
 	}
 
 	/** A stop after a publication claim prevents further work but cannot cancel that write. */
-	async requestStop(pid: ProjectId, owner: UserId, id: string): Promise<boolean> {
+	async requestStop(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		stopLocal?: (assistantId: string) => void,
+	): Promise<boolean> {
+		let turnId: string | undefined;
 		const head = await this.mutate(pid, owner, id, (head) => {
 			if (!this.live(head.pending)) return false;
+			turnId ??= head.pending!.id;
+			if (turnId !== head.pending!.id) return false;
 			head.pending!.stop_requested = true;
 		});
-		return (
+		const stopped =
+			head.pending?.id === turnId &&
 			!!head.pending?.stop_requested &&
-			!head.skill_decisions?.some((entry) => entry.publication === 'publishing')
-		);
+			!head.skill_decisions?.some((entry) => entry.publication === 'publishing');
+		const last = head.messages.at(-1);
+		if (stopped && last?.role === 'assistant') stopLocal?.(last.id);
+		return stopped;
 	}
 
 	/**
@@ -586,6 +633,7 @@ export class ConversationService {
 	private openPermission(
 		head: StoredConversation,
 		requestId: string,
+		poll = false,
 	): { permission: ConversationPermission; turnId: string } | 'missing' | 'expired' | 'closed' {
 		if (!this.live(head.pending)) return 'missing';
 		if (head.pending?.stop_requested) return 'closed';
@@ -602,7 +650,12 @@ export class ConversationService {
 			return earlier ? 'closed' : 'missing';
 		}
 		if ((part.data.kind === 'skill_update') !== Boolean(part.data.skill_review)) return 'closed';
-		if (Date.parse(part.data.expires_at) <= this.now()) return 'expired';
+		// The deadline closes submissions. A final poll can still collect a saved decision.
+		if (
+			Date.parse(part.data.expires_at) <= this.now() &&
+			!(poll && this.recordedDecision(head, head.pending!.id, requestId, part.data.skill_review))
+		)
+			return 'expired';
 		if (['expired', 'cancelled', 'unavailable', 'denied'].includes(part.data.status))
 			return 'closed';
 		return { permission: part.data, turnId: head.pending!.id };
@@ -728,7 +781,7 @@ export class ConversationService {
 			if (error instanceof NotFoundError) return 'cancelled';
 			throw error;
 		}
-		const open = this.openPermission(head, requestId);
+		const open = this.openPermission(head, requestId, true);
 		// The card streams before the head write lands: no card on a live turn is
 		// "no decision yet", not a cancellation.
 		if (open === 'missing') return this.live(head.pending) ? undefined : 'cancelled';
@@ -853,7 +906,7 @@ export class ConversationService {
 			model: options.resolveModel ? options.resolveModel(previous.model) : previous.model,
 			title:
 				previous.messages.length === 0 && (previous.auto_title ?? previous.title === DEFAULT_TITLE)
-					? content.trim().slice(0, 120) || 'Chat with attachments'
+					? truncateChatTitle(content.trim()) || 'Chat with attachments'
 					: previous.title,
 			auto_title: undefined,
 			updated_at: timestamp,

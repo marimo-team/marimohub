@@ -886,6 +886,8 @@ describe('ProjectIntegrationsStore', () => {
 		try {
 			const winner = await other.update(pid, id, { config: { token: 'third' } }, ACTOR);
 			expect(winner.current_version).toBe(3);
+			const history = await other.listVersions(pid, id);
+			expect(history.items.map((item) => item.version)).toEqual([3, 1]);
 			await expect(other.compareVersion(pid, id, 2)).rejects.toThrow(NotFoundError);
 		} finally {
 			release.resolve();

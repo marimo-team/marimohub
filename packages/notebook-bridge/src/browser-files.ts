@@ -35,16 +35,28 @@ function equalBytes(left: Uint8Array | undefined, right: Uint8Array) {
 	return true;
 }
 
-function difference(current: Snapshot, previous: Snapshot): WorkspaceChanges {
+function difference(
+	current: Snapshot & { ignored: Set<string> },
+	previous: Snapshot,
+): WorkspaceChanges {
+	const ignored = (path: string) => {
+		for (let i = 0; i < path.length; i++)
+			if (path[i] === '/' && current.ignored.has(path.slice(0, i))) return true;
+		return current.ignored.has(path);
+	};
 	const files = [];
 	for (const [path, bytes] of current.files) {
 		if (!equalBytes(previous.files.get(path), bytes)) files.push({ path, bytes });
 	}
 	return {
 		files,
-		deleted: [...previous.files.keys()].filter((path) => !current.files.has(path)),
+		deleted: [...previous.files.keys()].filter(
+			(path) => !current.files.has(path) && !ignored(path),
+		),
 		directories: [...current.directories].filter((path) => !previous.directories.has(path)),
-		removedDirectories: [...previous.directories].filter((path) => !current.directories.has(path)),
+		removedDirectories: [...previous.directories].filter(
+			(path) => !current.directories.has(path) && !ignored(path),
+		),
 	};
 }
 
@@ -96,6 +108,7 @@ export function hydrateWorkspace(
 		if (!fs.isDir(fs.lstat(root).mode)) throw new Error('Workspace root is unavailable');
 		const files = new Map<string, Uint8Array<ArrayBuffer>>();
 		const directories = new Set<string>();
+		const ignored = new Set<string>();
 		const stamps: [string, number, number, number][] = [];
 		let total = layout?.bytes.length ?? 0;
 		if (layout) {
@@ -113,8 +126,11 @@ export function hydrateWorkspace(
 				relative &&
 				children.includes('CACHEDIR.TAG') &&
 				fs.isFile(fs.lstat(`${directory}CACHEDIR.TAG`).mode)
-			)
+			) {
+				// A cache tag excludes a subtree from capture, but says nothing about deletions.
+				ignored.add(relative.slice(0, -1));
 				return;
+			}
 			let empty = true;
 			for (const name of children) {
 				const path = relative + name;
@@ -155,7 +171,7 @@ export function hydrateWorkspace(
 			}
 		}
 		visit('');
-		return { files, directories, stamp: JSON.stringify([stamps, [...directories]]) };
+		return { files, directories, ignored, stamp: JSON.stringify([stamps, [...directories]]) };
 	}
 	let previous = scan('capture');
 	let pending: ReturnType<typeof scan> | undefined;

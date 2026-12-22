@@ -396,7 +396,11 @@ export async function openToolSession(
 								await complete('The call was cancelled before dispatch.', 'known');
 							throw error;
 						}
-						if (!opening) throw error;
+						if (!opening) {
+							if (!definition.readOnly)
+								await complete('The permission or access check failed before dispatch.', 'known');
+							throw error;
+						}
 						await complete('The tool server could not be started.', 'known');
 						throw new Error('TOOL_FAILED: The tool could not start. Nothing changed.');
 					}

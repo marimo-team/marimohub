@@ -293,8 +293,8 @@ export async function stopConversation(input: ConversationOperationContext & { c
 		input.pid,
 		input.principal.id,
 		input.cid,
+		(assistantId) => stopLiveTurn(input.pid, assistantId, new ChatTurnStoppedError()),
 	);
-	if (durable) stopLiveTurn(input.pid, input.cid, new ChatTurnStoppedError());
 	return { stopped: durable };
 }
 
@@ -400,6 +400,7 @@ export async function executeTurn(input: TurnInput): Promise<ConversationResult>
 	const taskTimeoutMs = chat.taskTimeoutSeconds * 1000;
 	const service = conversations(deps, Math.min(960_000, Math.max(60_000, taskTimeoutMs + 60_000)));
 	const controller = new AbortController();
+	let replay: ReturnType<typeof registerLiveTurn> | undefined;
 	let trace: ChatTrace | undefined;
 	let outcome: Parameters<ChatTrace['finish']>[0] = 'error';
 	const session = await openChatSession(input, project, controller.signal, 'POST');
@@ -410,8 +411,9 @@ export async function executeTurn(input: TurnInput): Promise<ConversationResult>
 				Math.min(taskTimeoutMs, chatPrincipalDeadline(principal) - Date.now()),
 			);
 			const deadlineMs = Date.now() + deadline;
+			const live = registerLiveTurn(pid, turn.assistantMessageId, controller);
+			replay = live;
 			input.onStarted?.();
-			const live = registerLiveTurn(pid, cid, controller);
 			const onClientAbort = () =>
 				controller.abort(new UnavailableError('The request was cancelled'));
 			const timer = setTimeout(
@@ -489,9 +491,14 @@ export async function executeTurn(input: TurnInput): Promise<ConversationResult>
 								? await skillToolDefinitions(deps, principal, project, agentContext?.skills)
 								: {}),
 							onNotebookCreated: async (notebookId) => {
-								const latest = await service.get(pid, principal.id, cid);
-								if (latest.working_notebook) return;
-								await service.setWorkingNotebook(pid, principal.id, cid, notebookId);
+								const selected = await service.selectCreatedNotebook(
+									pid,
+									principal.id,
+									cid,
+									turn.assistantMessageId,
+									notebookId,
+								);
+								if (!selected) return;
 								publish({
 									type: 'data-working-notebook',
 									data: { notebook_id: notebookId },
@@ -523,13 +530,10 @@ export async function executeTurn(input: TurnInput): Promise<ConversationResult>
 					outcome = 'stopped';
 				else if (controller.signal.aborted)
 					outcome = input.signal?.aborted && !input.detachClient ? 'stopped' : 'timeout';
-				live.publish({ type: 'error', errorText: streamErrorText(error) });
 				throw error;
 			} finally {
 				clearTimeout(timer);
 				input.signal?.removeEventListener('abort', onClientAbort);
-				live.publish({ type: 'finish' });
-				live.release();
 				controller.abort();
 			}
 		};
@@ -564,7 +568,13 @@ export async function executeTurn(input: TurnInput): Promise<ConversationResult>
 			input.detachClient ? { ...input, signal: undefined } : input,
 			conversation,
 		);
+	} catch (error) {
+		// Subscribers must see failures from the final durable write as well as the runtime.
+		replay?.publish({ type: 'error', errorText: streamErrorText(error) });
+		throw error;
 	} finally {
+		replay?.publish({ type: 'finish' });
+		replay?.release();
 		trace?.finish(outcome);
 		await session.close();
 	}
@@ -605,8 +615,10 @@ export function streamTurn(input: Omit<TurnInput, 'publish' | 'onStarted' | 'det
 /** Re-attach to the turn running here for this conversation, or null when none runs here. */
 export async function reconnectTurn(input: ConversationOperationContext & { cid: string }) {
 	await authorizeConversation(input);
-	await conversations(input.deps).get(input.pid, input.principal.id, input.cid);
-	const stream = subscribeLiveTurn(input.pid, input.cid);
+	const head = await conversations(input.deps).get(input.pid, input.principal.id, input.cid);
+	const last = head.messages.at(-1);
+	if (!head.pending || last?.role !== 'assistant') return null;
+	const stream = subscribeLiveTurn(input.pid, last.id);
 	return stream && filterSkillStream(input, stream);
 }
 

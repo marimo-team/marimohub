@@ -948,6 +948,8 @@ export const IntegrationRecordSchema = z.looseObject({
 	/** Disabled integrations are omitted from session rendering. */
 	enabled: z.boolean(),
 	current_version: z.number().int().positive(),
+	/** Lower version numbers skipped by a concurrent publisher until their own head CAS succeeds. */
+	unpublished_versions: z.array(z.number().int().positive()).optional(),
 	/**
 	 * Copy of `current_version`'s non-secret `ambient_env` switch, for kinds that
 	 * have one, so listing reads no version record. Older heads omit it until a

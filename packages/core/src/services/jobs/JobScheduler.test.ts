@@ -48,7 +48,7 @@ function fakeRunner(
 	return {
 		executed,
 		release,
-		async execute(run: JobRun): Promise<JobRun> {
+		async execute(run: JobRun, onDestroyed?: (id: SandboxId) => void): Promise<JobRun> {
 			executed.push(run);
 			const provisioning = await env.jobRuns.transition(run, 'provision', () => ({
 				sandbox_id: SB,
@@ -67,6 +67,7 @@ function fakeRunner(
 					...(outcome === 'fail' ? { error: { code: 'NOTEBOOK_FAILED', message: 'boom' } } : {}),
 				}),
 			);
+			onDestroyed?.(SB);
 			return done.run;
 		},
 	};
