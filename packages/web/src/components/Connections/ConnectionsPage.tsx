@@ -350,7 +350,8 @@ function CopyAction({ connection }: { connection: Connection }) {
 
 function CopyDialog({ connection, close }: { connection: Connection; close: () => void }) {
 	const [destination, setDestination] = useState('');
-	const [name, setName] = useState(connection.name);
+	const [editedName, setEditedName] = useState<string>();
+	const name = editedName ?? connection.name;
 	const source = connection.projects[0];
 	const invalidate = useInvalidate();
 	const managed = useManagedProjects();
@@ -360,7 +361,8 @@ function CopyDialog({ connection, close }: { connection: Connection; close: () =
 			: [];
 	const copy = useCopyIntegration(destination, { suppressErrorToast: true });
 	const eligible = options.some((p) => p.id === destination);
-	const valid = eligible && INTEGRATION_NAME_RE.test(name);
+	const validName = INTEGRATION_NAME_RE.test(name);
+	const valid = eligible && validName;
 	function submit() {
 		if (!valid || copy.isPending) return;
 		copy.mutate(
@@ -422,10 +424,10 @@ function CopyDialog({ connection, close }: { connection: Connection; close: () =
 					value={name}
 					onChange={(value) => {
 						copy.reset();
-						setName(value);
+						setEditedName(value);
 					}}
 					error={
-						INTEGRATION_NAME_RE.test(name)
+						validName
 							? undefined
 							: 'Use up to 32 lowercase letters, digits or hyphens, starting with a letter.'
 					}

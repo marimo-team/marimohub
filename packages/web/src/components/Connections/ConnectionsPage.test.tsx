@@ -291,6 +291,38 @@ it.each([403, 404])(
 	},
 );
 
+it.each([
+	{ edit: undefined, expected: 'renamed' },
+	{ edit: 'custom-name', expected: 'custom-name' },
+	{ edit: '', expected: '' },
+])('uses "$expected" as the copy name after the source is renamed', async ({ edit, expected }) => {
+	const rows = [local];
+	const { openCopy, select, user, client, confirmCopy, copies } = setup({
+		pages: [rows],
+		managers: ['a', 'b'],
+	});
+	await openCopy();
+	await select('Choose a project Destination project', 'Research (b)');
+	const input = () => screen.getByRole('textbox', { name: 'Connection name' });
+	if (edit !== undefined) {
+		await user.clear(input());
+		if (edit) await user.type(input(), edit);
+	}
+
+	rows[0] = { ...local, name: 'renamed' };
+	await act(() => client.invalidateQueries({ queryKey: inventoryKey }));
+	await within(screen.getByRole('dialog')).findByText('renamed');
+	expect(input()).toHaveValue(expected);
+	if (!expected) {
+		expect(screen.getByRole('button', { name: 'Confirm copy' })).toBeDisabled();
+		expect(copies).toEqual([]);
+		return;
+	}
+	await confirmCopy();
+	await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+	expect(copies[0]).toMatchObject({ body: { name: expected } });
+});
+
 it('discards a removed source while the copy dialog is open', async () => {
 	const rows = [local];
 	const { openCopy, client } = setup({ pages: [rows], managers: ['a', 'b'] });

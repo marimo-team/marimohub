@@ -1728,8 +1728,9 @@ enabled connections that support [data browsing](#browse-data). For inherited
 connections, choose a project when several qualify or the scan is partial.
 The chooser lists only confirmed projects.
 
-If you manage both projects, select **Copy** on a project connection, check the
-source, choose a destination and name, then select **Confirm copy**.
+If you manage both projects, select **Copy** on a project connection and choose
+a destination. The suggested name tracks source renames until you edit it.
+Check the name, then select **Confirm copy**.
 **The copy starts enabled**, even if the source is disabled.
 
 ## Organization-wide integrations
