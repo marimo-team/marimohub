@@ -21,7 +21,7 @@ import {
 	queryOptions,
 	keepPreviousData,
 } from '@tanstack/react-query';
-import type { InfiniteData, QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient, QueryFunctionContext } from '@tanstack/react-query';
 import { useLayoutEffect, useRef } from 'react';
 import {
 	apiClient,
@@ -48,7 +48,7 @@ import {
 	appKeys,
 } from './queryKeys';
 import { isTerminalRun } from '../lib/jobs';
-import type { AuditLogFilters } from './queryKeys';
+import type { AuditLogFilters, CatalogIntegration } from './queryKeys';
 import type {
 	AssignableProjectRole,
 	AdminUser,
@@ -1244,58 +1244,70 @@ export async function refreshBrowseQueries(queryClient: QueryClient): Promise<vo
 	);
 }
 
+async function guardBrowseAccess<T>(
+	{ client, queryKey, signal }: Pick<QueryFunctionContext, 'client' | 'queryKey' | 'signal'>,
+	request: Promise<T>,
+): Promise<T> {
+	try {
+		return await request;
+	} catch (error) {
+		// A transient failure on retry must never restore data from before access was denied.
+		if (
+			!signal.aborted &&
+			error instanceof ApiRequestError &&
+			[401, 403, 404, 410, 422].includes(error.status ?? 0)
+		) {
+			client.setQueryData(queryKey, null, { updatedAt: 0 });
+		}
+		throw error;
+	}
+}
+
 export function useBrowseCapabilityQuery(projectId: string, integrationId: string, enabled = true) {
 	return useQuery<IntegrationBrowseCapability | null>({
 		queryKey: browseKeys.capability(projectId, integrationId),
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
-		queryFn: async ({ client, queryKey, signal }) => {
-			try {
-				return await apiData(
+		queryFn: (context) =>
+			guardBrowseAccess(
+				context,
+				apiData(
 					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse', {
 						params: { path: browsePath(projectId, integrationId) },
-						signal,
+						signal: context.signal,
 					}),
-				);
-			} catch (error) {
-				// A later transient error must not restore the last successful access check.
-				if (
-					!signal.aborted &&
-					error instanceof ApiRequestError &&
-					[401, 403, 404, 410].includes(error.status ?? 0)
-				) {
-					client.setQueryData(queryKey, null);
-				}
-				throw error;
-			}
-		},
+				),
+			),
 	});
 }
 
 export function useBrowseNamespacesQuery(
 	projectId: string,
-	integrationId: string,
+	integration: CatalogIntegration,
 	parent: readonly string[],
 	enabled = true,
 ) {
 	return useInfiniteQuery({
-		queryKey: browseKeys.namespaces(projectId, integrationId, parent),
+		queryKey: browseKeys.namespaces(projectId, integration, parent),
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
 		initialPageParam: null as string | null,
-		queryFn: ({ pageParam, signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/namespaces', {
-					params: {
-						path: browsePath(projectId, integrationId),
-						query: {
-							...(parent.length > 0 ? { parent: parent.join(NAMESPACE_JOINER) } : {}),
-							...cursorQuery(pageParam),
-							...freshQuery(),
+		queryFn: (context) =>
+			guardBrowseAccess(
+				context,
+				apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/namespaces', {
+						params: {
+							path: browsePath(projectId, integration.id),
+							query: {
+								...(parent.length > 0 ? { parent: parent.join(NAMESPACE_JOINER) } : {}),
+								...cursorQuery(context.pageParam),
+								...freshQuery(),
+							},
 						},
-					},
-					signal,
-				}),
+						signal: context.signal,
+					}),
+				),
 			),
 		getNextPageParam: nextCursor,
 	});
@@ -1303,28 +1315,31 @@ export function useBrowseNamespacesQuery(
 
 export function useBrowseTablesQuery(
 	projectId: string,
-	integrationId: string,
+	integration: CatalogIntegration,
 	namespace: readonly string[],
 	enabled = true,
 ) {
 	return useInfiniteQuery({
-		queryKey: browseKeys.tables(projectId, integrationId, namespace),
+		queryKey: browseKeys.tables(projectId, integration, namespace),
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
 		initialPageParam: null as string | null,
-		queryFn: ({ pageParam, signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/tables', {
-					params: {
-						path: browsePath(projectId, integrationId),
-						query: {
-							namespace: namespace.join(NAMESPACE_JOINER),
-							...cursorQuery(pageParam),
-							...freshQuery(),
+		queryFn: (context) =>
+			guardBrowseAccess(
+				context,
+				apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/tables', {
+						params: {
+							path: browsePath(projectId, integration.id),
+							query: {
+								namespace: namespace.join(NAMESPACE_JOINER),
+								...cursorQuery(context.pageParam),
+								...freshQuery(),
+							},
 						},
-					},
-					signal,
-				}),
+						signal: context.signal,
+					}),
+				),
 			),
 		getNextPageParam: nextCursor,
 	});
@@ -1332,24 +1347,27 @@ export function useBrowseTablesQuery(
 
 export function useBrowseTableSchemaQuery(
 	projectId: string,
-	integrationId: string,
+	integration: CatalogIntegration,
 	namespace: readonly string[],
 	table: string,
 	enabled = true,
 ) {
 	return useQuery({
-		queryKey: browseKeys.schema(projectId, integrationId, namespace, table),
+		queryKey: browseKeys.schema(projectId, integration, namespace, table),
 		enabled,
 		staleTime: BROWSE_SCHEMA_STALE_MS,
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/schema', {
-					params: {
-						path: browsePath(projectId, integrationId),
-						query: { namespace: namespace.join(NAMESPACE_JOINER), table, ...freshQuery() },
-					},
-					signal,
-				}),
+		queryFn: (context) =>
+			guardBrowseAccess(
+				context,
+				apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/schema', {
+						params: {
+							path: browsePath(projectId, integration.id),
+							query: { namespace: namespace.join(NAMESPACE_JOINER), table, ...freshQuery() },
+						},
+						signal: context.signal,
+					}),
+				),
 			),
 	});
 }

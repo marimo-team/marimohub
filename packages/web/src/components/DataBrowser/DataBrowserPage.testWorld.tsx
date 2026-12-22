@@ -37,7 +37,7 @@ export async function waitForSqlEditor() {
 	return document.querySelector<HTMLElement>('.cm-content');
 }
 
-const icebergKind: IntegrationKind = {
+export const icebergKind: IntegrationKind = {
 	kind: 'iceberg_rest',
 	title: 'Iceberg REST Catalog',
 	description: 'REST catalog',
@@ -367,6 +367,8 @@ function makeFetch({
 			});
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/schema`)) {
+			const override = catalogResponse?.(target);
+			if (override) return override;
 			return ok({
 				columns: [
 					{ name: 'id', type: 'long', nullable: false },

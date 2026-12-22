@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { defaultRegistry } from '@marimo-hub/core';
+import { browseContract } from '@marimo-hub/core/testing/browse-contract';
+import type { BrowseContractFixture } from '@marimo-hub/core/testing/browse-contract';
 import { createGuardedProbe } from './integrationProbe';
 
 function fixture(name: string) {
@@ -9,18 +11,24 @@ function fixture(name: string) {
 	return value;
 }
 
-it.skipIf(process.env.MARIMOHUB_TEST_SNOWFLAKE_LIVE !== '1')(
+const live = process.env.MARIMOHUB_TEST_SNOWFLAKE_LIVE === '1';
+
+function connection() {
+	return {
+		account: fixture('ACCOUNT'),
+		auth: { method: 'oauth', token: fixture('TOKEN') },
+		user: 'unused',
+		database: fixture('DATABASE'),
+		role: fixture('ROLE'),
+	};
+}
+
+it.skipIf(!live)(
 	'checks Snowflake OAuth metadata with an allowed and a denied role',
 	async () => {
 		const definition = defaultRegistry().get('snowflake');
 		const probe = createGuardedProbe();
-		const config = {
-			account: fixture('ACCOUNT'),
-			auth: { method: 'oauth', token: fixture('TOKEN') },
-			user: 'unused',
-			database: fixture('DATABASE'),
-			role: fixture('ROLE'),
-		};
+		const config = connection();
 		const denied = fixture('DENIED_ROLE');
 		const check = (role: string) =>
 			definition.testConnection!(definition.configSchema.parse({ ...config, role }), probe);
@@ -36,4 +44,19 @@ it.skipIf(process.env.MARIMOHUB_TEST_SNOWFLAKE_LIVE !== '1')(
 		});
 	},
 	25_000,
+);
+
+describe.skipIf(!live || !process.env.MARIMOHUB_TEST_SNOWFLAKE_FIXTURE)(
+	'Snowflake live catalog',
+	() => {
+		browseContract('Snowflake', () => {
+			const definition = defaultRegistry().get('snowflake');
+			return {
+				browse: definition.browse!,
+				config: definition.configSchema.parse(connection()),
+				probe: createGuardedProbe({ maxResponseBytes: 1024 * 1024 }),
+				setup: async () => JSON.parse(fixture('FIXTURE')) as BrowseContractFixture,
+			};
+		});
+	},
 );

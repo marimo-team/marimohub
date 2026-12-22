@@ -36,6 +36,7 @@ import { errorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
 import { ApiRequestError } from '@/api/client';
 import type { IntegrationEntry, IntegrationKind } from '@/types';
+import { tableSnippetExport } from './notebookSeed';
 import { NotebookSnippet, OpenInNotebookButton } from './NotebookActions';
 import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
 import type { S3SqlFile } from './s3Sql';
@@ -638,7 +639,13 @@ function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql
 		return (
 			<TableDetail
 				// Reset the column filter when switching tables.
-				key={[selected.id, ...selection.namespace, selection.table].join(NS_JOIN)}
+				key={[
+					selected.id,
+					selected.current_version,
+					selected.updated_at,
+					...selection.namespace,
+					selection.table,
+				].join(NS_JOIN)}
 				projectId={pid}
 				integration={selected}
 				selection={selection}
@@ -875,7 +882,7 @@ function IntegrationSection({
 			{active && showTree && (
 				<NamespaceLevel
 					projectId={projectId}
-					integrationId={entry.id}
+					integration={entry}
 					parent={[]}
 					depth={1}
 					{...handlers}
@@ -957,18 +964,18 @@ function LoadMore({
 
 function NamespaceLevel({
 	projectId,
-	integrationId,
+	integration,
 	parent,
 	depth,
 	...handlers
 }: {
 	projectId: string;
-	integrationId: string;
+	integration: IntegrationEntry;
 	parent: string[];
 	depth: number;
 } & TreeHandlers) {
-	const namespaces = useBrowseNamespacesQuery(projectId, integrationId, parent);
-	if (namespaces.data === undefined) {
+	const namespaces = useBrowseNamespacesQuery(projectId, integration, parent);
+	if (!namespaces.data) {
 		return (
 			<LoadState
 				depth={depth}
@@ -1012,7 +1019,7 @@ function NamespaceLevel({
 				<NamespaceNode
 					key={namespace.join(NS_JOIN)}
 					projectId={projectId}
-					integrationId={integrationId}
+					integration={integration}
 					namespace={namespace}
 					depth={depth}
 					{...handlers}
@@ -1022,7 +1029,7 @@ function NamespaceLevel({
 			{parent.length > 0 && (
 				<TableRows
 					projectId={projectId}
-					integrationId={integrationId}
+					integration={integration}
 					namespace={parent}
 					depth={depth}
 					{...handlers}
@@ -1041,13 +1048,13 @@ function NamespaceLevel({
 
 function NamespaceNode({
 	projectId,
-	integrationId,
+	integration,
 	namespace,
 	depth,
 	...handlers
 }: {
 	projectId: string;
-	integrationId: string;
+	integration: IntegrationEntry;
 	namespace: string[];
 	depth: number;
 } & TreeHandlers) {
@@ -1073,7 +1080,7 @@ function NamespaceNode({
 			{open && (
 				<NamespaceLevel
 					projectId={projectId}
-					integrationId={integrationId}
+					integration={integration}
 					parent={namespace}
 					depth={depth + 1}
 					{...handlers}
@@ -1085,18 +1092,18 @@ function NamespaceNode({
 
 function TableRows({
 	projectId,
-	integrationId,
+	integration,
 	namespace,
 	depth,
 	...handlers
 }: {
 	projectId: string;
-	integrationId: string;
+	integration: IntegrationEntry;
 	namespace: string[];
 	depth: number;
 } & TreeHandlers) {
-	const tables = useBrowseTablesQuery(projectId, integrationId, namespace);
-	if (tables.data === undefined) {
+	const tables = useBrowseTablesQuery(projectId, integration, namespace);
+	if (!tables.data) {
 		return (
 			<LoadState
 				depth={depth}
@@ -1204,14 +1211,14 @@ function TableDetail({
 }) {
 	const schema = useBrowseTableSchemaQuery(
 		projectId,
-		integration.id,
+		integration,
 		selection.namespace,
 		selection.table,
 	);
 	const [columnFilter, setColumnFilter] = useState('');
 	const qualifiedName = [...selection.namespace, selection.table].join('.');
 
-	if (schema.data === undefined) {
+	if (!schema.data || schema.error) {
 		return schema.error ? (
 			<p className="text-destructive">
 				{schema.error instanceof Error ? schema.error.message : 'Request failed'}
@@ -1296,6 +1303,7 @@ function TableDetail({
 							title: `explore_${selection.table}`,
 							heading: qualifiedName,
 							description: `Explore ${qualifiedName} via the ${integration.name} integration`,
+							exportName: tableSnippetExport(integration.kind, schema.data.snippet),
 							snippet: schema.data.snippet,
 						}}
 					/>

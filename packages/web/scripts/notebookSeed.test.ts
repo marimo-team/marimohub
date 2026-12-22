@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createProjectId, createSessionId, defaultRegistry, UserId } from '@marimo-hub/core';
 import { describe, expect, it } from 'vitest';
 import { databaseRecipe } from '@/lib/databaseRecipes';
-import { seededNotebookCode } from '@/components/DataBrowser/notebookSeed';
+import { seededNotebookCode, tableSnippetExport } from '@/components/DataBrowser/notebookSeed';
 
 const registry = defaultRegistry();
 const name = 'team "east"\\prod';
@@ -13,14 +13,6 @@ function runRecipe(kind: string, config: object, assertions: string, realDriver 
 	const definition = registry.get(kind);
 	const descriptor = registry.describe(kind);
 	const parsed = definition.configSchema.parse(config);
-	const rendered = definition.render({
-		config: parsed,
-		instanceName: name,
-		projectId: createProjectId(),
-		principal: { userId: UserId.parse('user-1'), email: 'ada@example.com' },
-		workload: { kind: 'session', id: createSessionId() },
-	});
-
 	const resolved = definition.resolveRequirements?.(parsed);
 	const recipe = databaseRecipe(descriptor, name, resolved)!;
 	const code = seededNotebookCode({ ...recipe, heading: name, title: 'Test' });
@@ -31,22 +23,53 @@ function runRecipe(kind: string, config: object, assertions: string, realDriver 
 	expect(code).not.toContain('fixture-secret');
 	expect(code).not.toContain('db.example.org');
 
+	runNotebookFunction(
+		kind,
+		parsed,
+		code,
+		recipe.exportName,
+		assertions,
+		realDriver ? recipe.requirements : undefined,
+	);
+}
+
+function runNotebookFunction(
+	kind: string,
+	config: unknown,
+	code: string,
+	exportName: string,
+	assertions: string,
+	requirements?: string[],
+) {
+	const rendered = registry.get(kind).render({
+		config,
+		instanceName: name,
+		projectId: createProjectId(),
+		principal: { userId: UserId.parse('user-1'), email: 'ada@example.com' },
+		workload: { kind: 'session', id: createSessionId() },
+	});
+
+	const realDriver = requirements !== undefined;
 	// The cell must define its function before any driver or credentials are available.
 	const program = `
 import ast, json, os, sys, tempfile, unittest
 from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock
 
 data = json.load(sys.stdin)
-tree = ast.parse(data["code"])
-cell = [node for node in tree.body if isinstance(node, ast.FunctionDef)][-1]
-cell.decorator_list = []
-exec(compile(ast.Module(body=[cell], type_ignores=[]), "starter.py", "exec"))
-connect, = _()
+def run_cell(code):
+    tree = ast.parse(code)
+    cell = [node for node in tree.body if isinstance(node, ast.FunctionDef)][-1]
+    cell.decorator_list = []
+    namespace = {}
+    exec(compile(ast.Module(body=[cell], type_ignores=[]), "starter.py", "exec"), namespace)
+    return namespace["_"]()
+
+connect, = run_cell(data["code"])
 assert connect.__name__ == data["exportName"]
 
-driver = Mock()
+driver = MagicMock()
 if not data["realDriver"]:
     sys.modules.update(dict.fromkeys(["sqlalchemy", "pymongo", "snowflake", "redshift_connector"], driver))
     sys.modules["snowflake.connector"] = driver.connector
@@ -82,7 +105,7 @@ with tempfile.TemporaryDirectory() as tmp:
 				'run',
 				'--isolated',
 				'--no-project',
-				...recipe.requirements.flatMap((pkg) => ['--with', pkg]),
+				...requirements.flatMap((pkg) => ['--with', pkg]),
 				'python',
 			]
 		: [];
@@ -90,7 +113,7 @@ with tempfile.TemporaryDirectory() as tmp:
 		input: JSON.stringify({
 			realDriver,
 			code,
-			exportName: recipe.exportName,
+			exportName,
 			files: rendered.files,
 			path: `${kind}/${name}.json`,
 			env: rendered.env,
@@ -105,6 +128,57 @@ function withCa(kind: string, trust: { ca_path: string } | { ca_bundle: string }
 }
 
 describe('database notebook starters', () => {
+	it.each([
+		['databricks', 'from databricks import sql'],
+		['databricks', 'def wrapper():\n    def load_rows():\n        pass'],
+		['databricks', '# def load_rows():'],
+		['snowflake', 'def load_rows():\n    pass'],
+		['snowflake', 'def load_table(arg):\n    pass'],
+		['iceberg_rest', 'def load_table():\n    pass'],
+	])('omits unrecognized table exports for %s (%#)', (kind, snippet) => {
+		expect(tableSnippetExport(kind, snippet)).toBeUndefined();
+	});
+
+	it('loads only the selected Snowflake table after explicit opt-in', () => {
+		const definition = registry.get('snowflake');
+		const token = 'fixture-secret+token/==';
+		const config = definition.configSchema.parse({
+			account: 'org-demo',
+			user: 'service',
+			role: '"Sales Reader"',
+			warehouse: 'COMPUTE_WH',
+			auth: { method: 'oauth', token },
+		});
+		const snippet = definition.browse!.snippet(name, ['Sales.DB', 'A"B'], "Orders' %");
+		expect(snippet).not.toContain(token);
+		expect(snippet).toMatch(/^# .*warehouse.*credits/);
+		const code = seededNotebookCode({
+			title: 'Test',
+			heading: name,
+			description: '',
+			snippet,
+			exportName: tableSnippetExport('snowflake', snippet),
+		});
+		expect(code).toContain('# Install snowflake-connector-python');
+		runNotebookFunction(
+			'snowflake',
+			config,
+			code,
+			'load_table',
+			`
+opted_in = data["code"].replace("# rows = load_table()", "rows = load_table()")
+run_cell(opted_in)
+driver.connector.connect.assert_called_once_with(
+    account="org-demo", user="service", role='"Sales Reader"', warehouse="COMPUTE_WH",
+    authenticator="oauth", token=${JSON.stringify(token)})
+connection = driver.connector.connect.return_value.__enter__.return_value
+cursor = connection.cursor.return_value.__enter__.return_value
+cursor.execute.assert_called_once_with(
+    "SELECT * FROM IDENTIFIER(%s) LIMIT 100", (${JSON.stringify(`"Sales.DB"."A""B"."Orders' %"`)},))
+`,
+		);
+	});
+
 	it.each([
 		[{ method: 'password', password }, { password }],
 		[

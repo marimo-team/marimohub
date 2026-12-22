@@ -2897,6 +2897,64 @@ LIMIT
 		await expectError(await request('GET', projectUrl), 422, 'VALIDATION_ERROR');
 	});
 
+	it.each([
+		[400, 'namespaces?parent=RETAIL', [{ name: 'SALES' }]],
+		[422, 'tables?namespace=SALES%1FPUBLIC', [{ name: 'ORDERS' }]],
+		[
+			403,
+			'schema?namespace=SALES%1FPUBLIC&table=ORDERS',
+			{ name: 'ORDERS', columns: [{ name: 'ID', datatype: 'NUMBER', nullable: false }] },
+		],
+	] as const)(
+		'evicts cached Snowflake metadata on role revocation (HTTP %i) without an integration edit',
+		async (status, path, metadata) => {
+			const pid = await createProject();
+			const token = 'private-fixture-token';
+			let revoked = false;
+			const probe: IntegrationProbe = {
+				connect: vi.fn(),
+				fetch: async () => ({
+					ok: !revoked,
+					status: revoked ? status : 200,
+					headers: { 'content-type': 'application/json' },
+					json: async () => (revoked ? { message: `denied: ${token}` } : metadata),
+				}),
+			};
+			const { request: browse } = createTestApi({
+				bucket,
+				userId: ACTOR,
+				deps: browserDeps(bucket, undefined, undefined, { probe }),
+			});
+			const { id } = await expectOk(
+				await browse('POST', `/projects/${pid}/integrations`, {
+					kind: 'snowflake',
+					name: 'warehouse',
+					config: {
+						account: 'org-demo',
+						user: 'service',
+						role: 'reader',
+						auth: { method: 'oauth', token },
+					},
+				}),
+				'integrations.project.create',
+				201,
+			);
+			const url = `/projects/${pid}/integrations/${id}/browse/${path}`;
+			const pages = path.startsWith('schema?')
+				? [url]
+				: [url, `${url}&limit=10`, `${url}&limit=1&cursor=A`];
+			for (const page of pages) await expectOk(await browse('GET', page));
+			revoked = true;
+			for (const lookup of [`${url}&fresh=true`, ...pages]) {
+				const error = await expectError(await browse('GET', lookup), 403, 'FORBIDDEN');
+				expect(error.message).toBe(
+					'Snowflake metadata access was denied. Check the OAuth token and role.',
+				);
+				expect(JSON.stringify(error)).not.toContain(token);
+			}
+		},
+	);
+
 	it('fresh=true bypasses the cache read but still refreshes the entry', async () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);

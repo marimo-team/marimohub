@@ -5,6 +5,14 @@ export interface SeededNotebook extends IntegrationNotebookInfo {
 	heading: string;
 }
 
+export function tableSnippetExport(
+	kind: string,
+	snippet: string,
+): 'load_table' | 'load_rows' | undefined {
+	if (kind === 'snowflake' && /^def load_table\(\):$/m.test(snippet)) return 'load_table';
+	if (kind === 'databricks' && /^def load_rows\(\):$/m.test(snippet)) return 'load_rows';
+}
+
 export function seededNotebookCode({
 	heading,
 	snippet,

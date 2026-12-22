@@ -353,6 +353,11 @@ The API resolves a browse ID in the project tier before the organization tier.
 A project integration shadows an organization integration with the same name.
 Browse operations do not write to the bucket.
 
+Data and MCP share a per-replica catalog cache. A denied namespace or table
+listing invalidates all its page sizes and cursors for that user, project and
+integration version. Late responses cannot restore those pages. The cache holds
+up to 1,024 results and tracks up to 1,024 listing IDs.
+
 S3 content routes are the raw-response exception to the JSON envelope on success. They authorize
 and resolve the integration before opening a stream, accept at most one byte range, set no-store and
 nosniff headers, sanitize `Content-Disposition`, and release the provider client on completion,
@@ -376,9 +381,9 @@ and seeding. See `icebergRest.browse.live.test.ts` for the shape; suites gate
 on a `MARIMOHUB_TEST_*` env var and skip otherwise. On every PR, the
 `Catalog conformance` workflow runs the Iceberg REST, Trino, ClickHouse, and
 PostgreSQL suites against pinned containers. Add new container-backed kinds
-and their env vars there. Databricks and BigQuery require hosted credentials
-and do not run in this workflow; see [Databricks and BigQuery live suites](#databricks-and-bigquery-live-suites)
-for their separate live-validation setup.
+and their env vars there. Run the hosted suites for
+[Databricks and BigQuery](#databricks-and-bigquery-live-suites) and
+[Snowflake](#snowflake-oauth-live-test) separately.
 
 ## Secrets
 
@@ -467,14 +472,18 @@ Set these variables with the prefix `MARIMOHUB_TEST_SNOWFLAKE_` in the test envi
 
 - `ACCOUNT` and `TOKEN` identify the account and short-lived access token.
 - `ROLE` must see `DATABASE`. Set `DENIED_ROLE` to an existing role the token cannot use.
+- Optional `FIXTURE` enables `browseContract`. Supply a JSON `BrowseContractFixture`
+  with `hierarchy: "two-level"`, the database as `root`, all visible schemas as
+  `children` (at least two), and `grandchild: ""`. Specify a `table` in the first
+  schema and its `expectedColumns`. Use exact names, including `INFORMATION_SCHEMA`
+  if visible.
 
 ```sh
 MARIMOHUB_TEST_SNOWFLAKE_LIVE=1 pnpm --filter @marimo-hub/config exec vp test run src/snowflake.live.test.ts
 ```
 
-The live test only reads metadata. The local fixture covers expired tokens and
-private DNS. A skipped live test leaves Snowflake role selection and database
-visibility unverified.
+The suite reads existing metadata only. Use a small catalog because the contract
+requests two items per page.
 
 ### Repository checks
 
