@@ -74,6 +74,23 @@ If `coverage.partial` is true, some projects could not be fully scanned.
 Only completed projects contribute to `items`, `total` and `facets.kinds`.
 Counts span all pages of the current scan. Use `?project_id=<id>` to narrow it.
 
+## Set up a missing connection
+
+If **Data** has no connections, select **Set up a connection** or **Request a connection**.
+In [project chat](./ai.md#project-chat), **Set up a connection** opens a new tab and
+keeps your draft. Choose the connection type to start a private, 15-minute request.
+
+Only a project manager or higher can save. If you see **Copy request**, send that
+text to a manager. The setup link works only for your account. Enter credentials
+in the Hub form, never in chat or an [MCP client](./mcp.md#connection-setup).
+
+If the project is at its integration limit, keep the form open and retry after a
+slot opens. If a save is unconfirmed, select **Check setup status** even if the
+form expired during the save. Check **Integrations** before starting again.
+
+After saving, select **Open in Data** or return to your conversation and ask it to
+continue.
+
 ## Browse data
 
 `MARIMOHUB_DATA_BROWSER=metadata` is the default: the Data page and browse API

@@ -753,7 +753,11 @@ class ScopedIntegrationsStore {
 		scope: IntegrationScope,
 		input: CreateIntegrationInput,
 		actor: UserId,
-		options: { enabled?: boolean; reconciliation?: boolean } = {},
+		options: {
+			enabled?: boolean;
+			reconciliation?: boolean;
+			beforePublish?: (id: IntegrationId) => Promise<void>;
+		} = {},
 	): Promise<IntegrationDetail> {
 		const def = this.registry.get(input.kind);
 		assertValidIntegrationName(input.name);
@@ -829,6 +833,7 @@ class ScopedIntegrationsStore {
 				}
 			})
 			.step('write_head', async () => {
+				await options.beforePublish?.(id);
 				try {
 					await this.bucket.put(integrationPaths.head, JSON.stringify(head), {
 						onlyIfEtagMatches: stagedEtag,
@@ -2774,8 +2779,9 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		projectId: ProjectId,
 		input: CreateIntegrationInput,
 		actor: UserId,
+		beforePublish?: (id: IntegrationId) => Promise<void>,
 	): Promise<IntegrationDetail> {
-		return this.store.create(projectScope(projectId), input, actor);
+		return this.store.create(projectScope(projectId), input, actor, { beforePublish });
 	}
 
 	update(

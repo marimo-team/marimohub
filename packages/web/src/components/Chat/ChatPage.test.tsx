@@ -19,6 +19,19 @@ import { notebookKeys } from '@/api/queryKeys';
 installChatPageHooks();
 
 describe('ChatPage', () => {
+	it('opens connection setup separately and keeps the current draft', async () => {
+		const { user, writes } = setup({
+			integrationResponse: () => jsonOk({ items: [], next_cursor: null }),
+		});
+		const link = await screen.findByRole('link', { name: 'Set up a connection' });
+		await user.type(textbox(), 'unfinished question');
+		expect(link).toHaveAttribute('target', '_blank');
+		expect(link.getAttribute('href')).toMatch(/\/connection-setup\?from=chat$/);
+		await user.click(link);
+		expect(textbox()).toHaveValue('unfinished question');
+		expect(writes).toEqual([]);
+	});
+
 	it('keeps the empty state focused and fills the composer from a prompt chip', async () => {
 		const { user, writes } = setup();
 		await screen.findByRole('heading', { name: 'What should we build, Ada?' });

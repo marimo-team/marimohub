@@ -566,6 +566,115 @@ describe('ChatPage', () => {
 			},
 		);
 
+		it.each(['pending', 'manager_required', 'denied', 'saved only'])(
+			'handles follow-ups queued before setup consent (%s)',
+			async (result) => {
+				const offer = deferred<void>();
+				const finish = deferred<void>();
+				const denied = result === 'denied';
+				const tool = { toolCallId: 'connect', dynamic: true };
+				const call = { toolName: 'start_connection_setup', input: '{"kind":"postgres"}' };
+				const permission = {
+					id: 'permission',
+					tool_call_id: tool.toolCallId,
+					kind: 'tool',
+					action: 'Start connection setup',
+					details: [],
+					scope: { key: 'tool:start_connection_setup', label: 'starting setup' },
+					can_remember: false,
+					expires_at: '2099-01-01T00:00:00Z',
+				};
+				const card = (status: string) => ({
+					type: 'data-permission',
+					id: permission.id,
+					data: { ...permission, status },
+				});
+				const output = JSON.stringify(
+					denied
+						? { permission: 'denied' }
+						: { status: result === 'saved only' ? 'pending' : result },
+				);
+				const savedTool = {
+					...call,
+					type: 'dynamic-tool',
+					toolCallId: tool.toolCallId,
+					state: 'output-available',
+					output,
+				};
+				const savedReply = { ...textMessage('reply-1', 'assistant', ''), parts: [savedTool] };
+				const savedSetup = {
+					...completed,
+					messages: [...completed.messages.slice(0, -1), savedReply],
+				};
+				let current = record;
+				let turns = 0;
+				const { user, writes } = setup({
+					route: saved,
+					detailResponse: () => jsonOk({ conversation: current }),
+					streamResponse: async () => {
+						if (++turns > 1) {
+							current = completed;
+							return uiStream(secondChunks);
+						}
+						await offer.promise;
+						return uiStream(
+							[
+								{ type: 'start', messageId: 'reply-1' },
+								{ type: 'tool-input-available', ...tool, ...call },
+								card('open'),
+							],
+							{
+								hold: finish.promise,
+								rest: [
+									card(denied ? 'denied' : 'allowed'),
+									...(result === 'saved only'
+										? []
+										: [{ type: 'tool-output-available', ...tool, output }]),
+									{ type: 'finish' },
+								],
+								onDone: () => {
+									current = result === 'saved only' ? savedSetup : completed;
+								},
+							},
+						);
+					},
+				});
+				await startTurn(user);
+				await user.type(textbox(), 'List orders{Enter}');
+				await act(async () => offer.resolve());
+				const decide = await screen.findByRole('button', {
+					name: denied ? 'Do not allow' : 'Allow once',
+				});
+				if (!denied) await user.type(textbox(), 'Group by region{Enter}');
+				await user.type(textbox(), 'Newer draft');
+				await user.click(decide);
+				await waitFor(() =>
+					expect(writes.at(-1)?.body).toEqual({ decision: denied ? 'deny' : 'allow' }),
+				);
+				await act(async () => finish.resolve());
+				if (denied) {
+					await waitFor(() => expect(streamWrites(writes)).toHaveLength(2));
+					return;
+				}
+				await screen.findByRole('button', { name: 'Send message' });
+				expect(streamWrites(writes)).toHaveLength(1);
+				const queued = within(screen.getByRole('region', { name: 'Queued messages' }));
+				const sendNext = () => queued.getByRole('button', { name: 'Send queued message 1' });
+				expect(queued.getByText('Group by region')).toBeVisible();
+				await user.click(sendNext());
+				await waitFor(() =>
+					expect(streamWrites(writes)[1]?.body).toEqual({ content: 'List orders' }),
+				);
+				await waitFor(() => expect(sendNext()).toBeEnabled());
+				expect(streamWrites(writes)).toHaveLength(2);
+				expect(textbox()).toHaveValue('Newer draft');
+				await user.click(sendNext());
+				await waitFor(() =>
+					expect(streamWrites(writes)[2]?.body).toEqual({ content: 'Group by region' }),
+				);
+			},
+		);
+
 		it('queues a message typed during a response and sends it when the turn ends', async () => {
 			const { hold, options } = heldTurn();
 			const { user, writes } = setup(options);

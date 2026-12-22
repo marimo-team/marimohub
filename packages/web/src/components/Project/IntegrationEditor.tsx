@@ -61,6 +61,7 @@ export type SkillAction =
 	| { action: 'edit'; integrationId: string; skillName: string; revision: string };
 
 interface EditorProps {
+	onSetupSave?: (name: string, config: Record<string, unknown>) => Promise<void>;
 	onOpenData?: (iid: string) => void;
 	scope: IntegrationsScope;
 	onDone: (result?: SavedSkills) => void;
@@ -74,6 +75,7 @@ interface EditorProps {
 }
 
 export function IntegrationEditor({
+	onSetupSave,
 	scope,
 	kind,
 	entry,
@@ -127,6 +129,7 @@ export function IntegrationEditor({
 		);
 	return (
 		<EditorForm
+			onSetupSave={onSetupSave}
 			skillMode={skillMode}
 			key={detail?.id ?? kind.kind}
 			scope={scope}
@@ -381,6 +384,7 @@ function EditorForm(props: EditorFormProps) {
 			} else {
 				await checkAccess();
 			}
+			if (props.onSetupSave && !editing) return await props.onSetupSave(name.trim(), body);
 			const saved = await persist(name.trim(), body);
 			toast.success(editing ? 'Integration updated' : 'Integration added');
 			if (!form.current) return;

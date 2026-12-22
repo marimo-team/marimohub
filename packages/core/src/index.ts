@@ -28,6 +28,7 @@ export * from './ports';
 // Services
 export * from './services';
 
+export * from './services/integrations/IntegrationSetupService';
 // Integration helpers
 export {
 	isSafeWorkspacePath,

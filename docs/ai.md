@@ -111,6 +111,10 @@ Preview CSV and JSON in chat. With your approval, chat can copy CSV, JSON, Parqu
 files to a temporary path in a running notebook edit session. Deleting the conversation removes
 the chat copies.
 
+[Set up a missing connection](./integrations.md#set-up-a-missing-connection) in a
+separate tab. When Chat offers setup, it pauses queued messages. Choose **Send**
+beside each message you want to send, or write a new one.
+
 Chat can launch a new notebook and run its pending cells if you approve the required tools.
 Ask chat to leave it unrun to keep the notebook closed.
 

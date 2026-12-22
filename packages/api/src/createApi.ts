@@ -47,6 +47,7 @@ import publishRequestsApp, { createSandboxPublishRequestsApp } from './routes/pu
 import workingBranchesApp from './routes/workingBranches';
 import projectsApp from './routes/projects';
 import projectAlertsApp from './routes/projectAlerts';
+import integrationSetupApp from './routes/integrationSetup';
 import integrationsApp from './routes/integrations';
 import integrationInventoryApp from './routes/integrationInventory';
 import jobsApp from './routes/jobs';
@@ -669,6 +670,7 @@ function mountDocumentedRoutes(app: ReturnType<typeof createApp>) {
 	app.route(API_PREFIX, jobsApp);
 	app.route(API_PREFIX, projectRunsApp);
 	app.route(API_PREFIX, integrationsApp);
+	app.route(API_PREFIX, integrationSetupApp);
 	app.route(API_PREFIX, integrationInventoryApp);
 	app.route(API_PREFIX, usersApp);
 	app.route(API_PREFIX, tokensApp);

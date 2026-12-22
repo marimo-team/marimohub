@@ -85,6 +85,12 @@ const ACTIONS: Record<
 	string,
 	{ action: string; label: string; fields: [string, string, number?][]; remember?: false }
 > = {
+	start_connection_setup: {
+		action: 'Start connection setup',
+		label: 'starting connection setup',
+		remember: false,
+		fields: [['Connection type', 'kind']],
+	},
 	create_branch_notebook: {
 		action: 'Create a remote working branch',
 		label: 'creating working branches',

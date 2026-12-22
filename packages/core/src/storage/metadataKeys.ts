@@ -89,7 +89,7 @@ export function tryClassifyMetadataKey(key: string): StoragePlacement | undefine
 		if (
 			/^(project|alerts)\.json$/.test(project) ||
 			/^conversations\/[^/]+\/[^/]+\.json$/.test(project) ||
-			/^chat-permissions\/[^/]+\.json$/.test(project)
+			/^(?:chat-permissions|integration-setup)\/[^/]+\.json$/.test(project)
 		)
 			return 'metadata';
 		if (/^imports\/[^/]+\/(preparation\.json|items\/[^/]+\.json)$/.test(project)) return 'metadata';

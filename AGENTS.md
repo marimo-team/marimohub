@@ -215,6 +215,8 @@ These CAS-managed records also have one writer each:
 - `ConversationService` owns each private chat conversation at
   `projects/{pid}/conversations/{uid}/{cid}.json` (turn claim, stop flag, and
   consent decisions included) and the per-user index `…/{uid}/_index.json`.
+- `IntegrationSetupService` owns the CAS record for per-user setup claims and completion IDs at
+  `projects/{pid}/integration-setup/{uid}.json`. Never store connection configuration in this record.
 - `ChatPermissionStore` owns remembered chat consents at
   `projects/{pid}/chat-permissions/{uid}.json`.
 - `ProjectAlertStore` owns each project alert configuration at
