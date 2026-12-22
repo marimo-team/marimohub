@@ -76,7 +76,7 @@ describe('supportsIntegrationDataPage', () => {
 				...kind,
 				browse_surfaces: ['tables', 'objects'],
 				supports_sql: true,
-				data_support,
+				data_support: { ...data_support, personal_sign_in: true },
 			}),
 		).toBe(false);
 		expect(
@@ -103,6 +103,10 @@ describe('supportsIntegrationDataPage', () => {
 			expect(supportsIntegrationDataPage(legacy)).toBe(true);
 		},
 	);
+
+	it('retains legacy notebook-only databases without a recipe', () => {
+		expect(supportsIntegrationDataPage({ kind: 'motherduck', category: 'database' })).toBe(true);
+	});
 
 	it('rejects unknown surfaces and missing descriptors', () => {
 		expect(supportsIntegrationDataPage({ kind: 'other', browse_surfaces: ['unknown'] })).toBe(

@@ -62,6 +62,21 @@ function expectNoBrowse(fetch: ReturnType<typeof setup>) {
 describe('data connection landing pages', () => {
 	beforeAll(installRangeClientRects);
 
+	it('ignores a Custom CSS deep link and lists only data-capable connections', async () => {
+		const css = { ...pysparkKind, kind: 'custom_css', title: 'Custom CSS', category: 'other' };
+		const fetch = setup(route, {
+			kindsResponse: () => jsonOk([css, database('snowflake', false)]),
+			entries: [
+				{ ...lakeEntry, kind: css.kind, name: 'site-theme' },
+				{ ...lakeEntry, id: 'intg_db', kind: 'snowflake', name: 'warehouse' },
+			],
+		});
+		await screen.findByText(/connection is missing/);
+		expect(screen.getByTestId('browse-integration')).toHaveTextContent('warehouse');
+		expect(screen.queryByText('site-theme')).toBeNull();
+		expectNoBrowse(fetch);
+	});
+
 	it('opens a Snowflake notebook from the list without probing the provider', async () => {
 		const user = setupUser();
 		const fetch = setup(`/projects/${PID}/data`, {

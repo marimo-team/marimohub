@@ -1898,6 +1898,10 @@ for retention and testing rules.
 
 <span id="all-connections"></span>
 
+**Catalog** and project **Data** show connections that support notebook access,
+table browsing, object browsing, or SQL. Manage other integrations, such as
+Custom CSS, in **Integrations**.
+
 Select **Catalog** in the header or open `/connections` to filter connection
 summaries by project, kind, source, or status. If the [inventory](#connection-inventory)
 is incomplete, choose a project to scan it directly. Select **Retry** if connections
