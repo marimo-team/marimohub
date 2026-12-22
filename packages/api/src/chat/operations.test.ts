@@ -489,6 +489,17 @@ function expectMetadataOnly(batch: ChatTraceBatch) {
 	}
 }
 
+function tracedSkillNames(batch: ChatTraceBatch) {
+	return batch.children
+		.filter((span) => span.name === 'load_agent_skill')
+		.map(({ attributes }) => {
+			const skill = attributes['marimohub.skill.name'];
+			if (typeof skill !== 'string') throw new Error('Expected a skill name');
+			expect(attributes['gen_ai.tool.name']).toBe(`load_agent_skill:${skill}`);
+			return skill;
+		});
+}
+
 const testSkill = { name: 'analytics', content: 'Private skill instructions' };
 
 async function tracedSkillFixture(model: MockLanguageModelV3, captureContent = false) {
@@ -499,13 +510,9 @@ async function tracedSkillFixture(model: MockLanguageModelV3, captureContent = f
 	);
 	async function loadedSkillNames() {
 		const batch = await exportBatch();
-		if (!captureContent) {
-			expect(JSON.stringify(batch)).not.toContain(testSkill.content);
-			expectMetadataOnly(batch);
-		}
-		return batch.children
-			.filter((span) => span.attributes['gen_ai.tool.name'] === 'load_agent_skill')
-			.map((span) => span.attributes['marimohub.skill.name']);
+		expect(JSON.stringify(batch)).not.toContain(testSkill.content);
+		if (!captureContent) expectMetadataOnly(batch);
+		return tracedSkillNames(batch);
 	}
 	return { input, loadedSkillNames };
 }
@@ -525,6 +532,7 @@ it.each([true, false])(
 
 it.each([
 	{ name: 'missing' },
+	{ name: testSkill.name, path: 'references/missing.md' },
 	{ name: '../private' },
 	{ name: '' },
 	{},
@@ -668,11 +676,12 @@ function traceQueue(
 }
 
 async function tracedTurnFixture(model: MockLanguageModelV3, captureContent?: boolean) {
-	const { org, input } = await contextFixture(model);
+	const { org, input, integrations } = await contextFixture(model);
 	await org.create(traceIntegration(), ACTOR);
 	const { deps, tasks, send } = traceQueue(input.deps, [collectorUrl], captureContent);
 	return {
 		org,
+		integrations,
 		input: { ...input, deps },
 		exportBatch: async () => {
 			expect(tasks).toHaveLength(1);
@@ -1082,7 +1091,7 @@ it('loads only requested reference text during inference', async () => {
 		toolCallStream('load_agent_skill', { name: 'guide', path }),
 		textStream('Done'),
 	);
-	const { input, integrations } = await contextFixture(model);
+	const { input, integrations, exportBatch } = await tracedTurnFixture(model, false);
 	const files = [
 		{ path, base64: btoa('private reference body') },
 		{ path: 'references/other', base64: btoa('other reference body') },
@@ -1102,6 +1111,13 @@ it('loads only requested reference text during inference', async () => {
 	expect(second).toContain('private reference body');
 	expect(second).not.toContain('other reference body');
 	expect(second).not.toContain('skill body');
+
+	const batch = await exportBatch();
+	expectMetadataOnly(batch);
+	expect(tracedSkillNames(batch)).toEqual(['guide']);
+	const trace = JSON.stringify(batch);
+	expect(trace).not.toContain(path);
+	expect(trace).not.toContain('private reference body');
 });
 
 it('keeps pinned files, selected skills and references out of previews and content-enabled traces', async () => {
@@ -1152,7 +1168,9 @@ it('keeps pinned files, selected skills and references out of previews and conte
 		expect(prompt).toContain(body);
 		expect(JSON.stringify({ conversation, chunks })).not.toContain(body);
 	}
-	const trace = JSON.stringify(await exportBatch());
+	const batch = await exportBatch();
+	expect(tracedSkillNames(batch)).toEqual(['guide']);
+	const trace = JSON.stringify(batch);
 	expect(trace).toContain('Repository data omitted');
 	for (const body of bodies) expect(trace).not.toContain(body);
 });
