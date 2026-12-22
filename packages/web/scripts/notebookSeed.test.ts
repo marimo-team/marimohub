@@ -262,3 +262,62 @@ assert result is driver.connect.return_value
 		).toMatch(/^import marimo/);
 	});
 });
+
+it('waits for an explicit load_rows call before connecting to Databricks', () => {
+	const definition = registry.get('databricks');
+	const config = definition.configSchema.parse({
+		host: 'fixture.example.test',
+		http_path: '/sql/1.0/warehouses/123abc',
+		auth: { method: 'personal_access_token', token: password },
+	});
+	const rendered = definition.render({
+		config,
+		instanceName: 'analytics',
+		projectId: createProjectId(),
+		principal: { userId: UserId.parse('user-1') },
+		workload: { kind: 'session', id: createSessionId() },
+	});
+	const code = seededNotebookCode({
+		title: 'Orders',
+		heading: 'Orders',
+		description: '',
+		snippet: definition.browse!.snippet('analytics', ['main', 'sales'], 'orders'),
+		requirements: definition.resolveRequirements?.(config),
+	});
+	expect(code).not.toContain(password);
+	execFileSync(
+		'python3',
+		[
+			'-I',
+			'-c',
+			`
+import ast, json, os, sys, tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
+
+data = json.load(sys.stdin)
+cell = [n for n in ast.parse(data["code"]).body if isinstance(n, ast.FunctionDef)][-1]
+assert isinstance(cell.body[-1], ast.Return)
+body = ast.Module(body=cell.body[:-1], type_ignores=[])
+driver = MagicMock()
+sys.modules["databricks"] = driver
+with tempfile.TemporaryDirectory() as tmp:
+    os.environ.clear()
+    os.environ.update(data["env"], MARIMOHUB_INTEGRATIONS_DIR=tmp)
+    for file in data["files"]:
+        path = Path(tmp) / file["path"]
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(file["content"])
+    exec(compile(body, "orders.py", "exec"))
+    assert callable(load_rows)
+    assert not driver.mock_calls
+    rows = load_rows()
+    driver.sql.connect.assert_called_once_with(server_hostname="fixture.example.test", http_path="/sql/1.0/warehouses/123abc", access_token=data["password"])
+    cursor = driver.sql.connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    assert rows is cursor.fetchall.return_value
+    cursor.execute.assert_called_once_with("SELECT * FROM \`main\`.\`sales\`.\`orders\` LIMIT 100")
+`,
+		],
+		{ input: JSON.stringify({ code, env: rendered.env, files: rendered.files, password }) },
+	);
+});

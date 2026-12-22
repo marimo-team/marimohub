@@ -1993,6 +1993,14 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "allow_warehouse_cost",
+						"cli_name": "allow-warehouse-cost",
+						"required": false,
+						"description": "Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call.",
+						"value_type": "boolean",
+						"repeatable": false
+					},
+					{
 						"name": "limit",
 						"cli_name": "limit",
 						"required": false,

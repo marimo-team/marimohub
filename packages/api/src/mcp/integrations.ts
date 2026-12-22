@@ -17,6 +17,8 @@ import {
 	ObjectPrefixValue,
 	ObjectVersionIdValue,
 	PreviewRowLimit,
+	WarehouseCostConsent,
+	WAREHOUSE_WARNING,
 	getIntegrationCapabilities,
 	getIntegrationObjectMetadata,
 	getIntegrationTableSchema,
@@ -214,11 +216,14 @@ export function registerIntegrationTools(
 		);
 	}
 	if (deps.dataBrowser.preview) {
+		const previewTable = IntegrationSelector.extend({
+			...Table,
+			allow_warehouse_cost: WarehouseCostConsent,
+		});
 		registerBrowse(
 			'profile_table',
-			'Summarize nulls and distinct primitive values in a bounded preview sample, not a whole-table estimate.',
-			IntegrationSelector.extend({
-				...Table,
+			`Summarize nulls and distinct primitive values in a bounded preview sample, not a whole-table estimate. ${WAREHOUSE_WARNING}`,
+			previewTable.extend({
 				sample_rows: PreviewRowLimit,
 				columns: z.array(z.string()).min(1).max(50).optional(),
 			}),
@@ -226,8 +231,8 @@ export function registerIntegrationTools(
 		);
 		registerBrowse(
 			'preview_table',
-			'Read a bounded row sample without creating a notebook. May start temporary preview compute.',
-			IntegrationSelector.extend({ ...Table, limit: PreviewRowLimit }),
+			`Read a bounded row sample without creating a notebook. May start temporary preview compute. ${WAREHOUSE_WARNING}`,
+			previewTable.extend({ limit: PreviewRowLimit }),
 			previewIntegrationTable,
 		);
 	}

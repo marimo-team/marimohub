@@ -97,7 +97,7 @@ export interface BrowseCapability<C> {
 	 * short-circuits `testConnection` applies. Evaluated on a config whose
 	 * secret fields may be placeholders — never inspect secret values here.
 	 */
-	available(config: C): { ok: true } | { ok: false; reason: string };
+	available(config: C): { ok: true; preview?: boolean } | { ok: false; reason: string };
 	listNamespaces(
 		config: C,
 		probe: IntegrationProbe,
@@ -116,7 +116,7 @@ export interface BrowseCapability<C> {
 		table: string,
 		request?: Pick<TablePreviewRequest, 'query_user' | 'signal'>,
 	): Promise<TableSchema>;
-	/** Optional cheap row preview executed by this kind's read-only HTTP API. */
+	/** Bounded row preview executed through this kind’s HTTP API. */
 	previewRows?(
 		config: C,
 		probe: IntegrationProbe,

@@ -11,9 +11,10 @@ import {
 	waitForSqlEditor,
 } from './DataBrowserPage.testWorld';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
+import { act, screen, waitFor } from '@testing-library/react';
 import { deferred } from '@/test/deferred';
-import { installRangeClientRects, setupUser } from '@/test/render';
+import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
 
 const sqlServerKind = {
 	...pysparkKind,
@@ -418,6 +419,110 @@ describe('DataBrowserPage catalog', () => {
 		expect(body.code).toContain('    catalog = load_catalog("lake")');
 	});
 
+	function previewPosts(fetchImpl: ReturnType<typeof setup>) {
+		return fetchImpl.mock.calls.filter(([url]) => String(url).endsWith('/browse/preview'));
+	}
+
+	const ordersUrl = `/projects/${PID}/data/${IID}?ns=main%1Fsales&table=orders`;
+	const databricks = {
+		kind: {
+			...objectKind,
+			kind: 'databricks',
+			title: 'Databricks SQL',
+			browse_surfaces: ['tables' as const],
+		},
+		entry: { ...lakeEntry, kind: 'databricks' },
+		capability: { metadata: true, preview: true },
+	};
+
+	async function openWarehousePreview() {
+		const user = setupUser();
+		const client = createTestQueryClient();
+		const route = [`/projects/${PID}/data`, ordersUrl];
+		const fetchImpl = setup(route, databricks, client);
+		await user.click(await screen.findByRole('tab', { name: 'Preview' }));
+		const button = screen.getByRole('button', { name: 'Accept costs and load preview' });
+		return { user, client, fetchImpl, button };
+	}
+
+	it('shows the notebook fallback without offering a chargeable preview for a view', async () => {
+		const user = setupUser();
+		const fetchImpl = setup(ordersUrl, {
+			...databricks,
+			notebookRequirements: async () => ['databricks-sql-connector>=3.4'],
+			catalogResponse: (url) =>
+				url.pathname.endsWith('/schema')
+					? Response.json({
+							success: true,
+							data: {
+								columns: [{ name: 'id', type: 'BIGINT', nullable: false }],
+								snippet: 'def load_rows():\n    from databricks import sql',
+								preview_unavailable_reason: 'Open this view in a notebook.',
+							},
+						})
+					: undefined,
+		});
+		expect(await screen.findByText('Open this view in a notebook.')).toBeInTheDocument();
+		expect(screen.queryByRole('tab', { name: 'Preview' })).not.toBeInTheDocument();
+		await user.click(screen.getByRole('button', { name: /Open in Notebook/ }));
+		const { code } = await createdNotebook(fetchImpl);
+		expect(code).toContain('databricks-sql-connector>=3.4');
+		expect(code).toContain('def load_rows():');
+		expect(previewPosts(fetchImpl)).toHaveLength(0);
+	});
+
+	it('never resumes a billable offline preview after leaving the table', async () => {
+		const { user, client, fetchImpl, button } = await openWarehousePreview();
+		try {
+			act(() => onlineManager.setOnline(false));
+			await user.click(button);
+			expect(await screen.findByText(/offline.*Reconnect/)).toBeInTheDocument();
+			expect(client.isMutating()).toBe(0);
+			await user.click(screen.getByTestId('history-back'));
+			expect(screen.queryByRole('tab', { name: 'Preview' })).not.toBeInTheDocument();
+		} finally {
+			await act(async () => {
+				onlineManager.setOnline(true);
+				await client.resumePausedMutations();
+			});
+		}
+		expect(previewPosts(fetchImpl)).toHaveLength(0);
+	});
+
+	it('requires a fresh click after reconnecting on the same Databricks table', async () => {
+		const { user, fetchImpl, button } = await openWarehousePreview();
+		const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+		try {
+			await user.click(button);
+			expect(await screen.findByText(/offline.*Reconnect/)).toBeInTheDocument();
+		} finally {
+			online.mockRestore();
+		}
+		expect(previewPosts(fetchImpl)).toHaveLength(0);
+		await user.click(button);
+		expect(await screen.findByText('paid')).toBeInTheDocument();
+		expect(previewPosts(fetchImpl)).toHaveLength(1);
+	});
+
+	it('warns about warehouse startup and cost before each Databricks preview', async () => {
+		const { user, fetchImpl, button } = await openWarehousePreview();
+		expect(screen.getByText(/start a stopped Databricks warehouse/)).toHaveTextContent(
+			/incur charges/,
+		);
+		expect(previewPosts(fetchImpl)).toHaveLength(0);
+		for (const count of [1, 2]) {
+			await user.click(button);
+			expect(await screen.findByText('paid')).toBeInTheDocument();
+			expect(previewPosts(fetchImpl)).toHaveLength(count);
+			expect(JSON.parse(String(previewPosts(fetchImpl)[count - 1][1]?.body))).toMatchObject({
+				namespace: ['main', 'sales'],
+				table: 'orders',
+				allow_warehouse_cost: true,
+				limit: 20,
+			});
+		}
+	});
+
 	it('loads a row preview only after the explicit button is pressed', async () => {
 		const user = setupUser();
 		const fetchImpl = setup(`/projects/${PID}/data/${IID}?ns=sales&table=orders`, {
@@ -426,9 +531,7 @@ describe('DataBrowserPage catalog', () => {
 
 		await user.click(await screen.findByRole('tab', { name: 'Preview' }));
 		expect(screen.getByRole('button', { name: 'Load preview' })).toBeInTheDocument();
-		expect(fetchImpl.mock.calls.some(([url]) => String(url).endsWith('/browse/preview'))).toBe(
-			false,
-		);
+		expect(previewPosts(fetchImpl)).toHaveLength(0);
 
 		await user.click(screen.getByRole('button', { name: 'Load preview' }));
 		expect(await screen.findByText('paid')).toBeInTheDocument();
@@ -481,9 +584,7 @@ describe('DataBrowserPage catalog', () => {
 			expect(screen.getByRole('tab', { name: 'Schema' })).toHaveAttribute('aria-selected', 'true'),
 		);
 		expect(screen.queryByRole('button', { name: 'Load preview' })).not.toBeInTheDocument();
-		expect(fetchImpl.mock.calls.some(([url]) => String(url).endsWith('/browse/preview'))).toBe(
-			false,
-		);
+		expect(previewPosts(fetchImpl)).toHaveLength(0);
 	});
 });
 

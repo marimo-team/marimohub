@@ -367,6 +367,8 @@ function makeFetch({
 			});
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/schema`)) {
+			const override = catalogResponse?.(target);
+			if (override) return override;
 			return ok({
 				columns: [
 					{ name: 'id', type: 'long', nullable: false },

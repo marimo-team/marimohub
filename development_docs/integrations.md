@@ -328,10 +328,13 @@ guarded probe. It uses fixed Google API and token endpoints. Metadata and connec
 tests use separate probe budgets. The core kind rejects ambient authentication before
 browse operations resolve secrets. The adapter permits base-table previews only in full mode.
 
-Databricks implements the HTTP `BrowseCapability`. Its probe exchanges OAuth M2M credentials
-at the workspace token endpoint, then reads Unity Catalog metadata. PAT configurations
-skip the exchange. Each operation has one deadline across authentication and metadata requests.
-Neither connection tests nor metadata browsing execute warehouse queries.
+Databricks uses the guarded probe for OAuth M2M or a configured PAT.
+Connection tests and browsing use only Unity Catalog. After cost approval,
+previews and profiles recheck the table type and full name outside the schema
+cache. The [Statement Execution API](https://docs.databricks.com/api/statement-execution/v1/execute-statement)
+enforces `on_wait_timeout=CANCEL` even if the client disconnects before
+receiving a statement ID. Check the encoded result size separately because
+Databricks measures `byte_limit` before serialization.
 
 All network access must use the injected browse probe. This probe has a separate
 request budget and a larger response limit than the connection-test probe.

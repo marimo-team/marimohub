@@ -9,6 +9,7 @@ import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
 import type { MemberSelector } from '@marimo-hub/core/identity-match';
 import { MAX_RESOLVED_USERS } from '@marimo-hub/core/constants';
 import {
+	onlineManager,
 	useInfiniteQuery,
 	useQueryClient,
 	skipToken,
@@ -1357,32 +1358,41 @@ export function useBrowseTableSchemaQuery(
 function useAbortableBrowseMutation<TInput, TData>(
 	run: (input: TInput, signal: AbortSignal) => Promise<TData>,
 	identityKey: string,
+	networkMode: 'online' | 'always' = 'online',
 ) {
-	const active = useRef<AbortController | undefined>(undefined);
-	useLayoutEffect(
-		() => () => {
-			active.current?.abort();
-		},
-		[identityKey],
-	);
+	const owner = useRef<{ active?: AbortController } | undefined>(undefined);
+	useLayoutEffect(() => {
+		owner.current = {};
+		return () => {
+			owner.current?.active?.abort();
+			owner.current = undefined;
+		};
+	}, [identityKey]);
 	return useApiMutation(
-		(input: TInput) => {
-			active.current?.abort();
+		async (input: TInput) => {
+			const current = owner.current;
+			if (!current) throw new DOMException('Preview canceled', 'AbortError');
+			if (!onlineManager.isOnline() || !navigator.onLine)
+				throw new Error('You’re offline. Reconnect and load the preview again.');
+			current.active?.abort();
 			const controller = new AbortController();
-			active.current = controller;
+			current.active = controller;
 			return run(input, controller.signal).finally(() => {
-				if (active.current === controller) active.current = undefined;
+				if (current.active === controller) current.active = undefined;
 			});
 		},
 		undefined,
 		{ suppressErrorToast: true },
-		[identityKey],
+		{ mutationKey: [identityKey], networkMode, retry: false },
 	);
 }
 
 export function useBrowseTablePreview(projectId: string, integrationId: string) {
 	return useAbortableBrowseMutation(
-		(input: { namespace: string[]; table: string; limit?: number }, signal) =>
+		(
+			input: { namespace: string[]; table: string; limit?: number; allow_warehouse_cost?: boolean },
+			signal,
+		) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/integrations/{iid}/browse/preview', {
 					params: { path: browsePath(projectId, integrationId) },
@@ -1391,6 +1401,8 @@ export function useBrowseTablePreview(projectId: string, integrationId: string) 
 				}),
 			),
 		`${projectId}\0${integrationId}`,
+		// Fail offline immediately. Replaying a paused preview can start billable compute.
+		'always',
 	);
 }
 

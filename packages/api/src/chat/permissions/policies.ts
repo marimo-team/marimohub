@@ -329,6 +329,9 @@ export function permissionRequest(
 			can_remember: canRemember,
 		};
 	}
+	const warehouseCost =
+		(tool.name === 'preview_table' || tool.name === 'profile_table') &&
+		input.allow_warehouse_cost === true;
 	const known = ACTIONS[tool.name];
 	const fields = known
 		? known.fields.map(([label, key, limit]) => detail(label, input[key], limit))
@@ -339,11 +342,19 @@ export function permissionRequest(
 	return {
 		kind: 'tool',
 		action: known?.action ?? `Run ${humanize(tool.name)}`.slice(0, 120),
-		details: details(...fields),
+		details: details(
+			warehouseCost
+				? detail(
+						'Databricks cost',
+						'This query may start a stopped SQL warehouse. Startup can take time and incur charges even if the query times out.',
+					)
+				: undefined,
+			...fields,
+		),
 		scope: {
 			key: `tool:${tool.name}`.slice(0, 200),
 			label: `${known?.label ?? humanize(tool.name)} in this project`.slice(0, 120),
 		},
-		can_remember: canRemember && known?.remember !== false,
+		can_remember: !warehouseCost && canRemember && known?.remember !== false,
 	};
 }

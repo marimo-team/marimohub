@@ -25,6 +25,7 @@ import {
 	CATALOG_PAGE_LIMIT,
 	OBJECT_PAGE_LIMIT,
 	PreviewRowLimit,
+	WarehouseCostConsent,
 	NAMESPACE_JOINER,
 	NamespaceParts,
 	NamespaceValue,
@@ -171,6 +172,7 @@ const BrowseTablePageSchema = z
 
 const BrowseTableSchemaSchema = z
 	.object({
+		preview_unavailable_reason: z.string().optional(),
 		columns: z.array(
 			z.object({
 				name: z.string(),
@@ -207,6 +209,7 @@ const BrowsePreviewBody = z.object({
 	namespace: NamespaceParts,
 	table: z.string().min(1),
 	limit: PreviewRowLimit,
+	allow_warehouse_cost: WarehouseCostConsent,
 });
 
 const DataQueryResultSchema = z

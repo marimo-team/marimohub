@@ -35,6 +35,12 @@ import { makeObjectBrowseContext, runObjectBrowse } from './objectBrowseContext'
 // `limit` is part of the browse cache key, so a drift stops REST and MCP sharing hits.
 export const CATALOG_PAGE_LIMIT = { default: 100, max: 500 } as const;
 export const OBJECT_PAGE_LIMIT = { default: 50, max: 100 } as const;
+export const WAREHOUSE_WARNING =
+	'Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call.';
+export const WarehouseCostConsent = z
+	.boolean()
+	.optional()
+	.describe(`Set true to accept warehouse costs. ${WAREHOUSE_WARNING}`);
 export const PreviewRowLimit = z.number().int().positive().max(100).default(20);
 
 /**
@@ -524,7 +530,7 @@ export async function getIntegrationTableSchema(
 
 export async function previewIntegrationTable(
 	{ deps, user, pid, iid, signal, request }: IntegrationBrowseContext,
-	input: { namespace: string[]; table: string; limit: number },
+	input: { namespace: string[]; table: string; limit: number; allow_warehouse_cost?: boolean },
 ) {
 	const { namespace, table, limit } = input;
 	const { integrations, preview } = requireDataBrowser(deps);
@@ -547,7 +553,7 @@ export async function previewIntegrationTable(
 		sessionId,
 		namespace,
 		table,
-		{ limit, query_user: user.email, signal },
+		{ limit, query_user: user.email, signal, allow_warehouse_cost: input.allow_warehouse_cost },
 		wif
 			? () =>
 					exchangeFederatedStorageEnv(wif.issuer, wif.issuerUrl, wif.target, pid, {

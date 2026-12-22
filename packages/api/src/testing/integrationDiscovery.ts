@@ -13,6 +13,7 @@ import type {
 	BrowsePage,
 	DataPreviewService,
 	DataQueryService,
+	IntegrationProbe,
 	ObjectBrowser,
 	TablePreview,
 	TableSchema,
@@ -131,7 +132,7 @@ export async function setupDiscovery(
 		bucket,
 		registry,
 		codec: new AesGcmSecretCodec({ kek: '/ECMzY/eM7nlHPPNu+OM2wv0lWiFuHUScSJxNmh64N8=' }),
-		browseProbe: { connect: vi.fn(), fetch: vi.fn() },
+		browseProbe: { connect: vi.fn(), fetch: vi.fn<IntegrationProbe['fetch']>() },
 		objectBrowsers: { s3: objectBrowser },
 		dataQuery,
 		dataPreview,
@@ -188,6 +189,7 @@ export async function setupDiscovery(
 			arguments: { project: project.id, integration: catalog.id, ...args },
 		});
 	return {
+		browseFetch: options.browseProbe.fetch,
 		bucket,
 		deps,
 		project,

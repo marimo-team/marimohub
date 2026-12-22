@@ -644,6 +644,9 @@ function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql
 				selection={selection}
 				notebookAvailable={notebookAvailable}
 				previewAvailable={selectedTableCapability.preview}
+				notebookRequirements={
+					selectedCapability.data?.surfaces.notebook_requirements ?? selectedKind.requirements
+				}
 			/>
 		);
 	}
@@ -1194,12 +1197,14 @@ function TableDetail({
 	integration,
 	selection,
 	notebookAvailable,
+	notebookRequirements,
 	previewAvailable,
 }: {
 	projectId: string;
 	integration: IntegrationEntry;
 	selection: Selection;
 	notebookAvailable: boolean;
+	notebookRequirements: string[];
 	previewAvailable: boolean;
 }) {
 	const schema = useBrowseTableSchemaQuery(
@@ -1225,6 +1230,8 @@ function TableDetail({
 		);
 	}
 
+	const databricks = integration.kind === 'databricks';
+	const previewReason = previewAvailable && schema.data.preview_unavailable_reason;
 	const snapshot = schema.data.current_snapshot;
 	const columns = schema.data.columns.filter(
 		(column) =>
@@ -1297,6 +1304,7 @@ function TableDetail({
 							heading: qualifiedName,
 							description: `Explore ${qualifiedName} via the ${integration.name} integration`,
 							snippet: schema.data.snippet,
+							...(databricks ? { requirements: notebookRequirements } : {}),
 						}}
 					/>
 				)}
@@ -1332,8 +1340,10 @@ function TableDetail({
 				</p>
 			)}
 
-			{previewAvailable ? (
+			{previewReason && <p className="text-sm text-muted-foreground">{previewReason}</p>}
+			{previewAvailable && !previewReason ? (
 				<TableDetailTabs
+					databricks={databricks}
 					projectId={projectId}
 					integrationId={integration.id}
 					selection={selection}
@@ -1360,6 +1370,7 @@ function TableDetail({
 }
 
 function TableDetailTabs({
+	databricks,
 	projectId,
 	integrationId,
 	selection,
@@ -1369,9 +1380,15 @@ function TableDetailTabs({
 	integrationId: string;
 	selection: Selection;
 	schemaContent: ReactNode;
+	databricks: boolean;
 }) {
 	const [tab, setTab] = useState<'schema' | 'preview'>('schema');
 	const preview = useBrowseTablePreview(projectId, integrationId);
+	const loadLabel = databricks
+		? 'Accept costs and load preview'
+		: preview.data
+			? 'Reload preview'
+			: 'Load preview';
 	return (
 		<Tabs
 			selectedKey={tab}
@@ -1404,11 +1421,18 @@ function TableDetailTabs({
 			</TabPanel>
 			<TabPanel id="preview" className="flex flex-col gap-3 outline-none">
 				<p className="text-xs text-muted-foreground">Sample of up to 20 rows.</p>
+				{databricks && (
+					<p className="text-sm">
+						This query can start a stopped Databricks warehouse. Startup can take time and incur
+						charges even if the query times out.
+					</p>
+				)}
 				<div>
 					<Button
 						variant="primary"
 						onPress={() =>
 							preview.mutate({
+								...(databricks ? { allow_warehouse_cost: true } : {}),
 								namespace: selection.namespace,
 								table: selection.table,
 								limit: 20,
@@ -1416,7 +1440,7 @@ function TableDetailTabs({
 						}
 						isDisabled={preview.isPending}
 					>
-						{preview.isPending ? 'Loading…' : preview.data ? 'Reload preview' : 'Load preview'}
+						{preview.isPending ? 'Loading…' : loadLabel}
 					</Button>
 				</div>
 				{preview.error && (

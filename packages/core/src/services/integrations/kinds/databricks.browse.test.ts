@@ -30,7 +30,7 @@ browseContract('Databricks fixtures', () => ({
 		if (url.pathname.endsWith('/schemas'))
 			return { schemas: [{ name: 'sales' }, { name: 'other' }] };
 		if (url.pathname.endsWith('/tables')) return { tables: [{ name: 'orders' }] };
-		return { columns };
+		return { columns, table_type: 'MANAGED', full_name: 'main.sales.orders' };
 	}).probe,
 	pageLimit: 10,
 	setup: async () => ({
@@ -157,6 +157,7 @@ describe('Databricks metadata', () => {
 			],
 		}));
 		expect(await browse.getTableSchema(config, probe, ['main', 'sales'], 'Odd / table')).toEqual({
+			preview_unavailable_reason: expect.stringMatching(/notebook/),
 			columns: [
 				{ name: 'day', type: 'DATE', nullable: true },
 				{ name: 'region', type: 'STRING', nullable: false, comment: 'Region' },
@@ -218,7 +219,6 @@ describe('Databricks metadata', () => {
 		expect(snippet).not.toContain(
 			config.auth.method === 'personal_access_token' ? config.auth.token : 'unused',
 		);
-		expect(browse.previewRows).toBeUndefined();
 	});
 });
 
@@ -373,4 +373,338 @@ describe('Databricks failure boundaries', () => {
 		await assertion;
 		expect(signal?.aborted).toBe(true);
 	});
+});
+
+describe('Databricks warehouse previews', () => {
+	const warehouse = { ...config, http_path: '/sql/1.0/warehouses/abc1234def567890' };
+	const request = { limit: 2, allow_warehouse_cost: true };
+	const url = 'https://workspace.example.test/api/2.0/sql/statements';
+	const statement_id = '01ef00a1-7230-1e4a-82fc-c77aa9d739bb';
+	const success = {
+		statement_id,
+		status: { state: 'SUCCEEDED' },
+		manifest: {
+			format: 'JSON_ARRAY',
+			schema: {
+				columns: [
+					{ name: 'id', type_name: 'LONG', position: 0 },
+					{ name: 'note', type_name: 'STRING', position: 1 },
+				],
+			},
+			total_row_count: 1,
+			truncated: false,
+		},
+		result: {
+			chunk_index: 0,
+			row_count: 1,
+			row_offset: 0,
+			data_array: [['9223372036854775807', null]],
+		},
+	};
+	const preview = (probe: IntegrationProbe, options = request) =>
+		browse.previewRows!(warehouse, probe, ['main', 'sales'], 'odd`orders', options);
+
+	it('requires a warehouse path, valid bounded input and per-request approval before any probe', async () => {
+		const { probe, fetch } = probeWith();
+		expect(browse.available(warehouse)).toEqual({ ok: true, preview: true });
+		for (const http_path of [
+			'/sql/protocolv1/o/123/cluster',
+			'/sql/1.0/warehouses/../test',
+			'/sql/1.0/warehouses/',
+		]) {
+			const cluster = { ...warehouse, http_path };
+			expect(browse.available(cluster)).toEqual({ ok: true, preview: false });
+			await expect(
+				browse.previewRows!(cluster, probe, ['main', 'sales'], 'orders', request),
+			).rejects.toThrow(/notebook/);
+		}
+		await expect(preview(probe, { ...request, allow_warehouse_cost: false })).rejects.toThrow(
+			/charges/,
+		);
+		for (const limit of [101, 0, 1.1])
+			await expect(preview(probe, { ...request, limit })).rejects.toThrow(/limit/);
+		await expect(
+			browse.previewRows!(warehouse, probe, ['sales'], 'orders', request),
+		).rejects.toThrow(/catalog/);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	function warehouseProbe(body: (url: URL) => unknown = () => ({}), status = 200) {
+		const { fetch } = probeWith(body, status);
+		const metadata = vi.fn<IntegrationProbe['fetch']>(async () => ({
+			ok: true,
+			status: 200,
+			json: async () => ({ table_type: 'MANAGED', full_name: 'main.sales.odd`orders' }),
+		}));
+		const probe: IntegrationProbe = {
+			connect: vi.fn(),
+			fetch: (url, init) =>
+				url.endsWith('/tables/main.sales.odd%60orders') ? metadata(url, init) : fetch(url, init),
+		};
+		return { fetch, metadata, probe };
+	}
+
+	it.each(['VIEW', 'MATERIALIZED_VIEW', 'STREAMING_TABLE', 'FOREIGN', 'UNKNOWN', undefined, null])(
+		'rejects %s without submitting SQL',
+		async (table_type) => {
+			const { probe, fetch } = probeWith(() => ({
+				table_type,
+				full_name: 'main.sales.odd`orders',
+				columns,
+			}));
+			expect(
+				await browse.getTableSchema(warehouse, probe, ['main', 'sales'], 'odd`orders'),
+			).toMatchObject({ preview_unavailable_reason: expect.stringMatching(/notebook/) });
+			await expect(preview(probe)).rejects.toThrow(/notebook/);
+			expect(fetch.mock.calls.every(([path]) => path.includes('/unity-catalog/tables/'))).toBe(
+				true,
+			);
+		},
+	);
+
+	it.each(['MANAGED', 'EXTERNAL'])(
+		'offers previews for a matching %s table',
+		async (table_type) => {
+			const { probe } = probeWith(() => ({ table_type, full_name: 'main.sales.orders', columns }));
+			expect(
+				await browse.getTableSchema(warehouse, probe, ['main', 'sales'], 'orders'),
+			).not.toHaveProperty('preview_unavailable_reason');
+		},
+	);
+
+	it('does not execute against a mismatched table or an ambiguous namespace', async () => {
+		const { probe, fetch } = probeWith(() => ({
+			table_type: 'MANAGED',
+			full_name: 'other.sales.orders',
+			columns,
+		}));
+		expect(
+			await browse.getTableSchema(warehouse, probe, ['main', 'sales'], 'odd`orders'),
+		).toMatchObject({ preview_unavailable_reason: expect.stringMatching(/notebook/) });
+		await expect(preview(probe)).rejects.toThrow(/notebook/);
+		await expect(
+			browse.previewRows!(warehouse, probe, ['main.sales', 'other'], 'orders', request),
+		).rejects.toThrow(/catalog/);
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
+	it('rejects expired or malformed credentials without retrying or echoing tokens', async () => {
+		const { probe, fetch } = probeWith(() => ({ message: 'test-personal-token' }), 401);
+		await expect(preview(probe)).rejects.toThrow(
+			'Databricks metadata access was denied. Check the integration credentials and catalog permissions.',
+		);
+		expect(fetch).toHaveBeenCalledOnce();
+		for (const token of ['bad\r\nsecret', 'bad token', 'bad\0secret']) {
+			await expect(
+				browse.previewRows!(
+					{ ...warehouse, auth: { method: 'personal_access_token', token } },
+					probe,
+					['main', 'sales'],
+					'orders',
+					request,
+				),
+			).rejects.toThrow('Invalid Databricks token.');
+		}
+		expect(fetch).toHaveBeenCalledOnce();
+	});
+
+	it('does not start compute after the metadata check consumes the time budget', async () => {
+		vi.useFakeTimers();
+		const { probe, metadata, fetch } = warehouseProbe();
+		metadata.mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 25_000));
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ table_type: 'MANAGED', full_name: 'main.sales.odd`orders' }),
+			};
+		});
+		const pending = expect(preview(probe)).rejects.toThrow(/No warehouse query/);
+		await vi.advanceTimersByTimeAsync(25_000);
+		await pending;
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it('allows exactly 100 rows and exactly 16 KiB of serialized data', async () => {
+		const rows = Array.from({ length: 100 }, () => ['1', '']);
+		const bytes = new TextEncoder().encode(
+			JSON.stringify({ columns: ['id', 'note'], rows }),
+		).length;
+		rows[0][1] = 'a'.repeat(16384 - bytes);
+		const { probe } = warehouseProbe(() => ({
+			...success,
+			manifest: { ...success.manifest, total_row_count: 100 },
+			result: { row_count: 100, data_array: rows },
+		}));
+		const max = { ...request, limit: 100 };
+		expect((await preview(probe, max)).rows).toHaveLength(100);
+		rows[0][1] += 'x';
+		await expect(preview(probe, max)).rejects.toThrow(/byte limit/);
+	});
+
+	it('bounds cancellation independently when a cancel endpoint stalls', async () => {
+		vi.useFakeTimers();
+		const { probe, fetch } = warehouseProbe();
+		fetch
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ statement_id, status: { state: 'RUNNING' } }),
+			})
+			.mockImplementationOnce(() => new Promise<never>(() => {}));
+		const pending = expect(preview(probe)).rejects.toThrow(/query history/);
+		await vi.advanceTimersByTimeAsync(2000);
+		await pending;
+		expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+	});
+
+	it('posts a quoted, bounded inline statement with server cancellation and preserves strings and nulls', async () => {
+		const { probe, fetch } = warehouseProbe(() => success);
+		expect(await preview(probe)).toEqual({
+			columns: ['id', 'note'],
+			rows: success.result.data_array,
+		});
+		expect(fetch).toHaveBeenCalledExactlyOnceWith(
+			url,
+			expect.objectContaining({
+				method: 'POST',
+				headers: expect.objectContaining({ Authorization: 'Bearer test-personal-token' }),
+			}),
+		);
+		expect(JSON.parse(fetch.mock.calls[0][1]!.body!)).toEqual({
+			warehouse_id: 'abc1234def567890',
+			statement: 'SELECT * FROM `main`.`sales`.`odd``orders` LIMIT 2',
+			format: 'JSON_ARRAY',
+			disposition: 'INLINE',
+			row_limit: 2,
+			byte_limit: 16384,
+			wait_timeout: '15s',
+			on_wait_timeout: 'CANCEL',
+		});
+	});
+
+	it('uses OAuth M2M and accepts an empty result', async () => {
+		const { probe, fetch, metadata } = warehouseProbe((path) =>
+			path.pathname === '/oidc/v1/token'
+				? { access_token: 'minted' }
+				: {
+						...success,
+						manifest: { ...success.manifest, total_row_count: 0 },
+						result: { row_count: 0 },
+					},
+		);
+		expect(
+			await browse.previewRows!(
+				{
+					...warehouse,
+					auth: { method: 'oauth_m2m', client_id: 'client', client_secret: 'secret' },
+				},
+				probe,
+				['main', 'sales'],
+				'odd`orders',
+				request,
+			),
+		).toEqual({ columns: ['id', 'note'], rows: [] });
+		expect(metadata.mock.calls[0][1]?.headers?.Authorization).toBe('Bearer minted');
+		expect(fetch.mock.calls[1][1]?.headers?.Authorization).toBe('Bearer minted');
+	});
+
+	it.each([401, 403, 200])('sanitizes execution denial (%i)', async (status) => {
+		const { probe, fetch } = warehouseProbe(
+			() => ({
+				statement_id,
+				status: {
+					state: 'FAILED',
+					error: { error_code: 'PERMISSION_DENIED', message: 'private SQL' },
+				},
+			}),
+			status,
+		);
+		await expect(preview(probe)).rejects.toThrow(
+			'Databricks execution denied. Check warehouse and table permissions.',
+		);
+		expect(fetch).toHaveBeenCalledOnce();
+	});
+
+	it('does not retry or explicitly start a stopped warehouse after a server timeout', async () => {
+		const { probe, fetch } = warehouseProbe(() => ({
+			statement_id,
+			status: { state: 'CANCELED' },
+		}));
+		await expect(preview(probe)).rejects.toThrow(/warehouse may still be starting/);
+		expect(fetch).toHaveBeenCalledOnce();
+	});
+
+	it.each(['PENDING', 'RUNNING'])('cancels a still-active %s statement upstream', async (state) => {
+		const { probe, fetch } = warehouseProbe(() => ({ statement_id, status: { state } }));
+		await expect(preview(probe)).rejects.toThrow(/timed out/);
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(fetch).toHaveBeenLastCalledWith(
+			`${url}/${statement_id}/cancel`,
+			expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }),
+		);
+	});
+
+	it('warns when cancellation fails without retrying the statement', async () => {
+		const { probe, fetch } = warehouseProbe(() => ({}), 503);
+		fetch.mockResolvedValueOnce({
+			ok: true,
+			status: 200,
+			json: async () => ({ statement_id, status: { state: 'RUNNING' } }),
+		});
+		await expect(preview(probe)).rejects.toThrow(/query history/);
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
+	it('aborts the active probe when the caller disconnects', async () => {
+		const { probe, fetch } = warehouseProbe();
+		const controller = new AbortController();
+		const started = Promise.withResolvers<AbortSignal>();
+		fetch.mockImplementation((_url, init) => {
+			started.resolve(init!.signal!);
+			return new Promise<never>(() => {});
+		});
+		const pending = browse.previewRows!(warehouse, probe, ['main', 'sales'], 'odd`orders', {
+			...request,
+			signal: controller.signal,
+		});
+		const signal = await started.promise;
+		controller.abort();
+		await expect(pending).rejects.toThrow(/canceled/);
+		expect(signal.aborted).toBe(true);
+	});
+
+	it('aborts a stalled transport with server cancellation already requested', async () => {
+		vi.useFakeTimers();
+		const { probe, fetch } = warehouseProbe();
+		fetch.mockImplementation(() => new Promise<never>(() => {}));
+		const pending = expect(preview(probe)).rejects.toThrow(/timed out/);
+		await vi.advanceTimersByTimeAsync(30000);
+		await pending;
+		expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+		expect(JSON.parse(fetch.mock.calls[0][1]!.body!)).toMatchObject({ on_wait_timeout: 'CANCEL' });
+	});
+
+	it.each([
+		{ ...success, manifest: { ...success.manifest, format: 'CSV' } },
+		{ ...success, result: { ...success.result, row_offset: 3 } },
+		{ ...success, result: { ...success.result, chunk_index: 2 } },
+		{ ...success, result: { row_count: 0, data_array: [] } },
+		{ ...success, manifest: { ...success.manifest, truncated: true } },
+		{ ...success, result: { data_array: [['1', '€'.repeat(6000)]] } },
+		{ ...success, result: { data_array: [['1']] } },
+		{
+			...success,
+			manifest: { ...success.manifest, total_row_count: 3 },
+			result: { data_array: Array(3).fill(['1', null]) },
+		},
+		{ ...success, result: { ...success.result, next_chunk_index: 1 } },
+	])(
+		'rejects truncated, oversized or malformed results without fetching chunks ($#)',
+		async (body) => {
+			const { probe, fetch } = warehouseProbe(() => body);
+			await expect(preview(probe)).rejects.toThrow(/preview/);
+			expect(fetch).toHaveBeenCalledOnce();
+		},
+	);
 });
