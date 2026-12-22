@@ -120,8 +120,10 @@ function makeFetch({
 	role = 'editor',
 	namespacesDown = false,
 	catalogResponse,
+	notebookRequirements,
 	kind = icebergKind,
 	entry = lakeEntry,
+	entries = [entry],
 	objectSearch = 'bounded-key-name',
 	objectProvider = 's3',
 	objectRootKind = 'bucket',
@@ -167,8 +169,10 @@ function makeFetch({
 	role?: 'editor' | 'manager' | 'admin';
 	namespacesDown?: boolean;
 	catalogResponse?: (url: URL) => Response | undefined;
+	notebookRequirements?: (url: URL) => string[] | undefined | Promise<string[]>;
 	kind?: IntegrationKind;
 	entry?: IntegrationEntry;
+	entries?: IntegrationEntry[];
 	objectSearch?: 'none' | 'bounded-key-name' | 'unknown';
 	objectProvider?: 's3' | 'gcs' | 'azure_blob' | 'unknown';
 	objectRootKind?: 'bucket' | 'container' | 'unknown';
@@ -357,7 +361,9 @@ function makeFetch({
 				},
 			});
 		}
-		if (url.includes(`/api/v1/projects/${PID}/integrations/${entry.id}/browse`)) {
+		if (
+			entries.some((item) => url.includes(`/api/v1/projects/${PID}/integrations/${item.id}/browse`))
+		) {
 			if (objectFailures.capability) return failed(objectFailures.capability);
 			const surface = kind.browse_surfaces.includes('objects')
 				? {
@@ -383,13 +389,14 @@ function makeFetch({
 			return ok({
 				surfaces: {
 					...surface,
+					notebook_requirements: await notebookRequirements?.(target),
 					...(capability.personalSignIn && { personal_sign_in: true }),
 					...(querySurface && { query: querySurface }),
 				},
 			});
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations`)) {
-			return ok({ items: [entry], next_cursor: null });
+			return ok({ items: entries, next_cursor: null });
 		}
 		if (url.includes(`/api/v1/projects/${PID}`)) {
 			return ok({ id: PID, name: 'Demo', description: 'd', your_role: role });

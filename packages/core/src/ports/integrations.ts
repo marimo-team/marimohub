@@ -206,6 +206,8 @@ export interface BrowseCapabilityResult {
 	updated_at: string;
 	surfaces: {
 		personal_sign_in?: boolean;
+		/** Package names and constraints for kinds with configuration-dependent requirements. */
+		notebook_requirements?: string[];
 		tables?: { available: boolean; preview: boolean; reason?: string };
 		objects?: ObjectBrowseCapability;
 		query?: { available: boolean; dialect: QueryDialect; reason?: string };

@@ -43,7 +43,11 @@ describe('integrationNotebookInfo', () => {
 	it.each(['iceberg_rest', 'pyspark'])(
 		'shows explicit terminal sign-in for a personal %s connection',
 		(name) => {
-			const info = integrationNotebookInfo({ ...entry, kind: name }, { ...kind, kind: name }, true);
+			const info = integrationNotebookInfo(
+				{ ...entry, kind: name },
+				{ ...kind, kind: name },
+				{ personal_sign_in: true },
+			);
 			expect(info?.description).toContain('editor terminal');
 			expect(info?.snippet).toContain(`connect("${name}", "analytics-prod")`);
 			expect(info?.snippet).not.toContain('getOrCreate');

@@ -1,9 +1,12 @@
-import type { IntegrationEntry, IntegrationKind } from '@/types';
+import type { IntegrationBrowseCapability, IntegrationEntry, IntegrationKind } from '@/types';
+import { databaseRecipe, hasDatabaseRecipe } from './databaseRecipes';
 import { supportsObjectBrowse, supportsTableBrowse } from './integrationBrowse';
 
 export interface IntegrationNotebookInfo {
 	description: string;
 	snippet: string;
+	requirements?: string[];
+	exportName?: string;
 }
 
 const NOTEBOOK_INFO_BUILDERS: Record<string, (entry: IntegrationEntry) => IntegrationNotebookInfo> =
@@ -35,10 +38,10 @@ const NOTEBOOK_INFO_BUILDERS: Record<string, (entry: IntegrationEntry) => Integr
 export function integrationNotebookInfo(
 	entry: IntegrationEntry,
 	kind: IntegrationKind | undefined,
-	personalSignIn = false,
+	surfaces?: IntegrationBrowseCapability['surfaces'],
 ): IntegrationNotebookInfo | undefined {
 	if (kind === undefined) return undefined;
-	if (personalSignIn && (kind.kind === 'pyspark' || kind.kind === 'iceberg_rest')) {
+	if (surfaces?.personal_sign_in && (kind.kind === 'pyspark' || kind.kind === 'iceberg_rest')) {
 		const variable = kind.kind === 'pyspark' ? 'spark' : 'catalog';
 		return {
 			description:
@@ -50,13 +53,17 @@ export function integrationNotebookInfo(
 			].join('\n'),
 		};
 	}
-	return NOTEBOOK_INFO_BUILDERS[kind.kind]?.(entry);
+	return (
+		databaseRecipe(kind, entry.name, surfaces?.notebook_requirements) ??
+		NOTEBOOK_INFO_BUILDERS[kind.kind]?.(entry)
+	);
 }
 
 export function supportsIntegrationDataPage(kind: IntegrationKind | undefined): boolean {
 	return (
 		supportsTableBrowse(kind) ||
 		supportsObjectBrowse(kind) ||
-		(kind !== undefined && NOTEBOOK_INFO_BUILDERS[kind.kind] !== undefined)
+		(kind !== undefined &&
+			(hasDatabaseRecipe(kind.kind) || NOTEBOOK_INFO_BUILDERS[kind.kind] !== undefined))
 	);
 }

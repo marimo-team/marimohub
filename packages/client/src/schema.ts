@@ -5781,6 +5781,7 @@ export interface components {
 			capabilities?: components['schemas']['IntegrationCapabilities'];
 			surfaces: {
 				personal_sign_in?: boolean;
+				notebook_requirements?: string[];
 				tables?: {
 					available: boolean;
 					preview: boolean;

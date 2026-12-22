@@ -5802,6 +5802,10 @@ components:
           properties:
             personal_sign_in:
               type: boolean
+            notebook_requirements:
+              type: array
+              items:
+                type: string
             tables:
               type: object
               properties:
