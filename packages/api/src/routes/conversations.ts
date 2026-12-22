@@ -1,6 +1,8 @@
 import { SKILL_REQUIREMENTS } from '@marimo-hub/core/skill-bundle';
 import { createRoute, z } from '@hono/zod-openapi';
 import { createUIMessageStreamResponse } from 'ai';
+import { RepositoryNavigationSchema } from '@marimo-hub/core/ports/source-control';
+import { browseChatRepository } from '../chat/repositories';
 import { deferOrAwait } from '@marimo-hub/core';
 import {
 	ChatRatingSchema,
@@ -45,6 +47,7 @@ import {
 	jsonContent,
 	ok,
 	ProjectIdParam,
+	SESSION_ONLY_SECURITY,
 	resolvePublicBaseUrl,
 } from '../shared';
 import type { Context } from 'hono';
@@ -122,6 +125,63 @@ const catalogResponses = <T extends z.ZodType>(data: T, description: string) => 
 	200: jsonContent(z.object({ success: z.literal(true), data }), description),
 	...errorResponses(401, 403, 404, 422, 503),
 });
+
+app.openapi(
+	createRoute({
+		method: 'post',
+		path: '/projects/{pid}/chat-repository',
+		operationId: 'conversations.browseRepository',
+		security: SESSION_ONLY_SECURITY,
+		'x-cli-hidden': true,
+		tags: TAGS,
+		summary: 'Browse GitHub branches or a pinned directory with the connected account',
+		request: {
+			params: ProjectIdParam,
+			body: jsonBody(
+				z.strictObject({
+					repository: z.string().min(1).max(256),
+					selection: RepositoryNavigationSchema,
+				}),
+			),
+		},
+		responses: {
+			...errorResponses(400, 409),
+			...catalogResponses(
+				z.union([
+					z.object({
+						repository: z.string(),
+						branches: z.array(
+							z.object({ value: z.string(), label: z.string(), commit: z.string() }),
+						),
+						next_page: z.number().nullable(),
+					}),
+					z.object({
+						repository: z.string(),
+						commit: z.string(),
+						path: z.string(),
+						entries: z.array(
+							z.object({
+								name: z.string(),
+								type: z.enum(['directory', 'file', 'submodule', 'symlink']),
+							}),
+						),
+						next_page: z.number().nullable(),
+						truncated: z.boolean(),
+					}),
+				]),
+				'GitHub repository browser',
+			),
+		},
+	}),
+	async (c) => {
+		c.header('Cache-Control', 'private, no-store');
+		const { repository, selection } = c.req.valid('json');
+		return ok(
+			c,
+			await browseChatRepository({ ...context(c), ...c.req.valid('param') }, repository, selection),
+		);
+	},
+);
 
 app.openapi(
 	createRoute({
@@ -308,7 +368,7 @@ app.openapi(
 		operationId: 'conversations.update',
 		'x-cli-hidden': true,
 		tags: TAGS,
-		summary: 'Choose a working notebook or change MCP server access for this conversation',
+		summary: 'Update the working notebook, repository pins or MCP server access',
 		request: { params: Params, body: jsonBody(UpdateConversationBody) },
 		responses: conversationResponses,
 	}),

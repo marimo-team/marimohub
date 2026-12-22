@@ -25,7 +25,7 @@ import {
 	expectOk,
 	makeTestWif,
 } from '../testing';
-import { chatAi, chatModel, textStream, toolCallStream } from '../testing/chat';
+import { chatAi, chatModel, chatRepository, textStream, toolCallStream } from '../testing/chat';
 import type { ChatRuntime } from './runtime';
 import { permissionBroker, permissionKey } from './permissions/broker';
 import { openToolSession } from './tools';
@@ -162,6 +162,7 @@ async function catalogFixture(
 	const deps = {
 		...chatAi(model, runtime ? { languageModel: undefined, chatRuntime: runtime } : {}),
 		integrations,
+		sourceControl: chatRepository().sourceControl,
 		policy: { chatMcpEndpoints: [approvedUrl, queuedUrl] },
 	};
 	const {
@@ -269,6 +270,93 @@ describe('chat tool session', () => {
 		expect((await list(cid)).servers).toEqual(adjacent.servers);
 	});
 
+	it('shares the turn budget across rejected repository reads, bundle reads and skill updates', async () => {
+		const run = vi.fn<ChatRuntime['run']>();
+		const { request, pid, base, create, integrations } = await catalogFixture({
+			capabilities: new Set(['skills', 'repositories']),
+			run,
+		});
+		const path = 'references/rules.md';
+		await integrations.create(
+			pid,
+			{
+				name: 'guide',
+				kind: 'agent_context',
+				config: {
+					allow_skill_updates_from_chat: true,
+					skills: [
+						{
+							name: 'guide',
+							content: 'See rules',
+							files: [{ path, base64: btoa('Private rules') }],
+						},
+					],
+				},
+			},
+			ACTOR,
+		);
+		const cid = await create({ add_repository: chatRepository().addRepository });
+		const results: unknown[] = [];
+		run.mockImplementation(async ({ tools, budgets }, host) => {
+			for (let i = 0; i < budgets.maxToolCalls - 1; i++)
+				await tools.read_repository_file.execute({ index: -1, path: 'bad' }, String(i));
+			results.push(await tools.load_agent_skill.execute({ name: 'guide', path }, 'reference'));
+			results.push(await tools.propose_skill_update.execute({}, 'update'));
+			results.push(await tools.read_repository_file.execute({ index: 0, path: 'app.py' }, 'file'));
+			results.push(
+				await tools.list_repository_files.execute({ index: 0, path: '', page: 1 }, 'list'),
+			);
+			host.emit({ type: 'text-start', id: 'end' });
+			host.emit({ type: 'text-delta', id: 'end', delta: 'Done' });
+			host.emit({ type: 'text-end', id: 'end' });
+			return { type: 'complete' };
+		});
+		const stream = await request('POST', `${base}/conversations/${cid}/stream`, {
+			content: 'Inspect',
+		});
+		expect(await stream.text()).not.toContain('Private rules');
+		const limit = { code: 'TOOL_LIMIT' };
+		expect(results).toMatchObject(['Private rules', limit, limit, limit]);
+	});
+
+	it('shows exactly the MCP tools inference can use at the catalog limit with and without a pin', async () => {
+		const { pin, addRepository } = chatRepository();
+		const { request, base, path, model, addServer, create } = await catalogFixture();
+		const tools = Array.from({ length: 64 }, (_, i) => `t${i}`);
+		for (const name of ['a', 'b']) await addServer(name, tools);
+		mockRemote(
+			() => ({ tools: tools.map((name) => ({ name, inputSchema: { type: 'object' } })) }),
+			vi.fn(),
+		);
+		const cid = await create({ add_repository: addRepository });
+		const conversation = `${base}/conversations/${cid}`;
+		for (const pinned of [true, false]) {
+			if (!pinned)
+				await expectOk(
+					await request('PATCH', conversation, { remove_repository: pin }),
+					'conversations.update',
+				);
+			const { servers } = await expectOk(
+				await request('GET', `${path}?cid=${cid}`),
+				'conversations.listMcpServers',
+			);
+			const advertised = servers.flatMap((server) =>
+				server.tools.map((tool) => `mcp__${server.name}__${tool}`),
+			);
+			await expectOk(
+				await request('POST', `${conversation}/messages`, { content: 'Help' }),
+				'conversations.send',
+			);
+			const names = model.doStreamCalls.at(-1)!.tools!.map((t) => t.name);
+			expect(names).toHaveLength(128);
+			expect(names.includes('list_repository_files')).toBe(pinned);
+			expect(names.includes('read_repository_file')).toBe(pinned);
+			expect(advertised.toSorted()).toEqual(
+				names.filter((name) => name.startsWith('mcp__')).toSorted(),
+			);
+		}
+	});
+
 	it('requires current integration read access and hides management actions from readers', async () => {
 		const { tokenApi, tokens, integrations, pid, base, path, addServer, create } =
 			await catalogFixture();
@@ -365,11 +453,12 @@ describe('chat tool session', () => {
 		},
 	);
 
-	it.each(['no skills', 'opted out', 'reader token', 'review enabled'] as const)(
+	it.each(['no skills', 'opted out', 'reader token', 'review enabled', 'pinned review'] as const)(
 		'matches new and saved MCP catalogs to the 128-tool streaming limit with %s',
 		async (mode) => {
 			const bundled = mode !== 'no skills';
-			const writable = mode === 'review enabled';
+			const pinned = mode === 'pinned review';
+			const writable = mode === 'review enabled' || pinned;
 			const reference = { name: 'forecast', path: 'references/metrics.md' };
 			const model = chatModel(
 				...(bundled ? [toolCallStream('load_agent_skill', reference)] : []),
@@ -416,7 +505,15 @@ describe('chat tool session', () => {
 				() => ({ tools: names.map((name) => ({ name, inputSchema: { type: 'object' } })) }),
 				vi.fn(),
 			);
-			const cid = await create();
+			const excluded = pinned ? await addServer('hidden', names) : undefined;
+			const cid = await create(
+				pinned
+					? {
+							add_repository: chatRepository().addRepository,
+							exclude_mcp_server: excluded?.id,
+						}
+					: {},
+			);
 			const browse = async (suffix: string) => {
 				const result = await expectOk(
 					await request('GET', path + suffix),
@@ -441,7 +538,11 @@ describe('chat tool session', () => {
 				expect(tools.includes('load_agent_skill')).toBe(bundled);
 				expect(tools.includes('propose_skill_update')).toBe(writable);
 				const external = tools.filter((name) => name.startsWith('mcp__'));
-				expect(fresh).toEqual(external);
+				expect(tools.includes('read_repository_file')).toBe(pinned);
+				expect(tools.includes('list_repository_files')).toBe(pinned);
+				expect(external.some((name) => name.startsWith('mcp__hidden__'))).toBe(false);
+				if (pinned) expect(fresh).toHaveLength(external.length + 2);
+				else expect(fresh).toEqual(external);
 				expect(saved).toEqual(external);
 			}
 			await expectOk(

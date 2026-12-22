@@ -24,7 +24,7 @@ type QueuedMessage = { id: string; cid: string; draft: ChatDraft; recovery?: Rec
 export function useProjectChatSession(
 	pid: string,
 	cid: string | null,
-	creating: boolean,
+	contextPending: boolean,
 	callbacks: {
 		draftOccupied: boolean;
 		onRestore: (draft: ChatDraft) => void;
@@ -57,7 +57,7 @@ export function useProjectChatSession(
 	const interrupted = useRef<(Submission & { assistantId?: string }) | null>(null);
 	const [live, setLive] = useState(false);
 	const detail = useConversation(pid, cid, {
-		pollWhileSending: creating,
+		pollWhileSending: contextPending,
 		suspendPolling: live,
 	});
 	const conversation = detail.data?.conversation;
@@ -104,10 +104,10 @@ export function useProjectChatSession(
 		setLive(chat.live);
 	}, [chat.live]);
 	const stop = useStopConversation(pid);
-	const busy = chat.live || creating || recordPending || awaitingSnapshot;
+	const busy = chat.live || contextPending || recordPending || awaitingSnapshot;
 	const conversationReady = !detail.isError && (!cid || (!detail.isPending && chat.ready));
 	const canSend = !busy && conversationReady;
-	const canQueue = chat.live && Boolean(cid) && conversationReady;
+	const canQueue = !contextPending && chat.live && Boolean(cid) && conversationReady;
 	useEffect(() => {
 		const submission = interrupted.current;
 		if (!submission || !canSend) return;

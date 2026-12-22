@@ -1,9 +1,10 @@
-import type { ChatSkillPin } from '@/api/conversations';
+import type { ChatRepository, ChatSkillPin } from '@/api/conversations';
 import { CHAT_LIMITS } from '@marimo-hub/core/chat/limits';
 import { useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
 	ArrowUp,
+	BookMarked,
 	TriangleAlert,
 	X,
 	Blocks,
@@ -22,24 +23,103 @@ import { cn } from '@/lib/utils';
 import { useSkillAutocomplete } from './useSkillAutocomplete';
 import { AttachmentPreview } from './AttachmentPreview';
 
-const pickerOptions = [
-	{ id: 'skills', title: 'Skills', icon: Blocks },
-	{ id: 'mcp', title: 'MCP servers', icon: Server },
-].map(({ id, title, icon }) => ({
-	id,
-	icon,
-	label: (
-		<>
-			{title}
-			<ChevronRight className="ml-auto size-4 text-muted-foreground" aria-hidden />
-		</>
-	),
-}));
+const pickerOptions = (githubDisabled: boolean) =>
+	[
+		{ id: 'skills', title: 'Skills', icon: Blocks },
+		{ id: 'github', title: 'GitHub repository', icon: BookMarked },
+		{ id: 'mcp', title: 'MCP servers', icon: Server },
+	].map(({ id, title, icon }) => ({
+		id,
+		isDisabled: id === 'github' && githubDisabled,
+		icon,
+		label: (
+			<>
+				{title}
+				<ChevronRight className="ml-auto size-4 text-muted-foreground" aria-hidden />
+			</>
+		),
+	}));
+
+interface ContextChipsProps {
+	skills: ChatSkillPin[];
+	repositories: ChatRepository[];
+	removeRepository: (pin: ChatRepository) => Promise<void>;
+	repositoryBusy: boolean;
+	unavailableSkills?: ChatSkillPin[];
+	removeSkill: (ref: string) => void;
+}
+
+function ContextChips({
+	repositories,
+	repositoryBusy,
+	removeRepository,
+	skills,
+	unavailableSkills,
+	removeSkill,
+}: ContextChipsProps) {
+	if (repositories.length === 0 && skills.length === 0) return null;
+	const chipClass =
+		'inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border bg-muted/60 px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-60';
+	return (
+		<div className="flex flex-wrap gap-1.5">
+			{repositories.map((pin) => {
+				const name = pin.repository.replace('https://github.com/', '');
+				const paths = pin.paths
+					.map((item) => (item.type === 'directory' ? `${item.path}/` : item.path))
+					.join(', ');
+				const title = `${name}@${pin.ref} · ${paths || 'Entire repository'}`;
+				return (
+					<button
+						key={JSON.stringify(pin)}
+						type="button"
+						disabled={repositoryBusy}
+						title={title}
+						aria-label={`Remove repository ${title}`}
+						onClick={() => void removeRepository(pin)}
+						className={chipClass}
+					>
+						<BookMarked className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+						<span className="truncate">{name}</span>
+						<code className="text-muted-foreground">{pin.ref.slice(0, 7)}</code>
+						{paths && <span className="truncate border-l pl-1.5 font-normal">{paths}</span>}
+						<X className="size-3.5 shrink-0" aria-hidden />
+					</button>
+				);
+			})}
+			{skills.map((skill) => {
+				const stale = unavailableSkills?.some(
+					(pin) => pin.ref === skill.ref && pin.revision === skill.revision,
+				);
+				return (
+					<button
+						key={skill.ref}
+						type="button"
+						className={cn(chipClass, stale && 'border-destructive/50 text-destructive')}
+						aria-label={`Remove skill ${skill.name}${stale ? ' (changed or unavailable)' : ''}`}
+						title={`${skill.ref} · ${skill.revision}`}
+						onClick={() => removeSkill(skill.ref)}
+					>
+						{stale ? (
+							<TriangleAlert className="size-3.5 shrink-0" />
+						) : (
+							<Blocks className="size-3.5 shrink-0 text-muted-foreground" />
+						)}
+						<span className="truncate">{skill.name}</span>
+						<X className="size-3.5 shrink-0" />
+					</button>
+				);
+			})}
+		</div>
+	);
+}
 
 export function ChatComposer({
 	home,
 	pid,
 	skills,
+	repositories,
+	removeRepository,
+	repositoryBusy,
 	unavailableSkills,
 	removeSkill,
 	onSelectSkill,
@@ -61,15 +141,12 @@ export function ChatComposer({
 	notebookTitle,
 	notebookOpen,
 	notebookDisabled,
-}: {
+}: ContextChipsProps & {
 	home: boolean;
 	pid: string;
-	skills: ChatSkillPin[];
-	unavailableSkills?: ChatSkillPin[];
-	removeSkill: (ref: string) => void;
 	onSelectSkill: (skill: ChatSkillPin) => void;
 	addContextRef: RefObject<HTMLButtonElement | null>;
-	onOpenPicker: (picker: 'skills' | 'mcp') => void;
+	onOpenPicker: (picker: 'skills' | 'mcp' | 'github') => void;
 	attachments: DraftFile[];
 	reading: boolean;
 	addFiles: (files: File[]) => void;
@@ -164,36 +241,14 @@ export function ChatComposer({
 					</div>
 				)}
 				{reading && <output className="text-xs text-muted-foreground">Reading attachments…</output>}
-				{skills.length > 0 && (
-					<div className="flex flex-wrap gap-1.5">
-						{skills.map((skill) => {
-							const stale = unavailableSkills?.some(
-								(pin) => pin.ref === skill.ref && pin.revision === skill.revision,
-							);
-							return (
-								<button
-									key={skill.ref}
-									type="button"
-									className={cn(
-										'inline-flex max-w-full items-center gap-1.5 rounded-lg border bg-muted/60 px-2 py-1 text-xs font-medium hover:bg-muted',
-										stale && 'border-destructive/50 text-destructive',
-									)}
-									aria-label={`Remove skill ${skill.name}${stale ? ' (changed or unavailable)' : ''}`}
-									title={`${skill.ref} · ${skill.revision}`}
-									onClick={() => removeSkill(skill.ref)}
-								>
-									{stale ? (
-										<TriangleAlert className="size-3.5 shrink-0" />
-									) : (
-										<Blocks className="size-3.5 shrink-0 text-muted-foreground" />
-									)}
-									<span className="truncate">{skill.name}</span>
-									<X className="size-3.5 shrink-0" />
-								</button>
-							);
-						})}
-					</div>
-				)}
+				<ContextChips
+					repositories={repositories}
+					repositoryBusy={repositoryBusy}
+					removeRepository={removeRepository}
+					skills={skills}
+					unavailableSkills={unavailableSkills}
+					removeSkill={removeSkill}
+				/>
 				{slash.list}
 				<textarea
 					{...slash.props}
@@ -233,7 +288,7 @@ export function ChatComposer({
 							icon={<Plus className="size-5" aria-hidden />}
 							triggerClassName="size-8 shrink-0 rounded-full max-md:size-11"
 							options={[
-								...pickerOptions,
+								...pickerOptions(repositoryBusy || repositories.length >= CHAT_LIMITS.repositories),
 								{
 									id: 'notebook',
 									isDisabled: notebookDisabled,
@@ -242,7 +297,7 @@ export function ChatComposer({
 								},
 							]}
 							onAction={(id) => {
-								if (id === 'mcp' || id === 'skills') onOpenPicker(id);
+								if (id === 'mcp' || id === 'skills' || id === 'github') onOpenPicker(id);
 								if (id === 'notebook') onToggleNotebook();
 							}}
 						/>

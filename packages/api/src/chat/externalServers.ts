@@ -14,19 +14,22 @@ import { createChatMcpClient, describeMcpTool } from './mcpClient';
 const MAX_SERVERS = 16;
 const MAX_PROVIDER_TOOLS = 128;
 
-async function exclusions(
+async function serverContext(
 	deps: ResolvedApiDeps,
 	pid: ProjectId,
 	principal: AuthenticatedPrincipal,
 	cid: string | undefined,
 	signal?: AbortSignal,
 ) {
-	if (!cid) return new Set<string>();
+	if (!cid) return { excluded: new Set<string>(), hasRepositories: false };
 	const chat = await withAbortSignal(
 		new ConversationService(deps.bucket).get(pid, principal.id, cid),
 		signal,
 	);
-	return new Set(chat.excluded_mcp_servers);
+	return {
+		excluded: new Set(chat.excluded_mcp_servers),
+		hasRepositories: (chat.repositories?.length ?? 0) > 0,
+	};
 }
 
 async function openIncludedServer(
@@ -38,7 +41,7 @@ async function openIncludedServer(
 	signal: AbortSignal,
 ) {
 	const assertIncluded = async () => {
-		if ((await exclusions(deps, pid, principal, cid, signal)).has(server.id))
+		if ((await serverContext(deps, pid, principal, cid, signal)).excluded.has(server.id))
 			throw new Error('Server excluded');
 	};
 	// A queued server can be excluded before its worker starts or while secrets resolve.
@@ -55,7 +58,9 @@ export async function discoverChatServers(
 	signal: AbortSignal,
 	existing: readonly ToolDefinition[],
 	skillToolCount: number,
-	options: { mode: 'turn'; cid: string } | { mode: 'browse'; cid?: string; supported: boolean },
+	options:
+		| { mode: 'turn'; cid: string; hasRepositories: boolean }
+		| { mode: 'browse'; cid?: string; supported: boolean },
 ) {
 	const catalog: {
 		id: string;
@@ -86,8 +91,8 @@ export async function discoverChatServers(
 			warnings: ['External MCP server settings could not be loaded for this turn.'],
 		};
 	}
-	const excluded = await exclusions(deps, pid, principal, options.cid, signal);
-	const active = servers.filter((server) => !excluded.has(server.id));
+	const initial = await serverContext(deps, pid, principal, options.cid, signal);
+	const active = servers.filter((server) => !initial.excluded.has(server.id));
 	const selected = enabled && supported ? active.slice(0, MAX_SERVERS) : [];
 	const discovered = await mapWithConcurrency(selected, 4, async (server) => {
 		const deadline = deadlineSignal(5000, signal);
@@ -111,13 +116,16 @@ export async function discoverChatServers(
 		}
 	});
 	const latest =
-		selected.length > 0 ? await exclusions(deps, pid, principal, options.cid, signal) : excluded;
+		selected.length > 0 ? await serverContext(deps, pid, principal, options.cid, signal) : initial;
+	// A resume may have fewer pins than the conversation currently shows.
+	const hasRepositories = browse ? latest.hasRepositories : options.hasRepositories;
+	const reservedTools = skillToolCount + (hasRepositories ? 2 : 0);
 	const availability = new Map<string, { tools: string[]; issue: string | null }>();
 	const names = new Set(existing.map(({ name }) => name));
 	let catalogSize = 0;
 	for (const { server, tools } of catalogs) {
-		if (latest.has(server.id)) continue;
-		const available = Math.max(0, MAX_PROVIDER_TOOLS - names.size - skillToolCount);
+		if (latest.excluded.has(server.id)) continue;
+		const available = Math.max(0, MAX_PROVIDER_TOOLS - names.size - reservedTools);
 		const admitted = tools?.slice(0, available) ?? [];
 		const size = JSON.stringify(admitted).length;
 		if (
@@ -154,12 +162,12 @@ export async function discoverChatServers(
 	if (browse) {
 		for (const { id, name, scope } of servers) {
 			const listed = availability.get(id);
-			const off = latest.has(id);
+			const off = latest.excluded.has(id);
 			let issue = listed?.issue ?? null;
 			if (!off && !listed) {
 				if (!supported) issue = 'This chat runtime does not support MCP tools.';
 				else if (!enabled) issue = 'MCP endpoints are unavailable.';
-				else if (excluded.has(id)) issue = 'Refresh to discover tools.';
+				else if (initial.excluded.has(id)) issue = 'Refresh to discover tools.';
 				else issue = 'Server limit reached.';
 			}
 			catalog.push({ id, name, scope, excluded: off, tools: listed?.tools ?? [], issue });
@@ -222,7 +230,7 @@ async function remoteDefinition(
 		async consentCurrent(cid, signal) {
 			try {
 				await withAbortSignal(server.assertCurrent(), signal);
-				return !(await exclusions(deps, pid, principal, cid, signal)).has(server.id);
+				return !(await serverContext(deps, pid, principal, cid, signal)).excluded.has(server.id);
 			} catch {
 				signal?.throwIfAborted();
 				return false;

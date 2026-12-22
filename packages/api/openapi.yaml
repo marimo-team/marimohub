@@ -16949,12 +16949,232 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/chat-repository:
+    post:
+      operationId: conversations.browseRepository
+      security: *a5
+      x-cli-hidden: true
+      tags: &a6
+        - Conversations
+      summary: Browse GitHub branches or a pinned directory with the connected account
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repository:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                selection:
+                  anyOf:
+                    - type: object
+                      properties:
+                        operation:
+                          type: string
+                          enum:
+                            - branches
+                        page:
+                          type: integer
+                          exclusiveMinimum: 0
+                          maximum: 2147483647
+                          default: 1
+                      required:
+                        - operation
+                    - type: object
+                      properties:
+                        operation:
+                          type: string
+                          enum:
+                            - directory
+                        path:
+                          type: string
+                          default: ''
+                        commit:
+                          type: string
+                          pattern: ^[a-f0-9]{40}$/i
+                          description: Commit SHA from the branches listing.
+                        page:
+                          type: integer
+                          exclusiveMinimum: 0
+                          maximum: 2147483647
+                          default: 1
+                      required:
+                        - operation
+                        - commit
+                      additionalProperties: false
+                    - type: object
+                      properties:
+                        operation:
+                          type: string
+                          enum:
+                            - directory
+                        path:
+                          type: string
+                          default: ''
+                        branch:
+                          type: string
+                          minLength: 1
+                        page:
+                          type: number
+                          enum:
+                            - 1
+                          default: 1
+                      required:
+                        - operation
+                        - branch
+                      additionalProperties: false
+              required:
+                - repository
+                - selection
+              additionalProperties: false
+      responses:
+        '200':
+          description: GitHub repository browser
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    anyOf:
+                      - type: object
+                        properties:
+                          repository:
+                            type: string
+                          branches:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                value:
+                                  type: string
+                                label:
+                                  type: string
+                                commit:
+                                  type: string
+                              required:
+                                - value
+                                - label
+                                - commit
+                          next_page:
+                            type:
+                              - number
+                              - 'null'
+                        required:
+                          - repository
+                          - branches
+                          - next_page
+                      - type: object
+                        properties:
+                          repository:
+                            type: string
+                          commit:
+                            type: string
+                          path:
+                            type: string
+                          entries:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                name:
+                                  type: string
+                                type:
+                                  type: string
+                                  enum:
+                                    - directory
+                                    - file
+                                    - submodule
+                                    - symlink
+                              required:
+                                - name
+                                - type
+                          next_page:
+                            type:
+                              - number
+                              - 'null'
+                          truncated:
+                            type: boolean
+                        required:
+                          - repository
+                          - commit
+                          - path
+                          - entries
+                          - next_page
+                          - truncated
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/chat-mcp-servers:
     get:
       operationId: conversations.listMcpServers
       x-cli-hidden: true
-      tags: &a6
-        - Conversations
+      tags: *a6
       summary: Browse allowed MCP tools for a project or private conversation
       parameters:
         - schema:
@@ -17499,6 +17719,44 @@ paths:
             schema:
               type: object
               properties:
+                add_repository:
+                  type: object
+                  properties:
+                    repository:
+                      type: string
+                      maxLength: 200
+                    ref:
+                      type: string
+                      pattern: ^[a-f0-9]{40}$
+                    paths:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          type:
+                            type: string
+                            enum:
+                              - file
+                              - directory
+                          path:
+                            type: string
+                            minLength: 1
+                            maxLength: 512
+                          page:
+                            type: integer
+                            minimum: 1
+                            maximum: 34
+                        required:
+                          - type
+                          - path
+                          - page
+                        additionalProperties: false
+                      maxItems: 8
+                  required:
+                    - repository
+                    - ref
+                    - paths
+                  additionalProperties: false
                 exclude_mcp_server:
                   type: string
                   pattern: ^intg-[0-9a-z]{16}$
@@ -17939,6 +18197,42 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
                           excluded_mcp_servers:
                             type: array
                             items:
@@ -18462,6 +18756,42 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
                           excluded_mcp_servers:
                             type: array
                             items:
@@ -18537,8 +18867,7 @@ paths:
       operationId: conversations.update
       x-cli-hidden: true
       tags: *a6
-      summary: Choose a working notebook or change MCP server access for this
-        conversation
+      summary: Update the working notebook, repository pins or MCP server access
       parameters:
         - schema:
             type: string
@@ -18559,6 +18888,87 @@ paths:
           application/json:
             schema:
               anyOf:
+                - type: object
+                  properties:
+                    add_repository:
+                      type: object
+                      properties:
+                        repository:
+                          type: string
+                          maxLength: 200
+                        ref:
+                          type: string
+                          pattern: ^[a-f0-9]{40}$
+                        paths:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - file
+                                  - directory
+                              path:
+                                type: string
+                                minLength: 1
+                                maxLength: 512
+                              page:
+                                type: integer
+                                minimum: 1
+                                maximum: 34
+                            required:
+                              - type
+                              - path
+                              - page
+                            additionalProperties: false
+                          maxItems: 8
+                      required:
+                        - repository
+                        - ref
+                        - paths
+                      additionalProperties: false
+                  required:
+                    - add_repository
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    remove_repository:
+                      type: object
+                      properties:
+                        repository:
+                          type: string
+                          maxLength: 200
+                        ref:
+                          type: string
+                          pattern: ^[a-f0-9]{40}$
+                        paths:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - file
+                                  - directory
+                              path:
+                                type: string
+                                minLength: 1
+                                maxLength: 512
+                            required:
+                              - type
+                              - path
+                            additionalProperties: false
+                          maxItems: 8
+                      required:
+                        - repository
+                        - ref
+                        - paths
+                      additionalProperties: false
+                  required:
+                    - remove_repository
+                  additionalProperties: false
                 - type: object
                   properties:
                     mcp_server:
@@ -19020,6 +19430,42 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
                           excluded_mcp_servers:
                             type: array
                             items:
@@ -19683,6 +20129,42 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
                           excluded_mcp_servers:
                             type: array
                             items:
@@ -20216,6 +20698,42 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
                           excluded_mcp_servers:
                             type: array
                             items:
@@ -21018,6 +21536,42 @@ paths:
                               - task
                               - observations
                               - unresolved_calls
+                          repositories:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                repository:
+                                  type: string
+                                  maxLength: 200
+                                ref:
+                                  type: string
+                                  pattern: ^[a-f0-9]{40}$
+                                paths:
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      type:
+                                        type: string
+                                        enum:
+                                          - file
+                                          - directory
+                                      path:
+                                        type: string
+                                        minLength: 1
+                                        maxLength: 512
+                                    required:
+                                      - type
+                                      - path
+                                    additionalProperties: false
+                                  maxItems: 8
+                              required:
+                                - repository
+                                - ref
+                                - paths
+                              additionalProperties: false
+                            maxItems: 4
                           excluded_mcp_servers:
                             type: array
                             items:

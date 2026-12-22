@@ -16,7 +16,13 @@ import {
 	useDismissContinuation,
 	useUpdateConversation,
 } from '@/api/conversations';
-import type { ChatSkillPin, ConversationSummary, PermissionDecision } from '@/api/conversations';
+import type {
+	AddRepository,
+	ChatRepository,
+	ChatSkillPin,
+	ConversationSummary,
+	PermissionDecision,
+} from '@/api/conversations';
 import { useCapabilitiesQuery, useProjectContentQueries } from '@/api/hooks';
 import { lastConversation } from './lastConversation';
 import { findToolEntry, messageToolEntries } from './toolActivityModel';
@@ -106,7 +112,7 @@ export function useProjectChatController(pid: string) {
 		setParams(next, { replace });
 	};
 	const draftOccupied = reading || hasDraft(messageDraft);
-	const chat = useProjectChatSession(pid, cid, create.isPending, {
+	const chat = useProjectChatSession(pid, cid, create.isPending || update.isPending, {
 		draftOccupied,
 		onRestore: restoreDraft,
 		onError: setError,
@@ -277,16 +283,29 @@ export function useProjectChatController(pid: string) {
 			throw cause;
 		}
 	};
-	const setMcpExcluded = async (id: string, excluded: boolean) => {
-		if (cid) {
-			await update.mutateAsync({ cid, mcp_server: { id, excluded } });
-			return;
-		}
-		if (!excluded) return;
-		const created = await create.mutateAsync({ exclude_mcp_server: id });
+	const createWithContext = async (
+		input: { add_repository: AddRepository } | { exclude_mcp_server: string },
+	) => {
+		const { conversation } = await create.mutateAsync(input);
 		if (!mounted.current || activeCid.current !== cid) return;
-		activeCid.current = created.conversation.id;
-		setParams({ conversation: created.conversation.id }, { replace: true });
+		activeCid.current = conversation.id;
+		setParams({ conversation: conversation.id }, { replace: true });
+	};
+	const addRepository = async (pin: AddRepository) => {
+		if (cid) await update.mutateAsync({ cid, add_repository: pin });
+		else await createWithContext({ add_repository: pin });
+	};
+	const removeRepository = async (pin: ChatRepository) => {
+		if (!cid) return;
+		try {
+			await update.mutateAsync({ cid, remove_repository: pin });
+		} catch {
+			report(undefined, 'Could not remove the repository.');
+		}
+	};
+	const setMcpExcluded = async (id: string, excluded: boolean) => {
+		if (cid) await update.mutateAsync({ cid, mcp_server: { id, excluded } });
+		else if (excluded) await createWithContext({ exclude_mcp_server: id });
 	};
 	const openPane = async () => {
 		if (cid) {
@@ -421,6 +440,9 @@ export function useProjectChatController(pid: string) {
 		setPaneWidth,
 		openPane,
 		setMcpExcluded,
+		addRepository,
+		removeRepository,
+		repositoryBusy: busy || update.isPending || create.isPending || Boolean(cid && !conversation),
 		setWorkingNotebook,
 		creating: create.isPending,
 		failed: chat.failed,

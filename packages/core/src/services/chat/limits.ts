@@ -6,6 +6,10 @@ export const CHAT_LIMITS = {
 	/** Messages per conversation before sends are refused; the schema allows one more turn. */
 	messagesPerConversation: 78,
 	toolCallsPerTurn: 24,
+	repositories: 4,
+	repositoryPaths: 8,
+	repositoryPathCharacters: 512,
+	repositoryDirectoryPages: 34,
 	skillsPerTurn: 16,
 	conversationsPerProject: 50,
 	previewCharacters: 2000,

@@ -21,7 +21,7 @@ import { expect, it, vi } from 'vitest';
 import { withRequestMemo } from '../requestMemo';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { ChatPermissionStore, ConversationService } from '@marimo-hub/core/chat';
-import { chatAi, chatModel, toolCallStream, textStream } from '../testing/chat';
+import { chatAi, chatModel, chatRepository, toolCallStream, textStream } from '../testing/chat';
 import { connectMcpClient, mcpRequest } from '../testing/mcp';
 import { registerConversationTools } from '../mcp/conversations';
 import { createConversation, deleteConversation, executeTurn } from './operations';
@@ -445,6 +445,7 @@ async function interactiveReview({
 	reload = false,
 	select = false,
 	pause = false,
+	pinned = false,
 	rules = '',
 } = {}) {
 	const setup = await fixture(select ? filesForReview : undefined);
@@ -456,16 +457,19 @@ async function interactiveReview({
 		...(select
 			? [toolCallStream('load_agent_skill', { name: target.name, path: filesForReview[0].path })]
 			: []),
+		...(pinned ? [toolCallStream('read_repository_file', { index: 0, path: 'app.py' })] : []),
 		textStream('Done', pause ? 'length' : 'stop'),
 		...(select ? [textStream('Follow-up')] : []),
 	);
 	const { ai } = chatAi(model);
+	const repository = chatRepository();
 	const { tokens } = context.deps.services;
 	const { request } = createTestApi({
 		bucket,
 		deps: {
 			ai: { ...ai!, rules, chat: { ...ai!.chat!, permissionTimeoutSeconds } },
 			integrations,
+			sourceControl: repository.sourceControl,
 			authenticator: composeAuthenticators(tokens, {
 				authenticate: async () => ({ ...principal, credential: { kind: 'sso' } }),
 			}),
@@ -483,6 +487,11 @@ async function interactiveReview({
 		ref: `project:${args.integration_id}:${name}`,
 		revision: '1',
 	}));
+	if (pinned)
+		await expectOk(
+			await request('PATCH', path, { add_repository: repository.addRepository }),
+			'conversations.update',
+		);
 	const stream = request('POST', `${path}/stream`, {
 		content: 'Update review',
 		selections: select ? { skills: pins } : undefined,
@@ -530,6 +539,7 @@ async function interactiveReview({
 	return {
 		...setup,
 		pins,
+		repository,
 		get: (token: string, suffix = '') =>
 			request('GET', path + suffix, undefined, { authorization: `Bearer ${token}` }),
 		clearNotebook: (token: string) =>
@@ -1025,7 +1035,8 @@ it.each(['approve', 'reject', 'external change'] as const)(
 			integrations,
 			pid,
 			detail,
-		} = await interactiveReview({ select: true, pause: true });
+			repository,
+		} = await interactiveReview({ select: true, pause: true, pinned: true });
 		const approved = outcome !== 'reject';
 		const content = 'Exact reviewed text';
 		const review_id = first.skill_review.review_id;
@@ -1037,6 +1048,15 @@ it.each(['approve', 'reject', 'external change'] as const)(
 		});
 		await (await stream).text();
 		expect((await conversation()).continuation?.reason).toBe('context_limit');
+		expect(JSON.stringify(model.doStreamCalls[3].prompt)).toContain('confidential implementation');
+		const snapshot = await conversation();
+		expect(snapshot.repositories).toEqual([repository.pin]);
+		expect(JSON.stringify(snapshot)).not.toMatch(/confidential implementation|Private reference/);
+		vi.spyOn(repository.sourceControl, 'getUserRepositoryReader').mockRejectedValueOnce(
+			new Error('Access lost'),
+		);
+		await expectError(await resume(), 422);
+		expect(await conversation()).toEqual(snapshot);
 		if (outcome === 'external change') {
 			await integrations.update(
 				pid,
@@ -1045,7 +1065,7 @@ it.each(['approve', 'reject', 'external change'] as const)(
 				ACTOR,
 			);
 			expect((await resume()).status).toBe(422);
-			expect(model.doStreamCalls).toHaveLength(3);
+			expect(model.doStreamCalls).toHaveLength(4);
 			expect((await conversation()).messages.at(-1)?.metadata.skill_issue).toEqual({
 				reason: 'unavailable',
 				names: pins.map((pin) => pin.name),
@@ -1058,7 +1078,9 @@ it.each(['approve', 'reject', 'external change'] as const)(
 		expect(resumed.messages[2].metadata.requested_skills).toEqual(expected);
 		expect(resumed.messages[3].metadata.loaded_skills).toEqual(expected);
 		expect(resumed.continuation).toBeUndefined();
-		const prompt = JSON.stringify(model.doStreamCalls[3].prompt);
+		const prompt = JSON.stringify(model.doStreamCalls[4].prompt);
+		expect(prompt).toContain(repository.pin.ref);
+		expect(prompt).not.toContain('confidential implementation');
 		expect(prompt).toContain(approved ? content : target.content);
 		expect(prompt).not.toContain(approved ? target.content : content);
 		expect(prompt).not.toContain('Private reference');

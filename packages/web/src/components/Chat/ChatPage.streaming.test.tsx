@@ -137,6 +137,57 @@ describe('ChatPage', () => {
 			await user.keyboard(`${task}{Enter}`);
 		}
 
+		it('waits for a revoked repository pin to be removed before retrying a queued draft', async () => {
+			const { hold, options } = heldTurn();
+			const removal = deferred<Response>();
+			const repository = {
+				repository: 'https://github.com/team/analytics',
+				ref: 'a'.repeat(40),
+				paths: [{ type: 'file', path: 'sales.py' }],
+			};
+			let attempts = 0;
+			const { user, writes } = setup({
+				...options,
+				skillResponse,
+				detailResponse: () =>
+					jsonOk({
+						conversation: {
+							...(attempts > 1 ? completed : record),
+							repositories: [repository],
+						},
+					}),
+				patchResponse: () => removal.promise,
+				streamResponse: () =>
+					++attempts === 2
+						? jsonError('VALIDATION_ERROR', 'A pinned GitHub repository is unavailable.', 422)
+						: options.streamResponse(),
+			});
+			await startTurn(user);
+			const remove = screen.getByRole('button', { name: /Remove repository team/ });
+			expect(remove).toBeDisabled();
+			await attachSales(user);
+			await sendPinned(user);
+			await user.type(textbox(), 'Newer draft');
+			await act(async () => hold.resolve());
+			await screen.findByText('A pinned GitHub repository is unavailable.');
+			const retry = await screen.findByRole('button', { name: 'Retry message' });
+			await user.click(remove);
+			await waitFor(() => expect(writes.at(-1)?.body).toEqual({ remove_repository: repository }));
+			expect(retry).toBeDisabled();
+			expect(streamWrites(writes)).toHaveLength(2);
+			await act(async () => removal.resolve(jsonOk({ conversation: completed })));
+			await waitFor(() => expect(retry).toBeEnabled());
+			await user.click(retry);
+			await waitFor(() => expect(streamWrites(writes)).toHaveLength(3));
+			for (const write of streamWrites(writes).slice(1))
+				expect(write.body).toEqual({
+					content: task,
+					attachments: [salesFile],
+					selections: { skills: [pin] },
+				});
+			expect(textbox()).toHaveValue('Newer draft');
+		});
+
 		const unavailableChunks = [
 			{ type: 'start', messageId: 'issue' },
 			{ type: 'message-metadata', messageMetadata: { created_at: record.created_at } },

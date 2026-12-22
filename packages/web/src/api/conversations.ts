@@ -18,6 +18,12 @@ import { projectKeys } from './queryKeys';
 type ConversationResult =
 	paths['/api/v1/projects/{pid}/conversations/{cid}']['get']['responses'][200]['content']['application/json']['data'];
 export type Conversation = ConversationResult['conversation'];
+export type ChatRepository = NonNullable<Conversation['repositories']>[number];
+type CreateConversationBody =
+	paths['/api/v1/projects/{pid}/conversations']['post']['requestBody']['content']['application/json'];
+type UpdateConversationBody =
+	paths['/api/v1/projects/{pid}/conversations/{cid}']['patch']['requestBody']['content']['application/json'];
+export type AddRepository = NonNullable<CreateConversationBody['add_repository']>;
 export type ConversationMessage = Conversation['messages'][number];
 export type ConversationPart = ConversationMessage['parts'][number];
 export type ConversationPermission = Extract<ConversationPart, { type: 'data-permission' }>['data'];
@@ -207,15 +213,28 @@ function refreshConversation(client: QueryClient, pid: string, cid?: string) {
 	void client.invalidateQueries({ queryKey: conversationKeys.list(pid), exact: true });
 }
 
+type BrowseBody =
+	paths['/api/v1/projects/{pid}/chat-repository']['post']['requestBody']['content']['application/json'];
+
+export function browseRepository(pid: string, body: BrowseBody, signal: AbortSignal) {
+	return apiData(
+		apiClient.POST('/api/v1/projects/{pid}/chat-repository', {
+			params: { path: { pid } },
+			body,
+			signal,
+		}),
+	);
+}
+
 export function useCreateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: async (title: string | { exclude_mcp_server: string }) => {
+		mutationFn: async (input: string | CreateConversationBody) => {
 			const result = await apiData(
 				apiClient.POST('/api/v1/projects/{pid}/conversations', {
 					params: { path: { pid } },
-					body: typeof title === 'string' ? { title: title.slice(0, 120) } : title,
+					body: typeof input === 'string' ? { title: input.slice(0, 120) } : input,
 				}),
 			);
 			client.setQueryData(conversationKeys.detail(pid, result.conversation.id), result);
@@ -277,12 +296,7 @@ export function useUpdateConversation(pid: string) {
 	const client = useQueryClient();
 	return useMutation({
 		meta: { suppressErrorToast: true },
-		mutationFn: ({
-			cid,
-			...body
-		}:
-			| { cid: string; working_notebook: string | null }
-			| { cid: string; mcp_server: { id: string; excluded: boolean } }) =>
+		mutationFn: ({ cid, ...body }: { cid: string } & UpdateConversationBody) =>
 			apiData(
 				apiClient.PATCH('/api/v1/projects/{pid}/conversations/{cid}', {
 					params: { path: { pid, cid } },

@@ -565,6 +565,13 @@
 				"required": true,
 				"properties": [
 					{
+						"name": "add_repository",
+						"cli_name": "add-repository",
+						"required": false,
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
 						"name": "exclude_mcp_server",
 						"cli_name": "exclude-mcp-server",
 						"required": false,

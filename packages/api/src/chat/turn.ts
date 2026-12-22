@@ -36,6 +36,7 @@ import { UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { toolErrorSummary, toolPreview, toolOutputPreview } from './toolPreview';
+import { repositoryTools } from './repositories';
 import { reserveToolCall } from './tools';
 import type { BuildToolsInput, ToolSession } from './tools';
 
@@ -317,12 +318,14 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				},
 			});
 		};
-		const skillCalls = new Set<string>();
+		const previews = new Map<string, string>();
+		const repositories = selections.repositories?.filter((pin) => 'paths' in pin) ?? [];
 		if (runtime.capabilities.has('externalTools')) {
 			const warnings = await session.discoverExternal(
 				turnSignal,
 				skillToolCount(skills, input.toolContext.skillUpdate !== undefined),
 				input.toolContext.conversationId,
+				repositories.length > 0,
 			);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}
@@ -354,6 +357,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				if (description) tools.propose_skill_update.description = description;
 			},
 		});
+		if (repositories.length > 0)
+			Object.assign(tools, repositoryTools(repositories, input, session, runtimeSignal, previews));
 		if (skills.size > 0) {
 			tools.load_agent_skill = {
 				source: 'hub',
@@ -392,7 +397,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 							);
 						}
 					});
-					skillCalls.add(toolCallId);
+					previews.set(toolCallId, 'Skill loaded');
 					input.toolContext.telemetry?.tool(
 						'load_agent_skill',
 						toolCallId,
@@ -414,7 +419,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			skills: references,
 			selections: {
 				skills: runtimeSelections,
-				repositories: selections.repositories,
+				repositories: structuredClone(selections.repositories),
 			},
 			messages: history.map((message) =>
 				filterSkillHistory(message, { catalog: false, reviews: false }),
@@ -474,8 +479,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					if (event.delta.trim()) visible = true;
 				}
 				const chunk = sanitizeChunk(
-					event.type === 'tool-output-available' && skillCalls.has(event.toolCallId)
-						? { ...event, output: 'Skill loaded' }
+					event.type === 'tool-output-available' && previews.has(event.toolCallId)
+						? { ...event, output: previews.get(event.toolCallId) }
 						: event,
 				);
 				if (chunk) emit(chunk);

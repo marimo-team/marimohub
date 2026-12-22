@@ -8,6 +8,7 @@ import { ChatMessages } from './ChatMessages';
 import { ChatEmptyState } from './ChatEmptyState';
 import { ContinuationControls } from './ContinuationControls';
 import { ChatComposer } from './ChatComposer';
+import { RepositoryPicker } from './RepositoryPicker';
 import { McpPicker } from './McpPicker';
 import { SkillPicker } from './SkillPicker';
 import { ConversationSidebar } from './ConversationSidebar';
@@ -93,7 +94,7 @@ function DraftMessages({
 function ProjectChat({ pid }: { pid: string }) {
 	const c = useProjectChatController(pid);
 	const rate = useRateMessage(pid);
-	const [picker, setPicker] = useState<'mcp' | 'skills'>();
+	const [picker, setPicker] = useState<'mcp' | 'skills' | 'github'>();
 	const addContext = useRef<HTMLButtonElement>(null);
 	const closePicker = () => {
 		setPicker(undefined);
@@ -119,6 +120,9 @@ function ProjectChat({ pid }: { pid: string }) {
 				onOpenPicker={setPicker}
 				pid={pid}
 				skills={c.skills}
+				repositories={c.conversation?.repositories ?? []}
+				repositoryBusy={c.repositoryBusy}
+				removeRepository={c.removeRepository}
 				unavailableSkills={[...(invalid ?? []), ...c.review]}
 				onSelectSkill={c.addSkill}
 				removeSkill={c.removeSkill}
@@ -149,6 +153,15 @@ function ProjectChat({ pid }: { pid: string }) {
 	return (
 		<section className="m-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card sm:m-3">
 			<PageTitle>Chat</PageTitle>
+			{picker === 'github' && (
+				<RepositoryPicker
+					key={cid}
+					pid={pid}
+					busy={c.repositoryBusy}
+					onClose={closePicker}
+					onAdd={c.addRepository}
+				/>
+			)}
 			{picker === 'mcp' && (
 				<McpPicker
 					pid={pid}

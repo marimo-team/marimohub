@@ -1204,3 +1204,36 @@ it('keeps requested and loaded pins across reload and resume without applying th
 	const next = await replica.send(pid, alice, id, 'Next', async () => [text('Done')]);
 	expect(next.messages[4].metadata.requested_skills).toBeUndefined();
 });
+
+it('keeps pins private across reload and never restores a removed selection on resume', async () => {
+	const bucket = new MemoryBucket();
+	const service = new ConversationService(bucket);
+	const pin = { repository: 'https://github.com/team/repo', ref: 'a'.repeat(40), paths: [] };
+	const { id } = await service.create(pid, alice);
+	await service.setRepository(pid, alice, id, pin, false);
+	const replica = new ConversationService(bucket);
+	expect((await replica.get(pid, alice, id)).repositories).toEqual([pin]);
+	expect(await replica.list(pid, alice)).not.toContainEqual(
+		expect.objectContaining({ repositories: expect.anything() }),
+	);
+	await expect(replica.get(pid, bob, id)).rejects.toBeInstanceOf(NotFoundError);
+	await replica.send(pid, alice, id, 'Read', async (_, turn) => {
+		expect(turn.selections?.repositories).toEqual([pin]);
+		await expect(service.setRepository(pid, alice, id, pin, true)).rejects.toBeInstanceOf(
+			ConflictError,
+		);
+		await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+		return [text('Paused')];
+	});
+	await service.setRepository(pid, alice, id, pin, true);
+	await service.setRepository(pid, alice, id, { ...pin, ref: 'b'.repeat(40) }, false);
+	await replica.resume(pid, alice, id, async (_, turn) => {
+		expect(turn.selections?.repositories).toBeUndefined();
+		return [text('Done')];
+	});
+	for (let index = 0; index < CHAT_LIMITS.repositories - 1; index++)
+		await service.setRepository(pid, alice, id, { ...pin, ref: String(index).repeat(40) }, false);
+	await expect(service.setRepository(pid, alice, id, pin, false)).rejects.toBeInstanceOf(
+		ValidationError,
+	);
+});

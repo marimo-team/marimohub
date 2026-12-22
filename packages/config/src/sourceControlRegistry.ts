@@ -1,5 +1,6 @@
 import type { PublicationActor } from '@marimo-hub/core/source-control-publication';
 import type {
+	RepositoryReader,
 	SourceControlPublisher,
 	SourceControlReader,
 	SourceControlRegistry,
@@ -19,7 +20,7 @@ export interface SourceControlRegistration {
 	publisher?: SourceControlPublisher;
 	personalPublisher?: (
 		actor: Extract<PublicationActor, { kind: 'user' }>,
-	) => SourceControlPublisher;
+	) => SourceControlPublisher & { repositoryReader?: RepositoryReader };
 	publicationActor?: (userId: UserId) => Promise<PublicationActor>;
 	authorize?: AuthorizeRepository;
 	repositoryHosts?: SourceControlRegistry['repositoryHosts'];
@@ -135,6 +136,21 @@ export class ConfiguredSourceControlRegistry implements SourceControlRegistry {
 				verification: 'unchecked',
 			}
 		);
+	}
+
+	async getUserRepositoryReader(provider: string, projectId: ProjectId, userId: UserId) {
+		const registration = this.publishers.get(provider);
+		if (!registration?.personalPublisher) return;
+		const actor = await this.publicationActor(provider, userId);
+		if (actor.kind !== 'user' || actor.userId !== userId) return;
+		const reader = registration.personalPublisher(actor).repositoryReader;
+		if (!reader) return;
+		const authorize = (repository: string) =>
+			this.assertRepositoryAllowed(provider, repository, projectId);
+		return {
+			browse: this.guard(reader.browse.bind(reader), authorize, projectId),
+			readFile: this.guard(reader.readFile.bind(reader), authorize, projectId),
+		};
 	}
 
 	getPublisher(

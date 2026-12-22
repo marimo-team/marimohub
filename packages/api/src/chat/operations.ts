@@ -5,11 +5,17 @@ import {
 	ChatTurnStoppedError,
 	ConversationService,
 } from '@marimo-hub/core/chat';
-import type { ChatUpload, Conversation, ConsentDecision, TurnContext } from '@marimo-hub/core/chat';
+import type {
+	ChatRepository,
+	ChatUpload,
+	Conversation,
+	ConsentDecision,
+	TurnContext,
+} from '@marimo-hub/core/chat';
 import { isRecord } from '@marimo-hub/core/validation';
-import { resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
+import { deadlineSignal, resolveChatSkills, withAbortSignal } from '@marimo-hub/core';
 import type { NotebookId, Project } from '@marimo-hub/core';
-import { DomainError, UnavailableError } from '@marimo-hub/core/errors';
+import { DomainError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
 import type { ApiDeps } from '../context';
 import { logEvent } from '../log';
@@ -40,6 +46,8 @@ import type { ChatTrace } from './tracing';
 import { INFERENCE_CAPABILITIES, inferenceRuntime } from './inference';
 import { requireCapability } from './runtime';
 import type { ChatSelections } from './runtime';
+import type { AddRepository } from './schemas';
+import { checkRepositoryAccess, verifyRepository } from './repositories';
 import { runTurn } from './turn';
 
 export { assertConversationPrincipal, chatAvailable } from './access';
@@ -153,7 +161,11 @@ export async function listChatMcpServers(input: ConversationOperationContext & {
 }
 
 export async function createConversation(
-	input: ConversationOperationContext & { title?: string; exclude_mcp_server?: string },
+	input: ConversationOperationContext & {
+		title?: string;
+		exclude_mcp_server?: string;
+		add_repository?: AddRepository;
+	},
 ) {
 	if (input.exclude_mcp_server) await authorizeChatCatalog(input);
 	else await authorizeConversation(input);
@@ -163,6 +175,7 @@ export async function createConversation(
 			input.principal.id,
 			input.title,
 			input.exclude_mcp_server,
+			input.add_repository && (await verifyRepository(input, input.add_repository)),
 		),
 	};
 }
@@ -175,6 +188,8 @@ export async function deleteConversation(input: ConversationOperationContext & {
 
 export async function updateConversation(
 	input: ConversationOperationContext & { cid: string } & (
+			| { add_repository: AddRepository }
+			| { remove_repository: ChatRepository }
 			| { working_notebook: NotebookId | null }
 			| { mcp_server: { id: string; excluded: boolean } }
 		),
@@ -194,6 +209,22 @@ export async function updateConversation(
 		);
 	}
 	const project = await authorizeConversation(input);
+	if ('add_repository' in input || 'remove_repository' in input) {
+		const remove = 'remove_repository' in input;
+		const pin = remove
+			? input.remove_repository
+			: await verifyRepository(input, input.add_repository);
+		return conversationResult(
+			input,
+			await conversations(input.deps).setRepository(
+				input.pid,
+				input.principal.id,
+				input.cid,
+				pin,
+				remove,
+			),
+		);
+	}
 	if (input.working_notebook !== null)
 		await loadAuthorizedNotebookMeta(
 			input.deps,
@@ -322,7 +353,11 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 		: await authorizeConversation(input);
 	const ai = deps.ai!;
 	const capabilities = ai.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES;
-	if (selections.repositories?.length) requireCapability(capabilities, 'repositories');
+	if (selections.repositories?.length) {
+		requireCapability(capabilities, 'repositories');
+		if (!ai.chatRuntime)
+			throw new ValidationError('Select pinned repositories on the conversation');
+	}
 	if (selections.skills?.length) requireCapability(capabilities, 'skills');
 	if (input.attachments?.length) requireCapability(capabilities, 'attachments');
 	const chat = ai.chat ?? DEFAULT_CHAT_CONFIG;
@@ -462,16 +497,29 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				controller.abort();
 			}
 		};
+		const authorizeRepositories = async (pins: NonNullable<ChatSelections['repositories']>) => {
+			requireCapability(capabilities, 'repositories');
+			const signal = deadlineSignal(taskTimeoutMs, input.signal);
+			for (const pin of pins) {
+				if ('paths' in pin)
+					await checkRepositoryAccess({ ...input, deps: withRequestMemo(deps), signal }, pin);
+				else if (!ai.chatRuntime)
+					throw new ValidationError('Select pinned repositories on the conversation');
+			}
+		};
+		const options = {
+			selections,
+			readOnlyToolNames: session.readOnlyToolNames,
+			authorizeRepositories,
+		};
 		const conversation = input.resume
 			? await service.resume(pid, principal.id, cid, complete, {
-					selections,
+					...options,
 					acknowledgeUncertain: input.acknowledgeUncertain,
-					readOnlyToolNames: session.readOnlyToolNames,
 				})
 			: await service.send(pid, principal.id, cid, input.content ?? '', complete, {
-					selections,
+					...options,
 					attachments: input.attachments,
-					readOnlyToolNames: session.readOnlyToolNames,
 				});
 		trace?.turnOutput(conversation.messages.at(-1));
 		outcome = conversation.continuation ? 'paused' : 'complete';

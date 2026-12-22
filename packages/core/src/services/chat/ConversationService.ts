@@ -20,6 +20,7 @@ import {
 import {
 	CHAT_LIMITS,
 	ConversationContinuationSchema,
+	ChatRepositorySchema,
 	McpServerIdSchema,
 	MAX_EXCLUDED_MCP_SERVERS,
 	ConversationIdSchema,
@@ -36,6 +37,7 @@ import {
 	summarizeConversation,
 } from './schema';
 import type {
+	ChatRepository,
 	ChatRating,
 	ChatSkillPin,
 	FeedbackTarget,
@@ -119,9 +121,20 @@ const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
 
 interface ResumeOptions {
+	authorizeRepositories?: (
+		pins: NonNullable<ConversationSelections['repositories']>,
+	) => Promise<void>;
 	selections?: ConversationSelections;
 	acknowledgeUncertain?: boolean;
 	readOnlyToolNames?: ReadonlySet<string>;
+}
+
+function sameRepositoryPin(a: ChatRepository, b: ChatRepository) {
+	return (
+		a.repository === b.repository &&
+		a.ref === b.ref &&
+		JSON.stringify(a.paths) === JSON.stringify(b.paths)
+	);
 }
 
 function interruptAssistant(head: StoredConversation) {
@@ -289,6 +302,7 @@ export class ConversationService {
 		owner: UserId,
 		title?: string,
 		excludedServer?: string,
+		repository?: ChatRepository,
 	): Promise<Conversation> {
 		const trimmed = (title ?? DEFAULT_TITLE).trim();
 		if (trimmed.length === 0 || trimmed.length > 120)
@@ -298,6 +312,7 @@ export class ConversationService {
 			schema_version: 1,
 			id: ulid(),
 			title: trimmed,
+			...(repository && { repositories: [ChatRepositorySchema.parse(repository)] }),
 			...(excludedServer && { excluded_mcp_servers: [McpServerIdSchema.parse(excludedServer)] }),
 			created_at: timestamp,
 			updated_at: timestamp,
@@ -452,6 +467,37 @@ export class ConversationService {
 				target.rejectedIds = target.rejectedIds.filter((item) => item !== id);
 			else return false;
 		});
+	}
+
+	async setRepository(
+		pid: ProjectId,
+		owner: UserId,
+		id: string,
+		pin: ChatRepository,
+		remove: boolean,
+	) {
+		const selection = ChatRepositorySchema.parse(pin);
+		return ConversationSchema.parse(
+			await this.mutate(pid, owner, id, (head) => {
+				if (this.live(head.pending))
+					throw new ConflictError(
+						'Wait for the response to finish before changing repository context',
+					);
+				const pins = head.repositories ?? [];
+				const index = pins.findIndex((item) => sameRepositoryPin(item, selection));
+				if (remove) {
+					if (index === -1) return false;
+					pins.splice(index, 1);
+				} else {
+					if (index !== -1) return false;
+					if (pins.length >= CHAT_LIMITS.repositories)
+						throw new ValidationError('Too many pinned repositories');
+					pins.push(selection);
+				}
+				head.repositories = pins.length > 0 ? pins : undefined;
+				head.updated_at = new Date(this.now()).toISOString();
+			}),
+		);
 	}
 
 	async setMcpServerExcluded(
@@ -749,11 +795,23 @@ export class ConversationService {
 		const savedTask = options.resume ? previous.continuation : review;
 		const savedSelections = options.resume ? savedTask?.selections : undefined;
 		const skills = options.selections?.skills ?? savedSelections?.skills;
-		const repositories = options.selections?.repositories ?? savedSelections?.repositories;
+		// A resume cannot acquire a later pin or restore access to one that was removed.
+		const repositories =
+			options.selections?.repositories ??
+			(options.resume
+				? savedSelections?.repositories?.filter(
+						(pin) =>
+							!('paths' in pin) ||
+							previous.repositories?.some((current) => sameRepositoryPin(current, pin)),
+					)
+				: previous.repositories);
 		const turnSelections =
 			skills?.length || repositories?.length
 				? ConversationSelectionsSchema.parse({ skills, repositories })
 				: undefined;
+		// Check the exact selections fenced by the claim's ETag before appending a message.
+		if (turnSelections?.repositories?.length)
+			await options.authorizeRepositories?.(turnSelections.repositories);
 		// Acknowledged uncertain calls stay on the head until this turn ends, so a
 		// failure here still leaves them listed for review.
 		const carried = new Set(

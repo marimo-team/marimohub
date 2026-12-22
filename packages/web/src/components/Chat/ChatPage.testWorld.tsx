@@ -121,6 +121,8 @@ export function setup(
 		listFails?: boolean;
 		integrationResponse?: (request: Request) => Response | Promise<Response>;
 		projectRole?: () => string;
+		githubResponse?: () => Response;
+		repositoryResponse?: (body: unknown) => Response;
 		mcpResponse?: () => Response;
 		skillResponse?: (path: string) => Response | Promise<Response>;
 		detailResponse?: Promise<Response> | Response | ((cid: string) => Response | Promise<Response>);
@@ -149,6 +151,9 @@ export function setup(
 			const path = new URL(request.url).pathname;
 			if (path.includes('/integrations') && options.integrationResponse)
 				return options.integrationResponse(request);
+			if (path.endsWith('/me/github') && options.githubResponse) return options.githubResponse();
+			if (path.endsWith('/chat-repository') && options.repositoryResponse)
+				return options.repositoryResponse(await request.json());
 			if (request.method === 'GET' && path.endsWith('/stream'))
 				return options.reconnectResponse?.() ?? new Response(null, { status: 204 });
 			if (request.method !== 'GET') {
