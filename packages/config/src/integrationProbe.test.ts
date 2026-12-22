@@ -572,9 +572,10 @@ describe('createGuardedHostResolver', () => {
 const snowflakeHost = 'org-account.snowflakecomputing.com';
 const snowflakeToken = 'fixture+secret/with=padding';
 
-function testSnowflake(probe: IntegrationProbe, overrides = {}, signal?: AbortSignal) {
-	const definition = defaultRegistry().get('snowflake');
-	const config = definition.configSchema.parse({
+const snowflake = defaultRegistry().get('snowflake');
+
+function snowflakeConfig(overrides = {}) {
+	return snowflake.configSchema.parse({
 		account: 'org-account',
 		auth: { method: 'oauth', token: snowflakeToken },
 		user: 'notebook-user',
@@ -584,7 +585,10 @@ function testSnowflake(probe: IntegrationProbe, overrides = {}, signal?: AbortSi
 		warehouse: 'compute_wh',
 		...overrides,
 	});
-	return definition.testConnection!(config, probe, { signal });
+}
+
+function testSnowflake(probe: IntegrationProbe, overrides = {}, signal?: AbortSignal) {
+	return snowflake.testConnection!(snowflakeConfig(overrides), probe, { signal });
 }
 
 describe('createGuardedProbe node transport (real local server)', () => {
@@ -822,6 +826,29 @@ describe('Snowflake OAuth metadata protocol', () => {
 			options.signal,
 		);
 	}
+
+	it('pins each Snowflake browse page and blocks private DNS before forwarding the token', async () => {
+		const config = snowflakeConfig({ role: '"Sales Reader"' });
+		const { transport, calls } = stubTransport(200, '[{"name":"A"},{"name":"B"}]');
+		const probe = createGuardedProbe({ transport });
+		dns.answers.set(snowflakeHost, [publicAddress]);
+		const browse = snowflake.browse!;
+		const namespace = ['Sales.DB', 'PUBLIC'];
+		const first = await browse.listTables(config, probe, namespace, { limit: 1 });
+		expect(first.items).toEqual(['A']);
+		expect(calls[0].pinned).toEqual([publicAddress]);
+		expect(calls[0].url.pathname).toBe('/api/v2/databases/%22Sales.DB%22/schemas/PUBLIC/tables');
+		expect(calls[0].headers).toMatchObject({
+			Authorization: `Bearer ${snowflakeToken}`,
+			'X-Snowflake-Role': '"Sales Reader"',
+		});
+		expect(calls[0].headers).not.toHaveProperty('X-Snowflake-Warehouse');
+		dns.answers.set(snowflakeHost, [{ address: '10.0.0.8', family: 4 }]);
+		await expect(
+			browse.listTables(config, probe, namespace, { limit: 1, cursor: first.next_cursor! }),
+		).rejects.toThrow();
+		expect(transport).toHaveBeenCalledOnce();
+	});
 
 	it('limits an account-only check to one request', async () => {
 		const { transport, calls } = stubTransport(200, '[]');

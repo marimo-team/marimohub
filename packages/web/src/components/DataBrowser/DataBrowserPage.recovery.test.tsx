@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import { createTestQueryClient, jsonError, jsonOk, setupUser } from '@/test/render';
-import { IID, PID, setup } from './DataBrowserPage.testWorld';
+import { icebergKind, IID, lakeEntry, PID, setup } from './DataBrowserPage.testWorld';
 
 const route = `/projects/${PID}/data/${IID}?ns=sales&table=orders`;
 
@@ -104,6 +104,59 @@ describe('catalog recovery', () => {
 			expect(screen.getByTestId('location')).toHaveTextContent(route);
 		},
 	);
+
+	it.each([
+		['revoked access', 403, false],
+		['a role change', 403, true],
+		['a role change and provider outage', 503, true],
+	] as const)('drops cached metadata after %s on Refresh', async (_, status, changeRole) => {
+		const user = setupUser();
+		const entry = { ...lakeEntry, kind: 'snowflake' };
+		let failing = false;
+		setup(route, {
+			entry,
+			kind: { ...icebergKind, kind: entry.kind, title: 'Snowflake' },
+			catalogResponse: (url) => {
+				if (!failing) return;
+				const resource = url.pathname.split('/').at(-1);
+				return jsonError(
+					status === 403 ? 'FORBIDDEN' : 'SERVICE_UNAVAILABLE',
+					`Failed ${resource}`,
+					status,
+				);
+			},
+		});
+		await screen.findByTestId('browse-table');
+		await screen.findByText('event time');
+		expect(screen.getByRole('button', { name: 'Open in Notebook' })).toBeEnabled();
+		if (changeRole) entry.current_version++;
+		failing = true;
+		await user.click(screen.getByRole('button', { name: 'Refresh' }));
+		await screen.findByText('Failed schema');
+		await screen.findByRole('button', { name: 'Retry loading namespaces' });
+		expect(screen.queryByTestId('browse-namespace')).not.toBeInTheDocument();
+		expect(screen.queryByTestId('browse-table')).not.toBeInTheDocument();
+		expect(screen.queryByText('event time')).not.toBeInTheDocument();
+		expect(screen.queryByText('Open in Notebook')).not.toBeInTheDocument();
+		expect(screen.queryByText('Copy Snippet')).not.toBeInTheDocument();
+	});
+
+	it('does not restore denied table pages when the retry times out', async () => {
+		const user = setupUser();
+		let failure: Response | undefined;
+		setup(route, {
+			catalogResponse: (url) => (url.pathname.endsWith('/tables') ? failure?.clone() : undefined),
+		});
+		await screen.findByTestId('browse-table');
+		failure = jsonError('FORBIDDEN', 'Access denied', 403);
+		await user.click(screen.getByRole('button', { name: 'Refresh' }));
+		const retry = await screen.findByRole('button', { name: 'Retry loading tables' });
+		expect(screen.queryByTestId('browse-table')).not.toBeInTheDocument();
+		failure = jsonError('SERVICE_UNAVAILABLE', 'Timed out', 503);
+		await user.click(retry);
+		await screen.findByText('Timed out');
+		expect(screen.queryByTestId('browse-table')).not.toBeInTheDocument();
+	});
 
 	it('shows a capability refresh failure and retries without losing the tree or selection', async () => {
 		const user = setupUser();

@@ -1,3 +1,5 @@
+import type { IntegrationEntry } from '@/types';
+
 export const appKeys = {
 	all: ['apps'] as const,
 	lists: () => [...appKeys.all, 'list'] as const,
@@ -42,18 +44,26 @@ export const projectKeys = {
 		[...projectKeys.integration(pid, iid), 'inherited-settings'] as const,
 };
 
+export type CatalogIntegration = Pick<IntegrationEntry, 'id' | 'current_version' | 'updated_at'>;
+
 export const browseKeys = {
 	all: ['browse'] as const,
 	capability: (projectId: string, integrationId: string) =>
 		[...browseKeys.all, projectId, integrationId, 'capability'] as const,
 	/** Colocated with the key shape above so a change cannot silently break it. */
 	isCapability: (key: readonly unknown[]) => key[0] === 'browse' && key[3] === 'capability',
-	namespaces: (projectId: string, integrationId: string, parent: readonly string[]) =>
-		[...browseKeys.all, projectId, integrationId, 'namespaces', parent] as const,
-	tables: (projectId: string, integrationId: string, namespace: readonly string[]) =>
-		[...browseKeys.all, projectId, integrationId, 'tables', namespace] as const,
-	schema: (projectId: string, integrationId: string, namespace: readonly string[], table: string) =>
-		[...browseKeys.all, projectId, integrationId, 'schema', namespace, table] as const,
+	catalog: (projectId: string, entry: CatalogIntegration) =>
+		[...browseKeys.all, projectId, entry.id, entry.current_version, entry.updated_at] as const,
+	namespaces: (projectId: string, entry: CatalogIntegration, parent: readonly string[]) =>
+		[...browseKeys.catalog(projectId, entry), 'namespaces', parent] as const,
+	tables: (projectId: string, entry: CatalogIntegration, namespace: readonly string[]) =>
+		[...browseKeys.catalog(projectId, entry), 'tables', namespace] as const,
+	schema: (
+		projectId: string,
+		entry: CatalogIntegration,
+		namespace: readonly string[],
+		table: string,
+	) => [...browseKeys.catalog(projectId, entry), 'schema', namespace, table] as const,
 	querySchema: (
 		projectId: string,
 		integrationId: string,

@@ -149,7 +149,7 @@ returns SQLAlchemy and the selected Python driver. Lists omit these packages.
 ### Catalog browsing
 
 The hub supports Iceberg REST Catalog, Trino, ClickHouse, PostgreSQL, Databricks,
-and BigQuery. PostgreSQL requires its separate data-access switch.
+BigQuery, and [Snowflake](#snowflake). PostgreSQL requires its separate data-access switch.
 Trino and Databricks use catalog → schema → table. ClickHouse uses database →
 table. BigQuery lists datasets and tables within the configured project.
 
@@ -188,8 +188,9 @@ Databricks metadata browsing supports personal access tokens and OAuth service
 principals. BigQuery browsing requires explicit service-account credentials.
 Ambient BigQuery credentials remain available in notebook sessions.
 
-If a catalog request fails, use its **Retry** action. The tree keeps loaded
-entries, expanded branches, and the selected table during a retry.
+Use **Retry** after a temporary listing failure. The tree keeps loaded entries
+and expanded branches. After a role or grant changes, use **Refresh** to reload
+the catalog. Data clears listings and table details when access is denied.
 
 ### Object-store browsing
 
@@ -856,27 +857,34 @@ interface with `SELECT version()`.
 
 ## Snowflake
 
-The sandbox gets `MARIMOHUB_SNOWFLAKE_<NAME>_ACCOUNT/_USER/_WAREHOUSE/_DATABASE/_SCHEMA/_ROLE`
-plus the credential for the chosen method, and a descriptor at
-`$MARIMOHUB_INTEGRATIONS_DIR/snowflake/<name>.json`.
-
-The starter uses `snowflake.connector.connect()` with the configured password,
-PKCS#8 key file and optional passphrase, or OAuth token. Only password
-authentication also provides `_URL` for `snowflake-sqlalchemy`. For key pairs,
-`_PRIVATE_KEY_PATH` points to the key file beside the descriptor.
-
-**Test connection** uses OAuth to [list accessible databases](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/database).
-It checks the account, then the [role](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/setting-context)
-and exact database name if configured. Without a role, it uses the token's default context.
-Each check counts toward your limit of 10 connection-test requests per minute.
-
 Use an account identifier such as `myorg-account1` or `myorg-account1.privatelink`.
-Private addresses require `MARIMOHUB_INTEGRATIONS_PROBE=private`. Tests accept
-unquoted role and database names and resolve them in uppercase.
+Private addresses require `MARIMOHUB_INTEGRATIONS_PROBE=private`. Snowflake
+uppercases unquoted role and database names. Use double quotes to preserve case,
+for example `"Sales Reader"`. The [role header](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/setting-context)
+accepts printable ASCII.
 
-The test sends no SQL and starts no warehouse. Verify the notebook username,
-schema, warehouse access, and query execution in a notebook. Test password
-and key-pair connections there too.
+**Test connection** and **Browse** require OAuth. Both use metadata requests
+without submitting SQL or starting a warehouse.
+
+- **Test connection** checks the account, then the role and exact database name
+  if configured. Each check counts toward the limit of 10 requests per minute.
+- **Data** and MCP list [databases](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/database),
+  schemas, [tables and columns](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/table)
+  visible to the selected role or the token's default role. The default database
+  does not restrict browsing. Row previews and the hub SQL editor are unavailable.
+
+**Running a notebook query can resume a warehouse and [consume credits](https://docs.snowflake.com/en/user-guide/cost-understanding-compute).**
+Select a table and choose **Open in Notebook** or **Copy Snippet**. The code
+defines `load_table()` without connecting. Install `snowflake-connector-python`
+and uncomment `rows = load_table()` to fetch up to 100 rows. The row limit does
+not cap costs.
+
+The notebook starter supports OAuth, passwords, and PKCS#8 key pairs. Verify the
+user, schema, and warehouse access in a notebook. The sandbox provides
+`MARIMOHUB_SNOWFLAKE_<NAME>_ACCOUNT/_USER/_WAREHOUSE/_DATABASE/_SCHEMA/_ROLE`
+and `$MARIMOHUB_INTEGRATIONS_DIR/snowflake/<name>.json`. Password connections
+also provide `_URL` for `snowflake-sqlalchemy`. For key pairs, `_PRIVATE_KEY_PATH`
+points to the key file beside the descriptor.
 
 <!--@include: ./partials/integrations/snowflake.md-->
 

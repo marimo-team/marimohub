@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { UserId } from '@marimo-hub/core';
+import { ForbiddenError, UnavailableError, UserId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
 import { ChatPermissionStore } from '@marimo-hub/core/chat';
 import { makeTestWif } from '../testing';
@@ -484,8 +484,7 @@ describe('MCP data discovery', () => {
 		expect(signal.aborted).toBe(true);
 	});
 
-	it('shares metadata cache and browse budget with HTTP routes', async () => {
-		const { deps, project, catalog, call, listNamespaces } = await setupDiscovery();
+	function browseApi(deps: ResolvedApiDeps) {
 		const api = createApp();
 		api.use('*', async (c, next) => {
 			c.set('deps', deps);
@@ -493,6 +492,205 @@ describe('MCP data discovery', () => {
 			await next();
 		});
 		api.route('/', integrationBrowseRoutes);
+		return api;
+	}
+
+	it('shares Snowflake visibility and invalidates cached metadata on role changes', async () => {
+		const { deps, project, call, integrations, browseFetch } = await setupDiscovery();
+		const config = {
+			account: 'org-demo',
+			user: 'service',
+			auth: { method: 'oauth', token: 'private-token' },
+			role: 'reader',
+		};
+		const entry = await integrations.create(
+			project.id,
+			{ kind: 'snowflake', name: 'snow', config },
+			mcpPrincipal.id,
+		);
+		const integration = entry.id;
+		const namespace = ['Sales.DB', 'PUBLIC'];
+		const table = 'Item "Details"';
+		const columns = [{ name: 'Unit Price', datatype: 'NUMBER(10,2)', nullable: false }];
+		browseFetch.mockImplementation(async (url, init) => {
+			const path = new URL(url).pathname;
+			const resources: Record<string, unknown> = {
+				databases: [{ name: namespace[0] }],
+				schemas: [{ name: namespace[1] }],
+				tables: [{ name: table }],
+			};
+			const reader = init?.headers?.['X-Snowflake-Role'] === 'READER';
+			const listing = resources[path.split('/').at(-1)!];
+			const denied = !reader && !listing;
+			const body = reader ? (listing ?? { name: table, columns }) : [];
+			return {
+				ok: !denied,
+				status: denied ? 422 : 200,
+				headers: { 'content-type': 'application/json' },
+				json: async () => body,
+			};
+		});
+		const api = browseApi(deps);
+		const path = `/projects/${project.id}/integrations/${integration}/browse`;
+		async function compare(
+			route: string,
+			tool: string,
+			args: Record<string, string | string[]> = {},
+		) {
+			const query = new URLSearchParams();
+			for (const [key, value] of Object.entries(args))
+				query.set(key, Array.isArray(value) ? value.join('\u001f') : value);
+			const response = await api.request(`${path}/${route}?${query}`);
+			expect(response.status).toBe(200);
+			const { data } = (await response.json()) as { data: unknown };
+			expect((await call(tool, { integration, ...args })).structuredContent).toEqual(data);
+			expect(JSON.stringify(data)).not.toContain(config.auth.token);
+			return data;
+		}
+		expect((await integrations.browseCapability(project.id, integration)).surfaces).toEqual({
+			tables: { available: true, preview: false },
+		});
+		expect(await compare('namespaces', 'list_namespaces')).toEqual({
+			items: [[namespace[0]]],
+			next_cursor: null,
+		});
+		expect(
+			await compare('namespaces', 'list_namespaces', { parent: [namespace[0]] }),
+		).toMatchObject({ items: [namespace] });
+		expect(await compare('tables', 'list_tables', { namespace })).toMatchObject({ items: [table] });
+		expect(await compare('schema', 'get_table_schema', { namespace, table })).toMatchObject({
+			columns: [{ name: 'Unit Price', type: 'NUMBER(10,2)', nullable: false }],
+			snippet: expect.stringContaining('consume credits'),
+		});
+		await integrations.update(
+			project.id,
+			integration,
+			{ config: { ...config, role: 'restricted' } },
+			mcpPrincipal.id,
+		);
+		expect(await compare('namespaces', 'list_namespaces')).toEqual({
+			items: [],
+			next_cursor: null,
+		});
+		expect(await compare('tables', 'list_tables', { namespace })).toEqual({
+			items: [],
+			next_cursor: null,
+		});
+		expect(await call('get_table_schema', { integration, namespace, table })).toMatchObject({
+			isError: true,
+			structuredContent: { code: 'FORBIDDEN' },
+		});
+		expect(browseFetch).toHaveBeenCalledTimes(7);
+	});
+
+	it('invalidates only the denied listing across Data and MCP page sizes and cursors', async () => {
+		const { deps, project, catalog, call, listTables } = await setupDiscovery();
+		const api = browseApi(deps);
+		api.onError((error, c) => {
+			if (error instanceof ForbiddenError) return c.body(null, 403);
+			throw error;
+		});
+		const namespace = ['Sales.DB', 'PUBLIC'];
+		const pages = [
+			{ namespace, limit: 10 },
+			{ namespace, limit: 10, cursor: 'table-next' },
+		];
+		const sibling = { namespace: ['Sales', 'DB.PUBLIC'], limit: 10 };
+		const visible = { structuredContent: { items: ['orders'] } };
+		for (const page of [...pages, sibling]) {
+			expect(await call('list_tables', page)).toMatchObject(visible);
+		}
+		const url = `/projects/${project.id}/integrations/${catalog.id}/browse/tables?namespace=Sales.DB%1FPUBLIC`;
+		expect((await api.request(`${url}&limit=10`)).status).toBe(200);
+		expect(listTables).toHaveBeenCalledTimes(3);
+		listTables.mockRejectedValue(new ForbiddenError());
+		expect((await api.request(`${url}&fresh=true`)).status).toBe(403);
+		for (const page of pages) {
+			expect(await call('list_tables', page)).toMatchObject({
+				isError: true,
+				structuredContent: { code: 'FORBIDDEN' },
+			});
+		}
+		expect(await call('list_tables', sibling)).toMatchObject(visible);
+	});
+
+	it.each(['success', 'denial'])(
+		'ignores a late %s from before a listing was revoked',
+		async (outcome) => {
+			const { call, listNamespaces } = await setupDiscovery();
+			const started = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			listNamespaces.mockImplementationOnce(async () => {
+				started.resolve();
+				await release.promise;
+				if (outcome === 'denial') throw new ForbiddenError();
+				return { items: [['private']], next_cursor: null };
+			});
+			const page = { limit: 2, cursor: 'old-page' };
+			const pending = call('list_namespaces', page);
+			await started.promise;
+			listNamespaces.mockRejectedValueOnce(new ForbiddenError());
+			expect(await call('list_namespaces')).toMatchObject({
+				isError: true,
+				structuredContent: { code: 'FORBIDDEN' },
+			});
+			listNamespaces.mockResolvedValue({ items: [['public']], next_cursor: null });
+			const visible = { structuredContent: { items: [['public']] } };
+			expect(await call('list_namespaces', page)).toMatchObject(visible);
+			release.resolve();
+			expect(await pending).toMatchObject({
+				isError: true,
+				structuredContent: { code: 'FORBIDDEN' },
+			});
+			expect(await call('list_namespaces', page)).toMatchObject(visible);
+			expect(listNamespaces).toHaveBeenCalledTimes(3);
+		},
+	);
+
+	it('isolates denied listings by user', async () => {
+		const { deps, project, catalog, call, listNamespaces } = await setupDiscovery();
+		const editor = { ...mcpPrincipal, id: UserId.parse('editor'), email: 'editor@example.com' };
+		await deps.services.projects.addMember(
+			project.id,
+			{ user_id: editor.id },
+			'editor',
+			mcpPrincipal.id,
+		);
+		const client = await connectMcpClient(deps, editor);
+		const list = () =>
+			client.callTool({
+				name: 'list_namespaces',
+				arguments: { project: project.id, integration: catalog.id, limit: 10 },
+			});
+		const visible = { structuredContent: { next_cursor: 'ns-next' } };
+		expect(await list()).toMatchObject(visible);
+		expect(await call('list_namespaces', { limit: 10 })).toMatchObject(visible);
+		listNamespaces.mockRejectedValue(new ForbiddenError());
+		expect(await call('list_namespaces')).toMatchObject({
+			isError: true,
+			structuredContent: { code: 'FORBIDDEN' },
+		});
+		expect(await list()).toMatchObject(visible);
+		expect(listNamespaces).toHaveBeenCalledTimes(3);
+	});
+
+	it('keeps other cached pages on a transient listing failure', async () => {
+		const { call, listNamespaces } = await setupDiscovery();
+		await call('list_namespaces', { limit: 10 });
+		listNamespaces.mockRejectedValue(new UnavailableError());
+		expect(await call('list_namespaces', { cursor: 'later' })).toMatchObject({
+			isError: true,
+			structuredContent: { code: 'SERVICE_UNAVAILABLE' },
+		});
+		expect(await call('list_namespaces', { limit: 10 })).toMatchObject({
+			structuredContent: { next_cursor: 'ns-next' },
+		});
+		expect(listNamespaces).toHaveBeenCalledTimes(2);
+	});
+
+	it('shares metadata cache and browse budget with HTTP routes', async () => {
+		const { deps, project, catalog, call, listNamespaces } = await setupDiscovery();
+		const api = browseApi(deps);
 		const path = `/projects/${project.id}/integrations/${catalog.id}/browse/namespaces`;
 		expect((await api.request(path)).status).toBe(200);
 		await call('list_namespaces');

@@ -37,7 +37,7 @@ export async function waitForSqlEditor() {
 	return document.querySelector<HTMLElement>('.cm-content');
 }
 
-const icebergKind: IntegrationKind = {
+export const icebergKind: IntegrationKind = {
 	kind: 'iceberg_rest',
 	title: 'Iceberg REST Catalog',
 	description: 'REST catalog',

@@ -1,6 +1,8 @@
 import { capabilityAction, integrationCapabilities } from './capabilities';
 import { deploymentState } from '../requestMemo';
 import {
+	BoundedLruMap,
+	ForbiddenError,
 	LazyMap,
 	MAX_DATA_QUERY_SQL_BYTES,
 	NotFoundError,
@@ -290,6 +292,9 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 	// the shared load: an exhausted user 429s alone (never poisoning the shared
 	// promise for others), and piggybacking on someone else's load is not free.
 	charge();
+	// A fresh catalog lookup may discover revoked access. Do not fall back to the old entry.
+	if (fresh && (operation === 'namespaces' || operation === 'tables' || operation === 'schema'))
+		cache.delete(key);
 	const coalesced = !fresh && cache.hasPending(key);
 	record(coalesced ? 'coalesced' : fresh ? 'refresh' : 'miss');
 	const loaded = await cache.getOrLoad(
@@ -310,11 +315,12 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 interface BrowseCacheOptions<K extends keyof BrowseResults> {
 	operation: K;
 	key: unknown[];
+	page?: Pick<BrowsePage, 'limit' | 'cursor'>;
 	ttlMs: number;
 	fresh?: boolean;
 }
 
-function browseEndpoint<K extends keyof BrowseResults>(
+async function browseEndpoint<K extends keyof BrowseResults>(
 	options: BrowseCacheOptions<K> & {
 		deps: ApiDeps;
 		pid: ProjectId;
@@ -326,24 +332,47 @@ function browseEndpoint<K extends keyof BrowseResults>(
 		observation?: { metrics: ApiDeps['metrics']; operation: string };
 	},
 ): Promise<BrowseResults[K]> {
-	return cachedBrowse(
-		integrationBrowseState(options.deps).cache,
+	const state = integrationBrowseState(options.deps);
+	const scope = JSON.stringify([
+		options.pid,
+		options.iid,
+		options.user.id,
+		options.user.email,
+		options.stateToken,
 		options.operation,
-		JSON.stringify([
-			options.pid,
-			options.iid,
-			options.user.id,
-			options.user.email,
-			options.stateToken,
-			options.operation,
-			...options.key,
-		]),
+		...options.key,
+	]);
+	// Retiring the listing ID invalidates all page sizes and cursors at once.
+	// IDs must not be reused when a scope falls out of the bounded index.
+	const page = options.page;
+	const id = page && (state.listings.get(scope) ?? ++state.nextListingId);
+	const key = page ? JSON.stringify([id, page.limit, page.cursor]) : scope;
+	const charge = () => {
+		assertIntegrationBudget(options.deps, options.budget ?? 'browse', options.user.id);
+		if (id !== undefined) state.listings.set(scope, id);
+	};
+	const result = await cachedBrowse(
+		state.cache,
+		options.operation,
+		key,
 		options.ttlMs,
 		options.fresh ?? false,
-		() => assertIntegrationBudget(options.deps, options.budget ?? 'browse', options.user.id),
+		charge,
 		options.load,
 		options.observation,
-	);
+	).catch((error: unknown) => {
+		if (
+			id !== undefined &&
+			(error instanceof ForbiddenError || error instanceof NotFoundError) &&
+			state.listings.peek(scope) === id
+		) {
+			state.listings.delete(scope);
+		}
+		throw error;
+	});
+	// A page started before a denial may complete after access has been restored.
+	if (id !== undefined && state.listings.peek(scope) !== id) throw new ForbiddenError();
+	return result;
 }
 
 const BUDGET_WINDOW_MS = 60_000;
@@ -377,12 +406,16 @@ function createIntegrationBudgets(): Record<IntegrationBudgetName, SlidingWindow
 
 interface IntegrationBrowseState {
 	cache: BrowseCache;
+	listings: BoundedLruMap<string, number>;
+	nextListingId: number;
 	budgets: Record<IntegrationBudgetName, SlidingWindowBudget<string>>;
 }
 
 const integrationBrowseState = deploymentState(
 	(): IntegrationBrowseState => ({
 		cache: new LazyMap({ maxSize: BROWSE_CACHE_MAX_ENTRIES }),
+		listings: new BoundedLruMap(BROWSE_CACHE_MAX_ENTRIES),
+		nextListingId: 0,
 		budgets: createIntegrationBudgets(),
 	}),
 );
@@ -477,7 +510,8 @@ export async function listIntegrationNamespaces(
 	};
 	return browseCatalogMetadata(context, {
 		operation: 'namespaces',
-		key: [limit, cursor, parent],
+		key: [parent],
+		page: { limit, cursor },
 		ttlMs: BROWSE_LIST_TTL_MS,
 		fresh,
 		load: (integrations) => integrations.browseNamespaces(pid, iid, browseRequest),
@@ -497,7 +531,8 @@ export async function listIntegrationTables(
 	};
 	return browseCatalogMetadata(context, {
 		operation: 'tables',
-		key: [namespace, limit, cursor],
+		key: [namespace],
+		page: { limit, cursor },
 		ttlMs: BROWSE_LIST_TTL_MS,
 		fresh,
 		load: (integrations) => integrations.browseTables(pid, iid, namespace, browseRequest),

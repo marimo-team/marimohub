@@ -3934,7 +3934,7 @@ describe('testConnection goes through the injected probe only', () => {
 		{ auth: { method: 'oauth', token: 'token\r\nInjected: header' } },
 		{ account: 'org-account.snowflakecomputing.com' },
 		{ role: 'reader\r\nX-Snowflake-Warehouse: compute' },
-		{ database: '"MixedCase"' },
+		{ database: '"MixedCase' },
 	])(
 		'snowflake: unsupported test settings stay local and render in notebooks (%#)',
 		async (overrides) => {

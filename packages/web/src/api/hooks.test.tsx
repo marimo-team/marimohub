@@ -1103,6 +1103,8 @@ describe('useEditorSessionQuery', () => {
 	});
 });
 
+const catalogEntry = { id: 'int-1', current_version: 1, updated_at: '2026-01-01T00:00:00Z' };
+
 describe('browse request cancellation', () => {
 	it('forwards the query signal when a browse view unmounts', async () => {
 		let requestSignal: AbortSignal | undefined;
@@ -1114,9 +1116,12 @@ describe('browse request cancellation', () => {
 				);
 			});
 		});
-		const { unmount } = renderHookWithClient(() => useBrowseTablesQuery(PID, 'int-1', ['sales']), {
-			toaster: false,
-		});
+		const { unmount } = renderHookWithClient(
+			() => useBrowseTablesQuery(PID, catalogEntry, ['sales']),
+			{
+				toaster: false,
+			},
+		);
 		await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
 		unmount();
@@ -1184,20 +1189,20 @@ describe('refreshBrowseQueries', () => {
 	it('freshly refetches mounted queries, drops unmounted ones, then clears the flag', async () => {
 		const fetchMock = stubFetch(async () => jsonOk({ items: ['orders'], next_cursor: null }));
 		const { result, client } = renderHookWithClient(
-			() => useBrowseTablesQuery(PID, 'int-1', ['sales']),
+			() => useBrowseTablesQuery(PID, catalogEntry, ['sales']),
 			{ toaster: false },
 		);
 		await waitFor(() => expect(result.current.data).toBeDefined());
 
 		// A result whose component has unmounted (a collapsed tree node).
-		client.setQueryData(browseKeys.schema(PID, 'int-1', ['sales'], 'orders'), { columns: [] });
+		client.setQueryData(browseKeys.schema(PID, catalogEntry, ['sales'], 'orders'), { columns: [] });
 
 		fetchMock.mockClear();
 		await refreshBrowseQueries(client);
 
 		expect(urlsOf(fetchMock).some((url) => url.includes('fresh=true'))).toBe(true);
 		expect(
-			client.getQueryState(browseKeys.schema(PID, 'int-1', ['sales'], 'orders')),
+			client.getQueryState(browseKeys.schema(PID, catalogEntry, ['sales'], 'orders')),
 		).toBeUndefined();
 
 		// The bypass flag must not leak past the round.
@@ -1222,7 +1227,7 @@ describe('refreshBrowseQueries budget', () => {
 				: jsonOk({ items: ['refunds'], next_cursor: null });
 		});
 		const { result, client } = renderHookWithClient(
-			() => useBrowseTablesQuery(PID, 'int-1', ['sales']),
+			() => useBrowseTablesQuery(PID, catalogEntry, ['sales']),
 			{ toaster: false },
 		);
 		await waitFor(() => expect(result.current.hasNextPage).toBe(true));
@@ -1241,7 +1246,7 @@ describe('refreshBrowseQueries budget', () => {
 	it('the rolling window stops adding fresh at 30 page fetches, then replenishes', async () => {
 		const fetchMock = stubFetch(async () => jsonOk({ items: ['orders'], next_cursor: null }));
 		const { result, client } = renderHookWithClient(
-			() => useBrowseTablesQuery(PID, 'int-1', ['sales']),
+			() => useBrowseTablesQuery(PID, catalogEntry, ['sales']),
 			{ toaster: false },
 		);
 		await waitFor(() => expect(result.current.data).toBeDefined());
@@ -1274,7 +1279,7 @@ describe('refreshBrowseQueries budget', () => {
 		const { result, client } = renderHookWithClient(
 			() => ({
 				capability: useBrowseCapabilityQuery(PID, 'int-1'),
-				tables: useBrowseTablesQuery(PID, 'int-1', ['sales']),
+				tables: useBrowseTablesQuery(PID, catalogEntry, ['sales']),
 			}),
 			{ toaster: false },
 		);
