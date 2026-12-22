@@ -1,4 +1,4 @@
-import { agentContextConfig } from './kinds/agentContext';
+import { agentContext, agentContextConfig } from './kinds/agentContext';
 import { chatTraceConfig, traceDestination } from './kinds/chatTraces';
 import { mcpServerConfig } from './kinds/mcpServer';
 import { hasInheritedSettings } from '../../ports/integrations';
@@ -158,7 +158,7 @@ import {
 	sealConfig,
 	validateStoredConfig,
 } from './secretFields';
-import { maskHistoricalSecrets, prepareRevision } from './revision';
+import { maskHistoricalSecrets, prepareRevision, skillIndex } from './revision';
 import type { StoredSecretValue } from './secretFields';
 import type { IntegrationDefinition } from './sdk';
 import type {
@@ -1241,9 +1241,7 @@ class ScopedIntegrationsStore {
 	): Promise<IntegrationVersionPage> {
 		const head = await this.getHead(scope, id);
 		const integrationPaths = scope.integration(id);
-		if (page.includeSkills && head.kind !== 'agent_context') {
-			throw new BadRequestError('Skill history requires an Agent context integration.');
-		}
+		const indexSkills = page.canManage && head.kind === 'agent_context';
 		const after = decodeVersionCursor(page.cursor);
 		// `current_version` only ever grows, so every cursor this store mints is at
 		// or below the head it is read against; one above it is forged (or belongs
@@ -1253,7 +1251,8 @@ class ScopedIntegrationsStore {
 		if (after !== undefined && after > head.current_version) {
 			throw new BadRequestError('Invalid pagination cursor');
 		}
-		const limit = Math.max(page.limit, 1);
+		// Bound validation and hashing work for integrations with large supporting files.
+		const limit = Math.max(indexSkills ? Math.min(page.limit, 20) : page.limit, 1);
 		// Version numbers are dense and monotonic (1…current_version, see
 		// `appendVersion`), so the page's KEYS are computed from the head or the
 		// cursor and only those records are read. History is append-only and
@@ -1276,18 +1275,21 @@ class ScopedIntegrationsStore {
 					if (!body) return null;
 					const record = await readStored(IntegrationVersionRecordSchema, body, key);
 					this.assertVersionIdentity(head, version, record, key);
-					const skills =
-						page.includeSkills && record.schema_version === CURRENT_INTEGRATION_CONFIG_VERSION
-							? agentContextConfig.shape.skills.safeParse(record.config.skills)
-							: undefined;
-					return {
-						...(skills?.success ? { skills: skills.data ?? [] } : {}),
+					const item: IntegrationVersionMeta = {
 						version: record.version,
 						kind_schema_version: record.kind_schema_version,
 						created_by: record.created_by,
 						created_at: record.created_at,
 						...(record.change_note ? { change_note: record.change_note } : {}),
 					};
+					if (indexSkills) {
+						item.skill_index =
+							record.schema_version === CURRENT_INTEGRATION_CONFIG_VERSION &&
+							record.kind_schema_version === agentContext.schemaVersion
+								? await skillIndex(record.config.skills)
+								: null;
+					}
+					return item;
 				},
 			);
 			for (const record of records) if (record !== null) items.push(record);

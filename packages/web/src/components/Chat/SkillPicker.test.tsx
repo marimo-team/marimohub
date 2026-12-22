@@ -623,7 +623,7 @@ function managementSetup(
 		save?: () => Response | Promise<Response>;
 		afterSave?: () => Response;
 		detail?: { instructions: string; skills: Skill[]; allow_skill_updates_from_chat?: boolean };
-		versions?: () => Response;
+		versions?: (url: string) => Response;
 		entries?: (typeof entry)[];
 		catalog?: ChatSkillSummary[];
 		version?: number;
@@ -672,7 +672,8 @@ function managementSetup(
 			if (request.url.includes('/kinds')) return jsonOk([kind]);
 			if (request.url.endsWith('/inherited-settings'))
 				return jsonOk({ kind: 'agent_context', skills: [] });
-			if (request.url.includes('/versions') && options.versions) return options.versions();
+			if (request.url.includes('/versions') && options.versions)
+				return options.versions(request.url);
 			if (request.url.endsWith('/0'))
 				return jsonOk({
 					...entry,
@@ -858,22 +859,28 @@ it('requires reselection after restoring only a supporting file from Chat histor
 		catalog: [current],
 		detail,
 		version: 2,
-		versions: () =>
-			jsonOk({
-				items: [bundledSkill, before].map((skill, index) => ({
-					version: 2 - index,
-					skills: [skill],
-					created_by: 'alex',
-					created_at: entry.updated_at,
-				})),
-				next_cursor: null,
-			}),
+		versions: (url) =>
+			url.endsWith('/versions/1')
+				? jsonOk(
+						{ current_version: 2, updated_at: entry.updated_at, selected: { skills: [before] } },
+						{ headers: { etag: '"comparison"' } },
+					)
+				: jsonOk({
+						items: [bundledSkill, before].map((skill, index) => ({
+							version: 2 - index,
+							skill_index: [{ name: skill.name, digest: String(index) }],
+							created_by: 'alex',
+							created_at: entry.updated_at,
+						})),
+						next_cursor: null,
+					}),
 		save: () => jsonOk({ ...entry, current_version: 3 }),
 		afterSave: () => jsonOk({ skills: [{ ...current, revision: '3' }] }),
 	});
 	await pinFirst(user);
 	await editFirst(user);
 	await user.click(await button('History'));
+	await user.click(await screen.findByRole('button', { name: /v2 · Edited/ }));
 	expect(await screen.findByText('SKILL.md is unchanged.')).toBeVisible();
 	await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
 	await user.click(await button('Preview restore'));

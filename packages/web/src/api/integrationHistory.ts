@@ -1,19 +1,24 @@
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import type { operations } from '@marimo-hub/client';
-import { apiClient, apiData, apiDataWithResponse } from './client';
+import { apiClient, apiData, apiDataWithResponse, ApiRequestError } from './client';
 import { integrationsListKey, useIntegrationMutation } from './hooks';
 import type { IntegrationsScope } from './hooks';
 
-export function useIntegrationComparison(
+export function lostHistoryAccess(error: unknown) {
+	return error instanceof ApiRequestError && [401, 403, 404].includes(error.status ?? 0);
+}
+
+export function integrationComparisonOptions(
 	scope: IntegrationsScope,
 	iid: string,
 	version: number,
 	etag: string,
 ) {
-	return useQuery({
+	return queryOptions({
 		queryKey: [...integrationsListKey(scope), 'comparison', iid, version, etag],
 		gcTime: 0,
 		retry: false,
+		refetchOnWindowFocus: 'always',
 		refetchOnMount: 'always',
 		queryFn: async ({ signal }) => {
 			const { data, response } = await apiDataWithResponse(
@@ -32,6 +37,15 @@ export function useIntegrationComparison(
 			return { ...data, comparisonTag };
 		},
 	});
+}
+
+export function useIntegrationComparison(
+	scope: IntegrationsScope,
+	iid: string,
+	version: number,
+	etag: string,
+) {
+	return useQuery(integrationComparisonOptions(scope, iid, version, etag));
 }
 
 export type CredentialChoices =

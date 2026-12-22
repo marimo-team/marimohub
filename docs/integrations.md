@@ -1729,27 +1729,28 @@ your edits in the draft. Saving applies all edits to the integration together.
 
 ### Restore one skill
 
-Project managers restore project skills. Super admins restore inherited skills
-in **Org defaults**. For an org default, review **Project impact** first.
-**History** stays disabled while the preview loads, if the scan fails or if a
-partial scan covers no projects. During a refresh, your selected revision stays
-open and **Restore skill** waits for the check to succeed.
+Project managers can restore project skills. Super admins restore inherited
+skills in **Org defaults** after reviewing **Project impact**. For org defaults,
+**History** requires a complete scan or a partial scan covering at least one
+project.
 
-1. Save or discard draft edits, then open **History** from the skill list or
-   an individual skill.
-2. Select a version to see the diff, timestamp, and author when known.
-   Choose **Load older versions** to find earlier changes.
-3. Select **Preview restore** to review `SKILL.md` and its supporting files.
-   **Restore skill** saves a new integration version immediately. Other skills,
-   instructions, and settings stay unchanged.
+1. Save or discard your drafts. Open **History** from the skill list or an
+   individual skill.
+2. Select a change to load its diff. Choose **Load older versions** for earlier
+   changes. If history has a gap or the preceding revision is incompatible,
+   **Snapshot** shows the saved files without a diff or author.
+3. Choose **Preview restore** to review `SKILL.md` and its supporting files.
+   **Restore skill** saves a new integration version. Other skills and settings
+   stay unchanged.
 
-History follows exact names. To recreate a removed or renamed skill, choose
-its old name and a version before removal. Any renamed copy stays in place.
-If another skill uses that name or missing versions prevent checking for
-reuse, copy the content into a **New skill** with a unique name.
+History follows exact names. To recreate a removed or renamed skill, select
+its old name and a version before removal. The renamed copy stays in place.
+If the name was reused or a gap prevents checking for reuse, rename the
+current skill first.
 
-If someone edits the integration first, reopen it to review the latest changes.
-Losing access closes the preview and hides the history.
+When you return to the tab, **Restore skill** waits for history and access
+checks. If the integration changed, reopen the editor. Losing access hides
+the history.
 
 ### Import skills
 
@@ -1889,8 +1890,15 @@ returns HTTP 412. Reload the integration and review the changes before retrying.
 Renaming, enabling or disabling an integration changes its ETag even when the
 configuration version stays the same.
 
-`GET …/integrations/{iid}/versions` lists revision metadata. For Agent context,
-managers can add `?include_skills=true` to read up to four skill snapshots per page.
+`GET …/integrations/{iid}/versions` returns metadata only. For **Agent context**,
+managers receive up to 20 revisions per page. Each `skill_index` lists names
+and digests covering `SKILL.md` and supporting files. An empty array means no
+skills were saved. A `null` index means the metadata is unavailable. Other
+callers receive no index.
+
+A single-skill restore uses `PATCH` with the integration’s ETag. Its version
+note identifies the source revision and omits the skill name. Anyone who can
+list revisions can read notes, including names in earlier notes.
 
 `GET …/integrations/{iid}/versions/{version}` returns the comparison ETag in
 the response header and in `data.etag`. Send it unchanged as `If-Match` to

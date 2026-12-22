@@ -508,9 +508,19 @@ it('materializes only references and assets from the active revision in both age
 			(file) => file.relativeTo === 'home',
 		),
 	).toHaveLength(2);
-	const history = await project.listVersions(pid, entry.id, { limit: 4, includeSkills: true });
-	expect(history.items.map((item) => item.skills)).toEqual([
-		[{ name: 'demo', content: 'demo' }],
-		[skill],
-	]);
+	const comparison = await project.compareVersion(pid, entry.id, 1);
+	expect(comparison.selected.skills).toEqual([skill]);
+	expect(comparison.current.skills).toEqual([{ name: 'demo', content: 'demo' }]);
+	const save = (files: typeof skill.files) =>
+		project.update(pid, entry.id, { config: { skills: [{ ...skill, files }] } }, actor);
+	await save([...files].reverse());
+	await save([{ ...files[0], base64: btoa('changed') }, ...files.slice(1)]);
+	const history = await project.listVersions(pid, entry.id, { limit: 4, canManage: true });
+	const [edited, reordered, removed, original] = history.items.map(
+		(item) => item.skill_index?.[0].digest,
+	);
+	expect(original).toMatch(/^[0-9a-f]{64}$/);
+	expect(reordered).toBe(original);
+	expect(edited).not.toBe(original);
+	expect(removed).not.toBe(original);
 });

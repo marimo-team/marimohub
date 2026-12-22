@@ -375,12 +375,12 @@ it.each(['project', 'org'] as const)(
 		);
 		deps.deploymentSkills.push({ ...deployed, name });
 		const history = await expectOk(
-			await write('GET', `${url}/versions?include_skills=true`),
-			`integrations.${scope}.versions`,
+			await write('GET', `${url}/versions/1`),
+			`integrations.${scope}.compare`,
 		);
 		const body = {
-			config: { skills: history.items[1].skills },
-			change_note: `Restored skill ${name} from v1`,
+			config: { skills: history.selected.skills },
+			change_note: 'Restored skill from v1',
 		};
 		const headers = { 'if-match': JSON.stringify(removed.updated_at) };
 		if (scope === 'org') await expectError(await request('PATCH', url, body, headers), 403);
@@ -826,10 +826,11 @@ it('publishes requirements without file data and deletes bundled version history
 	expect(JSON.stringify(summary)).not.toContain(files[0].path);
 	expect((await save([local])).status).toBe(200);
 	const history = await expectOk(
-		await request('GET', `${url}/versions?include_skills=true`),
-		'integrations.project.versions',
+		await request('GET', `${url}/versions/2`),
+		'integrations.project.compare',
 	);
-	expect(history.items.map((item) => item.skills)).toEqual([[local], [skill], [local]]);
+	expect(history.current.skills).toEqual([local]);
+	expect(history.selected.skills).toEqual([skill]);
 	expect((await request('DELETE', url)).ok).toBe(true);
 	expect(
 		(await bucket.list({ prefix: paths.project(pid).integration(own.id).base })).objects,

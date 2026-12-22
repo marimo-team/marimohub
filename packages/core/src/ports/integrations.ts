@@ -1,4 +1,3 @@
-import type { SkillBundle } from '../services/integrations/skillBundle';
 import type { PersonalOAuthProfiles } from '../services/integrations/personalOAuth';
 import type { TempS3Creds } from './credentialBroker';
 import type { IntegrationId, RunId, SessionId, UserId } from '../ids';
@@ -307,7 +306,7 @@ export type RestoreCredentials = Record<
 >;
 
 export interface IntegrationVersionMeta {
-	skills?: SkillBundle[];
+	skill_index?: { name: string; digest: string }[] | null;
 	version: number;
 	kind_schema_version: number;
 	created_by: UserId;
@@ -321,7 +320,7 @@ export interface IntegrationVersionMeta {
  * (unbounded, append-only) history.
  */
 export interface IntegrationVersionPageRequest {
-	includeSkills?: boolean;
+	canManage?: boolean;
 	/** Max records to return; callers apply their own default and ceiling. */
 	limit: number;
 	/** Opaque `next_cursor` from the previous page. */

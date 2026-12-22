@@ -2421,7 +2421,7 @@ export interface paths {
 			path?: never;
 			cookie?: never;
 		};
-		/** List an integration's config versions (metadata by default) */
+		/** List an integration's config versions (metadata only) */
 		get: operations['integrations.project.versions'];
 		put?: never;
 		post?: never;
@@ -5908,15 +5908,13 @@ export interface components {
 		IntegrationVersion: {
 			version: number;
 			kind_schema_version: number;
-			/** @description An empty array means no skills. Omitted if the snapshot is unavailable or was not requested. */
-			skills?: {
-				name: string;
-				content: string;
-				files?: {
-					path: string;
-					base64: string;
-				}[];
-			}[];
+			/** @description Agent context managers only. Names and content digests including supporting files. Empty when no skills were saved, null for unavailable metadata. */
+			skill_index?:
+				| {
+						name: string;
+						digest: string;
+				  }[]
+				| null;
 			created_by: string;
 			/** Format: date-time */
 			created_at: string;
@@ -24913,8 +24911,6 @@ export interface operations {
 			query?: {
 				limit?: number;
 				cursor?: string;
-				/** @description Include Agent context skill snapshots (managers only, up to four versions per page). */
-				include_skills?: 'true';
 			};
 			header?: never;
 			path: {
@@ -28910,8 +28906,6 @@ export interface operations {
 			query?: {
 				limit?: number;
 				cursor?: string;
-				/** @description Include Agent context skill snapshots (managers only, up to four versions per page). */
-				include_skills?: 'true';
 			};
 			header?: never;
 			path: {
