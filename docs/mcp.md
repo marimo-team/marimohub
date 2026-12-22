@@ -282,34 +282,44 @@ These read-only tools work in MCP clients and [project chat](./ai.md#project-cha
 They run the same authorization checks and row, byte, and time limits as the REST data browser.
 `run_query` writes the same audit event as REST SQL.
 
-| Tool                         | Purpose                                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------ |
-| `list_integrations`          | List project and inherited organization integrations without credentials or configuration. |
-| `list_namespaces`            | List namespaces, optionally under a parent.                                                |
-| `list_tables`                | List tables in a namespace.                                                                |
-| `get_table_schema`           | Read columns, types, partitioning, and an available loading snippet.                       |
-| `preview_table`              | Read a bounded row sample. Can start temporary compute.                                    |
-| `run_query`                  | Run bounded read-only SQL.                                                                 |
-| `search_tables`              | Search table names and report incomplete coverage.                                         |
-| `profile_table`              | Count nulls and distinct primitive values in a sample.                                     |
-| `find_notebooks_using_table` | Find indexed code candidates. Integration bindings remain unverified.                      |
-| `list_object_buckets`        | List accessible buckets or containers.                                                     |
-| `list_objects`               | List objects and prefixes at one directory level.                                          |
-| `get_object_metadata`        | Read metadata, tags, and an available loading snippet.                                     |
-| `preview_object`             | Preview text or rows, or describe an image.                                                |
+| Tool                           | Purpose                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `list_integrations`            | List project and inherited organization integrations without credentials or configuration. |
+| `get_integration_capabilities` | Check one connection against current permissions, deployment settings and authentication.  |
+| `list_namespaces`              | List namespaces, optionally under a parent.                                                |
+| `list_tables`                  | List tables in a namespace.                                                                |
+| `get_table_schema`             | Read columns, types, partitioning, and an available loading snippet.                       |
+| `preview_table`                | Read a bounded row sample. Can start temporary compute.                                    |
+| `run_query`                    | Run bounded read-only SQL.                                                                 |
+| `search_tables`                | Search table names and report incomplete coverage.                                         |
+| `profile_table`                | Count nulls and distinct primitive values in a sample.                                     |
+| `find_notebooks_using_table`   | Find indexed code candidates. Integration bindings remain unverified.                      |
+| `list_object_buckets`          | List accessible buckets or containers.                                                     |
+| `list_objects`                 | List objects and prefixes at one directory level.                                          |
+| `get_object_metadata`          | Read metadata, tags, and an available loading snippet.                                     |
+| `preview_object`               | Preview text or rows, or describe an image.                                                |
 
-`list_integrations` requires `integration.read`. SQL requires `integration.manage` (manager or above).
-Other tools require `integration.use` (editor or above). Token grants must permit the action in the selected project.
+`list_integrations` requires `integration.read` (viewer or above). It returns
+[connection capabilities](./integrations.md#check-connection-capabilities) without
+contacting providers. When `next_action` is `check_connection`, call
+`get_integration_capabilities` for that connection. The matrix also covers hub
+actions outside MCP, such as object uploads.
 
-Except for integration listing, these tools require the [data browser](./integrations.md#browse-data).
-Table previews and profiles require the preview feature. SQL, object tools, and notebook discovery require their respective query, object-browser, and search features.
-Disabled tool families are absent from `tools/list`. Each integration must also support the operation.
+`run_query` requires `integration.manage` (manager or above). That grant also
+allows a SQL-only capability check. Other live checks and previews require
+`integration.use` (editor or above). You can use these tools on a known
+connection without `integration.read`. Token grants must cover the project and
+action. Except for listing integrations, discovery requires the
+[data browser](./integrations.md#browse-data). Disabled tools are absent from `tools/list`.
 
-All tools accept a project ID or exact name. Other than `list_integrations`, they also accept an integration ID or exact name.
-Integration listing marks disabled and shadowed entries, which cannot be browsed. Names resolve to the unshadowed entry.
+Pass a project ID or exact name. All tools except `list_integrations` also take an
+integration ID or exact name. Names resolve to the unshadowed entry. Disabled
+and shadowed entries appear in lists but cannot be browsed.
 Namespaces are arrays such as `["sales", "eu.central"]`. Dots within each part remain intact.
 
-Paged lists return `items` and `next_cursor`. To continue, pass `next_cursor` as `cursor` with the same filters.
+Paged lists return `items` and `next_cursor`. To continue, pass `next_cursor` as
+`cursor` with the same filters. Project chat limits `list_integrations` to 10
+connections per page to keep the full capability matrix and cursor together.
 
 | Input                                          | Default | Maximum  |
 | ---------------------------------------------- | ------- | -------- |

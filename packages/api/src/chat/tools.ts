@@ -124,18 +124,22 @@ const LimitSchema = z.looseObject({
  * Clamp a paged tool's `limit` so boundedOutput never caps the item count; a page cut by the
  * character budget comes back without `next_cursor` instead.
  */
-function pageLimitOf(schema: Record<string, unknown>): ToolDefinition['pageLimit'] {
+function pageLimitOf(name: string, schema: Record<string, unknown>): ToolDefinition['pageLimit'] {
 	const properties = z.record(z.string(), z.unknown()).safeParse(schema.properties);
 	if (!properties.success || !('cursor' in properties.data)) return undefined;
 	const limit = LimitSchema.safeParse(properties.data.limit);
 	if (!limit.success) return undefined;
-	const max = Math.min(limit.data.maximum ?? MODEL_OUTPUT_ITEMS, MODEL_OUTPUT_ITEMS);
+	// Eight operation records per connection can exhaust the character budget before the cursor.
+	const budget = name === 'list_integrations' ? 10 : MODEL_OUTPUT_ITEMS;
+	const max = Math.min(limit.data.maximum ?? budget, budget);
 	return { default: Math.min(limit.data.default ?? max, max), max };
 }
 
-function modelSchema(schema: Record<string, unknown>): Record<string, unknown> {
+function modelSchema(
+	schema: Record<string, unknown>,
+	pageLimit: ToolDefinition['pageLimit'],
+): Record<string, unknown> {
 	const properties = z.record(z.string(), z.unknown()).safeParse(schema.properties);
-	const pageLimit = pageLimitOf(schema);
 	const visible = Object.fromEntries(
 		Object.entries(properties.success ? properties.data : {})
 			.filter(([name]) => !SCOPE_FIELDS.includes(name))
@@ -227,12 +231,15 @@ export async function openToolSession(
 		} finally {
 			await listing.disconnect();
 		}
-		const definitions: ToolDefinition[] = exposed.map((tool) => ({
-			...describeMcpTool(tool),
-			consentInput: workingBranchConsentInput(deps, principal, project.id, tool.name),
-			inputSchema: modelSchema(tool.inputSchema),
-			pageLimit: pageLimitOf(tool.inputSchema),
-		}));
+		const definitions: ToolDefinition[] = exposed.map((tool) => {
+			const pageLimit = pageLimitOf(tool.name, tool.inputSchema);
+			return {
+				...describeMcpTool(tool),
+				consentInput: workingBranchConsentInput(deps, principal, project.id, tool.name),
+				inputSchema: modelSchema(tool.inputSchema, pageLimit),
+				pageLimit,
+			};
+		});
 		const scopeFields = new Map(
 			exposed.map((tool) => [tool.name, scopeFieldsOf(tool.inputSchema)]),
 		);

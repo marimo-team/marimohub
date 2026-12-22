@@ -898,6 +898,54 @@ describe('Data browser routes', () => {
 		);
 	});
 
+	it('separates kind support from deployment, role and live connection checks', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const path = `/projects/${pid}/integrations`;
+		const bare = createTestApi({
+			bucket,
+			userId: ACTOR,
+			deps: { ...deps, dataBrowser: undefined },
+		}).request;
+		const lookup = vi.spyOn(deps.integrations, 'browseCapability');
+		const list = await expectOk(await bare('GET', path), 'integrations.project.list');
+		expect(list.items[0].capabilities).toMatchObject({
+			notebook: { status: 'available' },
+			tables: { status: 'unavailable', reason: 'browser_off', next_action: 'enable_browser' },
+		});
+		expect(lookup).not.toHaveBeenCalled();
+		const url = `${path}/${created.id}/browse`;
+		expect(await expectOk(await request('GET', url))).toMatchObject({
+			capabilities: {
+				tables: { status: 'available' },
+				table_preview: {
+					status: 'unavailable',
+					reason: 'metadata_only',
+					next_action: 'enable_full_mode',
+				},
+			},
+		});
+		const full = browserDeps(bucket, undefined, queryService([]));
+		full.dataBrowser.preview = true;
+		full.dataBrowser.query = true;
+		const manager = createTestApi({ bucket, userId: ACTOR, deps: full }).request;
+		expect(await expectOk(await manager('GET', url))).toMatchObject({
+			capabilities: { table_preview: { status: 'available' }, sql: { status: 'available' } },
+		});
+		const editor = uid('data-editor');
+		await expectOk(
+			await manager('POST', `/projects/${pid}/members`, { user_id: editor, role: 'editor' }),
+			201,
+		);
+		const asEditor = createTestApi({ bucket, userId: editor, deps: full }).request;
+		expect(await expectOk(await asEditor('GET', url))).toMatchObject({
+			capabilities: {
+				sql: { status: 'unavailable', reason: 'permission_denied', next_action: 'request_access' },
+			},
+			surfaces: { query: { available: false } },
+		});
+	});
+
 	it('reports the instance capability, with preview off', async () => {
 		const pid = await createProject();
 		const created = await createBrowsable(pid);
@@ -906,6 +954,7 @@ describe('Data browser routes', () => {
 			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
+			capabilities: expect.any(Object),
 			surfaces: {
 				tables: { available: true, preview: false },
 				query: {
@@ -930,6 +979,13 @@ describe('Data browser routes', () => {
 			'integrations.project.browse.get',
 		);
 		expect(closedCapability).toEqual({
+			capabilities: expect.objectContaining({
+				tables: {
+					status: 'unavailable',
+					reason: 'connection_restricted',
+					next_action: 'review_connection',
+				},
+			}),
 			surfaces: {
 				tables: { available: false, preview: false, reason: 'sandbox only' },
 				query: {
@@ -966,6 +1022,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('advertises S3 object and query surfaces independently', async () => {
+		deps.dataBrowser.preview = true;
 		const pid = await createProject();
 		const created = await expectOk(
 			await request('POST', `/projects/${pid}/integrations`, {
@@ -988,6 +1045,7 @@ describe('Data browser routes', () => {
 			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
+			capabilities: expect.any(Object),
 			surfaces: {
 				objects: {
 					provider: 's3',
@@ -1127,6 +1185,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('enforces object search and preview budgets independently', async () => {
+		deps.dataBrowser.preview = true;
 		const pid = await createProject();
 		const created = await createObjectStore(pid);
 		const search = `/projects/${pid}/integrations/${created.id}/browse/objects/search?bucket=lake&query=needle`;
@@ -1147,6 +1206,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('rejects operations disabled by the object capability before calling the adapter', async () => {
+		deps.dataBrowser.preview = true;
 		const pid = await createProject();
 		const created = await createObjectStore(pid);
 		vi.spyOn(objectBrowser, 'capability').mockReturnValue({
@@ -1192,6 +1252,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('previews and streams object content with audits, range headers, and safe filenames', async () => {
+		deps.dataBrowser.preview = true;
 		const pid = await createProject();
 		const created = await createObjectStore(pid);
 		const base = `/projects/${pid}/integrations/${created.id}/browse/objects`;
@@ -1249,6 +1310,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('does not run streaming downloads through response ETag middleware', async () => {
+		deps.dataBrowser.preview = true;
 		vi.spyOn(objectBrowser, 'openObject').mockResolvedValueOnce({
 			body: new ReadableStream({
 				start(controller) {
@@ -1274,6 +1336,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('rejects excess concurrent downloads and releases the permit after cancellation', async () => {
+		deps.dataBrowser.preview = true;
 		const pid = await createProject();
 		const created = await createObjectStore(pid);
 		deps.dataBrowser.objectBrowser.maxConcurrentDownloads = 1;
@@ -1291,6 +1354,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('reports download timeouts separately from downstream cancellations', async () => {
+		deps.dataBrowser.preview = true;
 		const metrics = { increment: vi.fn(), gauge: vi.fn() };
 		(deps as typeof deps & { metrics: typeof metrics }).metrics = metrics;
 		request = createTestApi({ bucket, userId: ACTOR, deps }).request;
@@ -1331,6 +1395,7 @@ describe('Data browser routes', () => {
 	});
 
 	it('rejects malformed ranges and overlong keys before opening content', async () => {
+		deps.dataBrowser.preview = true;
 		const pid = await createProject();
 		const created = await createObjectStore(pid);
 		const base = `/projects/${pid}/integrations/${created.id}/browse/objects`;
@@ -1361,6 +1426,7 @@ describe('Data browser routes', () => {
 			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
+			capabilities: expect.any(Object),
 			surfaces: {
 				tables: { available: true, preview: true },
 				query: {
@@ -2310,11 +2376,33 @@ LIMIT
 		}).request;
 		const url = `/projects/${pid}/integrations/${selected.id}/browse`;
 
+		const missing = createTestApi({
+			bucket,
+			userId: ACTOR,
+			deps: { ...browserDeps(bucket), dataBrowser: { preview: true } },
+		}).request;
+		expect(await expectOk(await missing('GET', url))).toMatchObject({
+			capabilities: {
+				table_preview: {
+					status: 'unavailable',
+					reason: 'missing_preview_runtime',
+					next_action: 'enable_preview_runtime',
+				},
+			},
+		});
 		expect(await expectOk(await full('GET', url))).toEqual({
+			capabilities: expect.objectContaining({
+				table_preview: {
+					status: 'unavailable',
+					reason: 'preview_runtime_unavailable',
+					next_action: 'retry',
+				},
+			}),
 			surfaces: { tables: { available: true, preview: false } },
 		});
 		ready = true;
 		expect(await expectOk(await full('GET', url))).toEqual({
+			capabilities: expect.objectContaining({ table_preview: { status: 'available' } }),
 			surfaces: { tables: { available: true, preview: true } },
 		});
 	});
@@ -2684,6 +2772,13 @@ LIMIT
 			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
+			capabilities: expect.objectContaining({
+				tables: {
+					status: 'unavailable',
+					reason: 'missing_adapter',
+					next_action: 'install_adapter',
+				},
+			}),
 			surfaces: {
 				tables: {
 					available: false,
@@ -2902,6 +2997,7 @@ LIMIT
 			'integrations.project.browse.get',
 		);
 		expect(capability).toEqual({
+			capabilities: expect.any(Object),
 			surfaces: {
 				tables: { available: true, preview: false },
 				query: {

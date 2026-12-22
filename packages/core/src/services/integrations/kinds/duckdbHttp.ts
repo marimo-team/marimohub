@@ -36,6 +36,7 @@ export const duckdbHttp = defineIntegration({
 	title: 'Remote DuckDB Database',
 	description: 'Query one immutable DuckDB database file over guarded HTTPS.',
 	category: 'database',
+	notebookData: false,
 	brand: { color: '#FFF000' },
 	schemaVersion: 1,
 	configSchema,

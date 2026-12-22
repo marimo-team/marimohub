@@ -1,10 +1,11 @@
+import { IntegrationCapabilitiesSchema } from '../integrations/capabilities';
 import { quoteSqlIdentifier } from '@marimo-hub/core/data-query-sql';
 import { inspectFile, fileQuerySource } from '../integrations/fileQuery';
 import {
 	requireDataBrowser,
 	resolveObjectAccess,
 	requireObjectCapability,
-	resolveAuthorizedObjectAccess,
+	getIntegrationCapabilities,
 	requireAuthorizedObjectAccess,
 	assertIntegrationBudget,
 	consumeIntegrationBudget,
@@ -116,6 +117,7 @@ const BrowsePageQuery = z.object({
 
 const BrowseCapabilitySchema = z
 	.object({
+		capabilities: IntegrationCapabilitiesSchema.optional(),
 		surfaces: z.object({
 			personal_sign_in: z.boolean().optional(),
 			tables: z
@@ -254,10 +256,11 @@ const browseCapability = createRoute({
 	path: '/projects/{pid}/integrations/{iid}/browse',
 	operationId: 'integrations.project.browse.get',
 	tags: ['Integrations'],
-	summary: 'Whether this integration instance can be browsed (editor or above)',
+	summary: 'Check data access for one integration',
 	description:
-		'Browse routes resolve the id against the project tier first, then the inherited org ' +
-		'tier; a shadowed org instance reads as absent. Object uploads require explicit write access.',
+		'Requires integration.use or, for SQL alone, integration.manage. ' +
+		'Browse routes resolve project integrations before inherited ones. Shadowed integrations return 404. ' +
+		'Object uploads require explicit write access.',
 	request: { params: IntegrationIdParam },
 	responses: {
 		200: jsonContent(
@@ -1288,49 +1291,29 @@ app.openapi(
 // Editors can already read integration data through a session; viewers cannot.
 app.openapi(browseCapability, async (c) => {
 	const deps = c.get('deps');
-	const user = c.get('user');
 	const { pid, iid } = c.req.valid('param');
-	const { integrations, preview } = requireDataBrowser(deps);
-	const { capability } = await resolveAuthorizedObjectAccess(
-		deps,
-		user,
-		integrations,
-		pid,
-		iid,
-		c.req.raw.signal,
-	);
+	const capability = await getIntegrationCapabilities(browseContext(c, { pid, iid }));
 	const querySurface = capability.surfaces.query;
-	if (deps.dataBrowser?.query === true && querySurface?.available === false) {
+	if (
+		deps.dataBrowser?.query === true &&
+		querySurface?.available === false &&
+		querySurface.reason !== undefined
+	) {
 		logEvent({
 			level: 'warn',
 			event: 'integration_query_unavailable',
 			request_id: c.get('requestId') ?? null,
 			project_id: pid,
 			integration_id: iid,
-			integration_kind: capability.integration_kind,
+			integration_kind: capability.kind,
 			surface: 'query',
-			reason: querySurface.reason ?? 'No reason provided.',
+			reason: querySurface.reason,
 		});
 	}
-	const tablePreview = preview && capability.metadata && capability.hub_preview;
 	return c.json(
 		{
 			success: true,
-			data: {
-				surfaces: {
-					...(capability.surfaces.personal_sign_in ? { personal_sign_in: true } : {}),
-					...(capability.surfaces.tables
-						? {
-								tables: {
-									...capability.surfaces.tables,
-									preview: tablePreview,
-								},
-							}
-						: {}),
-					...(capability.surfaces.objects ? { objects: capability.surfaces.objects } : {}),
-					...(capability.surfaces.query ? { query: capability.surfaces.query } : {}),
-				},
-			},
+			data: BrowseCapabilitySchema.parse(capability),
 		},
 		200,
 	);

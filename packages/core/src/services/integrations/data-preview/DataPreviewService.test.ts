@@ -38,7 +38,38 @@ describe('DataPreviewService', () => {
 		expect(service.available({ duckdbWasm: ['iceberg-http'] })).toBe(false);
 		expect(service.available({ python: true })).toBe(false);
 		expect(service.available({})).toBe(false);
+		expect(service.availability({ duckdbWasm: ['iceberg-http'] })).toBe('missing');
+		expect(service.availability({ python: true })).toBe('missing');
+		expect(service.availability({})).toBe('missing');
 		expect(service.status()).toEqual([{ available: true, runtime: 'inline', features: [] }]);
+	});
+
+	it('distinguishes pending preflight, incompatible features and the Python fallback', async () => {
+		const duckdbWasm = new DuckDBWasmDataPreview(async () => duckdbRuntime(), {
+			memoryLimitMb: 64,
+			startupTimeoutMs: 1000,
+			executionTimeoutMs: 1000,
+		});
+		let healthy = false;
+		const service = new DataPreviewService({
+			duckdbWasm,
+			sandbox: { available: () => healthy, preview: vi.fn(), close: async () => {} },
+			maxConcurrent: 1,
+			maxConcurrentPerUser: 1,
+		});
+		const iceberg = { duckdbWasm: ['iceberg-http'] } as const;
+		try {
+			expect(service.availability(iceberg)).toBe('unavailable');
+			await service.check();
+			expect(service.availability(iceberg)).toBe('missing');
+			expect(service.availability({ ...iceberg, python: true })).toBe('unavailable');
+			expect(service.availability({ duckdbWasm: [], python: true })).toBe('ready');
+			healthy = true;
+			expect(service.availability({ ...iceberg, python: true })).toBe('ready');
+			expect(service.available({ ...iceberg, python: true })).toBe(true);
+		} finally {
+			await service.close();
+		}
 	});
 
 	it('prefers DuckDB and does not replay a started failure in the sandbox', async () => {

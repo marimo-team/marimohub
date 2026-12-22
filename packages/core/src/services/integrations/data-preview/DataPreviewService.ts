@@ -39,11 +39,19 @@ export class DataPreviewService extends DrainableService {
 	}
 
 	available(programs: PreviewProgramAvailability): boolean {
-		return (
-			(programs.duckdbWasm !== undefined &&
-				this.options.duckdbWasm?.supportsFeatures(programs.duckdbWasm) === true) ||
-			(programs.python === true && this.options.sandbox?.available() === true)
-		);
+		return this.availability(programs) === 'ready';
+	}
+
+	availability(programs: PreviewProgramAvailability): 'ready' | 'missing' | 'unavailable' {
+		const { duckdbWasm, sandbox } = this.options;
+		let pending = false;
+		if (programs.duckdbWasm && duckdbWasm) {
+			if (duckdbWasm.supportsFeatures(programs.duckdbWasm)) return 'ready';
+			// DuckDB reports its feature set only after successful preflight.
+			pending = !duckdbWasm.available();
+		}
+		if (programs.python && sandbox) return sandbox.available() ? 'ready' : 'unavailable';
+		return pending ? 'unavailable' : 'missing';
 	}
 
 	status(): PreviewExecutorStatus[] {

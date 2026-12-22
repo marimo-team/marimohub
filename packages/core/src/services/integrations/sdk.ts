@@ -187,6 +187,8 @@ export interface IntegrationDefinition<S extends z.ZodType = z.ZodType> {
 	title: string;
 	description: string;
 	category: IntegrationCategory;
+	/** Data categories supply notebook bindings by default. Query-only kinds opt out. */
+	notebookData?: boolean;
 	/** Vendor icon and color for docs and UI chrome. */
 	brand: KindBrand;
 	/**
@@ -218,7 +220,10 @@ export interface IntegrationDefinition<S extends z.ZodType = z.ZodType> {
 	 * network, or storage — anything session-specific arrives via the input.
 	 */
 	render(input: RenderInput<z.infer<S>>): RenderOutput;
-	usesPersonalOAuth?(config: z.infer<S>): boolean;
+	personalOAuthStatus?(
+		config: z.infer<S>,
+		profiles?: IntegrationWorkloadContext['personalOAuth'],
+	): 'approved' | 'unapproved' | undefined;
 	/**
 	 * Optional write-time check for rules Zod cannot express in JSON Schema
 	 * (reserved names, cross-field constraints). Runs after schema validation

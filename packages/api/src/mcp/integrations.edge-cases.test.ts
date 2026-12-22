@@ -399,7 +399,33 @@ describe('MCP discovery edge cases', () => {
 			arguments: { project: project.id, integration: catalog.id },
 		};
 		expect((await client.callTool(request)).isError).not.toBe(true);
+		const check = { ...request, name: 'get_integration_capabilities' };
+		expect(await client.callTool(check)).toMatchObject({
+			structuredContent: { capabilities: { tables: { status: 'available' } } },
+		});
 		await deps.services.projects.updateMemberRole(project.id, editor.id, 'viewer', mcpPrincipal.id);
+		expect(await client.callTool(check)).toMatchObject({
+			isError: true,
+			structuredContent: { code: 'FORBIDDEN' },
+		});
+		const listing = await client.callTool({
+			name: 'list_integrations',
+			arguments: { project: project.id },
+		});
+		expect(listing.structuredContent).toMatchObject({
+			items: expect.arrayContaining([
+				expect.objectContaining({
+					id: catalog.id,
+					capabilities: expect.objectContaining({
+						tables: {
+							status: 'unavailable',
+							reason: 'permission_denied',
+							next_action: 'request_access',
+						},
+					}),
+				}),
+			]),
+		});
 		expect(await client.callTool(request)).toMatchObject({
 			isError: true,
 			structuredContent: { code: 'FORBIDDEN' },

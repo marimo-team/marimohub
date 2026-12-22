@@ -129,6 +129,7 @@ export const ducklake = defineIntegration({
 	title: 'DuckLake',
 	description: 'Query an immutable DuckLake metadata snapshot with guarded S3 data access.',
 	category: 'database',
+	notebookData: false,
 	brand: { color: '#FFF000' },
 	schemaVersion: 1,
 	configSchema,

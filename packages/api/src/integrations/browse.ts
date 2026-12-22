@@ -1,3 +1,4 @@
+import { capabilityAction, integrationCapabilities } from './capabilities';
 import { deploymentState } from '../requestMemo';
 import {
 	LazyMap,
@@ -10,7 +11,9 @@ import {
 	exchangeFederatedStorageEnv,
 } from '@marimo-hub/core';
 import type {
+	AuthenticatedPrincipal,
 	AuthUser,
+	BrowseCapabilityResult,
 	Project,
 	ProjectId,
 	IntegrationId,
@@ -128,45 +131,50 @@ export async function resolveObjectAccess(
 	iid: IntegrationId,
 	signal?: AbortSignal,
 ) {
-	const filterWrite = async (
-		capability: Awaited<ReturnType<ProjectIntegrationsService['browseCapability']>>,
-	) => {
-		if (capability.surfaces.objects?.write) {
-			const decision = await authorizationService(deps).authorize(user, 'integration.write', {
-				kind: 'project',
-				project,
-			});
-			capability.surfaces.objects = { ...capability.surfaces.objects, write: decision.allowed };
-		}
-		return capability;
-	};
-
+	if (!deps.dataBrowser?.objectBrowser) {
+		throw new NotFoundError('Object browsing is not enabled on this deployment.');
+	}
 	const wifEligible = federationFor(project, deps.wif) !== undefined;
-	const base = await makeObjectBrowseContext(deps, project, user, signal, {
+	let context = await makeObjectBrowseContext(deps, project, user, signal, {
 		integrationId: iid,
 		includeFederated: false,
-		allowServerAmbient: deps.dataBrowser?.objectBrowser?.allowServerAmbientCredentials,
 		disableS3Ambient: wifEligible,
 	});
-	const baseCapability = await runObjectBrowse(() => integrations.browseCapability(pid, iid, base));
-	const objects = baseCapability.surfaces.objects;
-	if (objects?.available || !wifEligible || objects?.provider !== 's3') {
-		return { context: base, capability: await filterWrite(baseCapability) };
+	const check = () =>
+		integrations.browseCapability(pid, iid, context, deps.sandbox.personalOAuth?.profiles);
+	let capability = await runObjectBrowse(check);
+	if (wifEligible && capability.can_retry_with_federation) {
+		const federated = await makeObjectBrowseContext(deps, project, user, signal, {
+			integrationId: iid,
+		});
+		if (federated.federation) {
+			context = federated;
+			capability = await runObjectBrowse(check);
+		}
 	}
-	const federated = await makeObjectBrowseContext(deps, project, user, signal, {
-		integrationId: iid,
-	});
-	return {
-		context: federated,
-		capability: await filterWrite(
-			await runObjectBrowse(() => integrations.browseCapability(pid, iid, federated)),
-		),
+
+	const objects = capability.surfaces.objects;
+	if (!objects) return { context, capability };
+	let write = false;
+	if (objects.available && integrations.putObject && objects.write) {
+		const decision = await authorizationService(deps).authorize(user, 'integration.write', {
+			kind: 'project',
+			project,
+		});
+		write = decision.allowed;
+	}
+	const content = deps.dataBrowser.preview && objects.available;
+	capability.surfaces.objects = {
+		...objects,
+		preview: content && objects.preview,
+		download: content && objects.download,
+		preview_formats: content && objects.preview ? objects.preview_formats : [],
+		...(objects.write !== undefined ? { write } : {}),
 	};
+	return { context, capability };
 }
 
-export function requireObjectCapability(
-	capability: Awaited<ReturnType<ProjectIntegrationsService['browseCapability']>>,
-) {
+export function requireObjectCapability(capability: BrowseCapabilityResult) {
 	const objects = capability.surfaces.objects;
 	if (!objects?.available) {
 		throw new ValidationError(objects?.reason ?? 'This integration cannot browse objects.');
@@ -177,7 +185,47 @@ export function requireObjectCapability(
 	};
 }
 
-export async function resolveAuthorizedObjectAccess(
+export async function getIntegrationCapabilities({
+	deps,
+	user,
+	pid,
+	iid,
+	signal,
+}: IntegrationBrowseContext) {
+	const { integrations } = requireDataBrowser(deps);
+	const action = capabilityAction(deps, user);
+	const project = await assertProjectRole(deps.services.projects, pid, user, action, deps);
+	const browse = action === 'integration.use';
+	const capability =
+		browse && deps.dataBrowser?.objectBrowser
+			? (await resolveObjectAccess(deps, project, user, integrations, pid, iid, signal)).capability
+			: await integrations.browseCapability(
+					pid,
+					iid,
+					undefined,
+					browse ? deps.sandbox.personalOAuth?.profiles : undefined,
+				);
+	const resolve = await integrationCapabilities(deps, project, user, integrations);
+	const capabilities = resolve(capability);
+	const { query } = capability.surfaces;
+	const { tables, objects, personal_sign_in } = browse ? capability.surfaces : {};
+	return {
+		kind: capability.integration_kind,
+		capabilities,
+		surfaces: {
+			...(personal_sign_in ? { personal_sign_in } : {}),
+			...(tables
+				? { tables: { ...tables, preview: capabilities.table_preview.status === 'available' } }
+				: {}),
+			...(objects
+				? { objects: { ...objects, available: capabilities.objects.status === 'available' } }
+				: {}),
+			...(query ? { query: { ...query, available: capabilities.sql.status === 'available' } } : {}),
+		},
+	};
+}
+
+export async function requireAuthorizedObjectAccess(
 	deps: ApiDeps,
 	user: AuthUser,
 	integrations: ProjectIntegrationsService,
@@ -192,18 +240,7 @@ export async function resolveAuthorizedObjectAccess(
 		'integration.use',
 		deps,
 	);
-	return resolveObjectAccess(deps, project, user, integrations, pid, iid, signal);
-}
-
-export async function requireAuthorizedObjectAccess(
-	deps: ApiDeps,
-	user: AuthUser,
-	integrations: ProjectIntegrationsService,
-	pid: ProjectId,
-	iid: IntegrationId,
-	signal?: AbortSignal,
-) {
-	const access = await resolveAuthorizedObjectAccess(deps, user, integrations, pid, iid, signal);
+	const access = await resolveObjectAccess(deps, project, user, integrations, pid, iid, signal);
 	return { context: access.context, ...requireObjectCapability(access.capability) };
 }
 
@@ -369,7 +406,7 @@ export function clearBrowseStateForTests(): void {
 
 export interface IntegrationBrowseContext {
 	deps: ApiDeps;
-	user: AuthUser;
+	user: AuthenticatedPrincipal;
 	pid: ProjectId;
 	iid: IntegrationId;
 	signal?: AbortSignal;

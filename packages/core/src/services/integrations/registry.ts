@@ -83,6 +83,16 @@ export class IntegrationRegistry {
 				def.objectBrowse !== undefined ||
 				def.packageRegistry !== undefined,
 			supports_browse: browse_surfaces.length > 0,
+			supports_sql: def.query !== undefined,
+			data_support: {
+				notebook:
+					def.notebookData ?? ['database', 'catalog', 'engine', 'storage'].includes(def.category),
+				personal_sign_in: def.personalOAuthStatus !== undefined,
+				tables: browse_surfaces.includes('tables'),
+				table_preview: !!(def.browse?.previewRows || def.preview || def.databaseBrowse),
+				objects: browse_surfaces.includes('objects'),
+				sql: def.query !== undefined,
+			},
 			browse_surfaces,
 			secret_sources: { inline: false, references: [] },
 			requirements: def.requirements ?? [],

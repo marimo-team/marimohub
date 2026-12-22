@@ -17,6 +17,7 @@ import {
 	ObjectPrefixValue,
 	ObjectVersionIdValue,
 	PreviewRowLimit,
+	getIntegrationCapabilities,
 	getIntegrationObjectMetadata,
 	getIntegrationTableSchema,
 	listIntegrationNamespaces,
@@ -27,10 +28,10 @@ import {
 	previewIntegrationTable,
 	requireIntegrations,
 } from '../integrations/browse';
+import { capabilityAction } from '../integrations/capabilities';
 import type { IntegrationBrowseContext } from '../integrations/browse';
-import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate } from '../pagination';
-import { entryResponse } from '../routes/integrations';
-import { assertProjectRole } from '../shared';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../pagination';
+import { listProjectIntegrations } from '../routes/integrations';
 import { result, toolError } from './results';
 import { PROJECT_REFERENCE_DESCRIPTION, resolveProject } from './selectors';
 import type { StartRequestContext } from './server';
@@ -72,6 +73,8 @@ const READ_HUB = {
 } as const;
 const READ_UPSTREAM = { ...READ_HUB, openWorldHint: true } as const;
 
+type BrowseAction = 'integration.use' | 'integration.manage' | typeof capabilityAction;
+
 export function registerIntegrationTools(
 	server: McpServer,
 	deps: ApiDeps,
@@ -82,7 +85,7 @@ export function registerIntegrationTools(
 		name: string,
 		description: string,
 		inputSchema: z.ZodType<Input>,
-		action: 'integration.read' | 'integration.use' | 'integration.manage',
+		action: 'integration.read' | BrowseAction,
 		handler: (input: Input, context: Omit<IntegrationBrowseContext, 'iid'>) => Promise<object>,
 	) {
 		server.registerTool(
@@ -99,8 +102,9 @@ export function registerIntegrationTools(
 					: extra.signal;
 				try {
 					signal.throwIfAborted();
+					const required = typeof action === 'function' ? action(deps, principal) : action;
 					const project = await withAbortSignal(
-						resolveProject(deps, principal, input.project, action),
+						resolveProject(deps, principal, input.project, required),
 						signal,
 					);
 					signal.throwIfAborted();
@@ -124,17 +128,11 @@ export function registerIntegrationTools(
 
 	register(
 		'list_integrations',
-		'List project and inherited organization integrations without credentials or configuration. Disabled and shadowed entries are included and marked; they cannot be browsed. Requires integration.read.',
+		'List project and inherited integrations without credentials or configuration. For check_connection, call get_integration_capabilities on the selected entry. Requires integration.read.',
 		ProjectSelector.extend(page({ default: DEFAULT_PAGE_SIZE, max: MAX_PAGE_SIZE })),
 		'integration.read',
-		async (input, { pid, signal, user }) => {
-			await assertProjectRole(deps.services.projects, pid, user, 'integration.read', deps);
-			const entries = await requireIntegrations(deps).list(pid, { signal, ...LIST_HEADS });
-			return paginate(entries.map(entryResponse), input, {
-				key: (entry) => entry.updated_at,
-				tiebreak: (entry) => entry.id,
-			});
-		},
+		(input, { pid, signal, user }) =>
+			listProjectIntegrations(deps, user, pid, input, { signal, ...LIST_HEADS }),
 	);
 	if (!deps.dataBrowser) return;
 
@@ -143,24 +141,33 @@ export function registerIntegrationTools(
 		description: string,
 		schema: z.ZodType<Input>,
 		handler: (context: IntegrationBrowseContext, input: Input) => Promise<object>,
-		action: 'integration.use' | 'integration.manage' = 'integration.use',
+		action: BrowseAction = 'integration.use',
 	) {
-		register(
-			name,
-			`${description} Requires ${action} (${action === 'integration.manage' ? 'manager' : 'editor'} or above).`,
-			schema,
-			action,
-			async (input, context) =>
-				handler(
-					{
-						...context,
-						iid: await resolveIntegration(deps, context.pid, input.integration, context.signal),
-					},
-					input,
-				),
+		const required =
+			typeof action === 'function'
+				? 'integration.use (editor) or integration.manage (manager) for SQL only'
+				: `${action} (${action === 'integration.manage' ? 'manager' : 'editor'} or above)`;
+		register(name, `${description} Requires ${required}.`, schema, action, async (input, context) =>
+			handler(
+				{
+					...context,
+					iid: await resolveIntegration(deps, context.pid, input.integration, context.signal),
+				},
+				input,
+			),
 		);
 	}
 
+	registerBrowse(
+		'get_integration_capabilities',
+		'Check notebook, catalog, object and SQL access for one connection. Returns status, reason and next action per operation.',
+		IntegrationSelector,
+		async (context) => {
+			const { capabilities } = await getIntegrationCapabilities(context);
+			return { capabilities };
+		},
+		capabilityAction,
+	);
 	registerBrowse(
 		'list_namespaces',
 		'List catalog namespaces, optionally beneath a parent. Returns namespace parts and next_cursor.',
@@ -256,6 +263,7 @@ export function registerIntegrationTools(
 		IntegrationSelector.extend(ObjectIdentity),
 		getIntegrationObjectMetadata,
 	);
+	if (!deps.dataBrowser.preview) return;
 	registerBrowse(
 		'preview_object',
 		'Preview bounded table rows or text from an object. Images return only their content type and size; open the Data page to view them. Unsupported formats return a reason.',

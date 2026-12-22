@@ -47,6 +47,7 @@ import {
 	deviceAuthorization,
 	PERSONAL_HTTPS_ENDPOINT,
 	PERSONAL_SIGN_IN_REASON,
+	personalVerificationOrigins,
 	renderPersonalConnection,
 } from './deviceAuthorization';
 
@@ -217,7 +218,12 @@ export const icebergRest = defineIntegration({
 		extra_properties: { group: 'Advanced', order: 41, advanced: true, widget: 'kv-pairs' },
 	},
 
-	usesPersonalOAuth: (config) => config.auth.method === 'oauth2_device_code',
+	personalOAuthStatus(config, profiles) {
+		if (config.auth.method !== 'oauth2_device_code') return;
+		return personalVerificationOrigins(profiles, config.auth, config.uri)
+			? 'approved'
+			: 'unapproved';
+	},
 
 	validate(config) {
 		if (

@@ -1,3 +1,4 @@
+import { defaultRegistry } from './kinds';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { IntegrationRegistry } from './registry';
@@ -37,6 +38,37 @@ describe('IntegrationRegistry', () => {
 				]),
 			);
 		}
+	});
+
+	it('distinguishes notebook-only, SQL-only and browsable data kinds from settings', () => {
+		const registry = defaultRegistry();
+		expect(registry.describe('pyspark').data_support).toEqual({
+			notebook: true,
+			personal_sign_in: true,
+			tables: false,
+			table_preview: false,
+			objects: false,
+			sql: false,
+		});
+		expect(registry.describe('duckdb_http').data_support).toMatchObject({
+			notebook: false,
+			tables: false,
+			objects: false,
+			sql: true,
+		});
+		expect(registry.describe('ducklake').data_support.notebook).toBe(false);
+		expect(registry.describe('postgres').data_support).toMatchObject({
+			notebook: true,
+			tables: true,
+			table_preview: true,
+			sql: true,
+		});
+		expect(registry.describe('s3').data_support).toMatchObject({
+			notebook: true,
+			objects: true,
+			sql: true,
+		});
+		expect(registry.describe('custom_env').data_support.notebook).toBe(false);
 	});
 
 	it('describes table, object, combined, and non-browsable surfaces', () => {

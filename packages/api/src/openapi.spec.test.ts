@@ -220,7 +220,7 @@ describe('OpenAPI spec', () => {
 			expect(schema.enum).toEqual(values);
 			expect(schema.description).toContain('Unrecognized values normalize to unknown.');
 		}
-		expect(Object.keys(capability.properties ?? {})).toEqual(['surfaces']);
+		expect(Object.keys(capability.properties ?? {})).toEqual(['capabilities', 'surfaces']);
 		expect(Object.keys(schemas.ProjectAlertDestinationPage.properties ?? {})).toEqual([
 			'items',
 			'next_cursor',

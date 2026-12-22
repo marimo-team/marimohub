@@ -94,6 +94,34 @@ Catalog browsing is read-only. Object stores can opt into [uploads](./data-brows
 submits hub-generated `SHOW`, `DESCRIBE`, and bounded `SELECT` statements. All
 requests use the egress policy from `MARIMOHUB_INTEGRATIONS_PROBE`.
 
+### Check connection capabilities
+
+`GET /api/v1/integrations/kinds` reports what each kind supports in `data_support`.
+PySpark supports notebook use. Remote DuckDB supports hub SQL only.
+
+`GET /api/v1/projects/{pid}/integrations` requires `integration.read` and returns
+`capabilities` without contacting providers. Each operation has a `status`.
+
+- `available` means the current checks passed. The hub checks access again on use.
+- `check_required` means the operation needs a further check. For
+  `next_action: check_connection`, request `GET /api/v1/projects/{pid}/integrations/{iid}/browse`.
+  For `open_editor`, check the connection in a notebook editor.
+- `unavailable` includes a stable `reason` and `next_action`. For row previews,
+  `missing_preview_runtime` means the deployment lacks a compatible executor.
+  Iceberg REST with ambient S3 credentials requires a Python sandbox even when
+  DuckDB is available. Retry `preview_runtime_unavailable` later.
+
+**Editor credentials.** An editor or higher with `session.start` can start a
+notebook that receives enabled integrations and their credentials, even if the
+token lacks both `integration.read` and `integration.use`. The hub rechecks
+access for the selected notebook. Ephemeral viewer sessions receive no integrations.
+Personal sign-in also requires an interactive login, an exclusive editor, and an
+approved provider and destination.
+
+For a known connection, `integration.use` allows live checks and previews.
+`integration.manage` allows SQL checks and queries independently. Neither grant
+requires `integration.read`.
+
 ### Catalog browsing
 
 The hub supports Iceberg REST Catalog, Trino, ClickHouse, PostgreSQL, Databricks,
@@ -112,9 +140,6 @@ Trino browsing supports no authentication, Basic authentication, and JWT with
 system TLS. OAuth2, client certificates, Kerberos, GSSAPI, and custom TLS are
 sandbox-only. ClickHouse requires certificate verification when using HTTPS.
 Password authentication also requires HTTPS.
-
-The `GET …/integrations/{iid}/browse` route reports the capabilities of one
-integration and explains why a capability is unavailable.
 
 Databricks metadata browsing supports personal access tokens and OAuth service
 principals. BigQuery browsing requires explicit service-account credentials.

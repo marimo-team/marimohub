@@ -74,6 +74,15 @@ export interface IntegrationSecretSources {
 	references: IntegrationSecretReferenceSource[];
 }
 
+export interface IntegrationDataSupport {
+	notebook: boolean;
+	personal_sign_in: boolean;
+	tables: boolean;
+	table_preview: boolean;
+	objects: boolean;
+	sql: boolean;
+}
+
 /** Serializable kind description used to build integration forms. */
 export interface KindDescriptor {
 	kind: string;
@@ -89,6 +98,10 @@ export interface KindDescriptor {
 	supports_test: boolean;
 	/** Whether this deployment can browse the kind's catalog metadata. */
 	supports_browse: boolean;
+	/** Kind-level data operations, independent of deployment adapters and credentials. */
+	data_support: IntegrationDataSupport;
+	/** Whether the deployment provides the kind's SQL engine. */
+	supports_sql: boolean;
 	/** Read-only resource models this deployment exposes for the kind. */
 	browse_surfaces: BrowseSurface[];
 	secret_sources: IntegrationSecretSources;
@@ -172,8 +185,13 @@ export interface TablePreviewRequest {
 export interface BrowseCapabilityResult {
 	/** Resolved integration kind for internal dialect and adapter decisions. */
 	integration_kind: string;
+	blocked?: 'disabled' | 'invalid_connection';
+	preview_blocked?: 'missing_preview_runtime' | 'preview_runtime_unavailable';
+	personal_oauth_approved?: boolean;
+	/** Only an installed S3 adapter using ambient auth can consume a federated retry. */
+	can_retry_with_federation?: boolean;
 	metadata: boolean;
-	/** Whether this kind can preview rows directly through its guarded HTTP API. */
+	/** Whether this instance can preview rows through a guarded adapter or runtime. */
 	hub_preview: boolean;
 	reason?: string;
 	/**

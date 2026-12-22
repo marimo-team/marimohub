@@ -2559,8 +2559,8 @@ export interface paths {
 			cookie?: never;
 		};
 		/**
-		 * Whether this integration instance can be browsed (editor or above)
-		 * @description Browse routes resolve the id against the project tier first, then the inherited org tier; a shadowed org instance reads as absent. Object uploads require explicit write access.
+		 * Check data access for one integration
+		 * @description Requires integration.use or, for SQL alone, integration.manage. Browse routes resolve project integrations before inherited ones. Shadowed integrations return 404. Object uploads require explicit write access.
 		 */
 		get: operations['integrations.project.browse.get'];
 		put?: never;
@@ -5591,6 +5591,17 @@ export interface components {
 			};
 			supports_test: boolean;
 			supports_browse: boolean;
+			/** @description The deployment has a query engine for this kind. */
+			supports_sql?: boolean;
+			/** @description Kind support before deployment, project, actor and connection checks. */
+			data_support?: {
+				notebook: boolean;
+				personal_sign_in: boolean;
+				tables: boolean;
+				table_preview: boolean;
+				objects: boolean;
+				sql: boolean;
+			};
 			browse_surfaces: ('tables' | 'objects' | 'unknown')[];
 			secret_sources: {
 				inline: boolean;
@@ -5633,7 +5644,72 @@ export interface components {
 			scope: 'project' | 'org';
 			shadowed?: boolean;
 			ambient_env?: boolean;
+			capabilities?: components['schemas']['IntegrationCapabilities'];
 		};
+		/** @description Advisory operation status. Check a single connection for auth-dependent operations. Every use rechecks authorization. */
+		IntegrationCapabilities: {
+			notebook: components['schemas']['IntegrationOperation'];
+			tables: components['schemas']['IntegrationOperation'];
+			table_preview: components['schemas']['IntegrationOperation'];
+			objects: components['schemas']['IntegrationOperation'];
+			object_preview: components['schemas']['IntegrationOperation'];
+			object_download: components['schemas']['IntegrationOperation'];
+			object_write: components['schemas']['IntegrationOperation'];
+			sql: components['schemas']['IntegrationOperation'];
+		};
+		IntegrationOperation:
+			| {
+					/** @enum {string} */
+					status: 'available';
+			  }
+			| {
+					/** @enum {string} */
+					status: 'check_required';
+					/** @enum {string} */
+					next_action: 'check_connection' | 'open_editor';
+			  }
+			| {
+					/** @enum {string} */
+					status: 'unavailable';
+					/** @enum {string} */
+					reason:
+						| 'unsupported'
+						| 'shadowed'
+						| 'disabled'
+						| 'permission_denied'
+						| 'credential_scope'
+						| 'browser_off'
+						| 'metadata_only'
+						| 'sql_off'
+						| 'missing_adapter'
+						| 'missing_preview_runtime'
+						| 'preview_runtime_unavailable'
+						| 'personal_sign_in_unapproved'
+						| 'interactive_login_required'
+						| 'invalid_connection'
+						| 'connection_restricted'
+						| 'personal_sign_in'
+						| 'personal_sign_in_off';
+					/** @enum {string} */
+					next_action:
+						| 'choose_another_connection'
+						| 'use_project_connection'
+						| 'enable_connection'
+						| 'request_access'
+						| 'request_scope'
+						| 'enable_browser'
+						| 'enable_full_mode'
+						| 'enable_sql'
+						| 'install_adapter'
+						| 'enable_preview_runtime'
+						| 'retry'
+						| 'approve_provider'
+						| 'sign_in'
+						| 'edit_connection'
+						| 'review_connection'
+						| 'open_exclusive_editor'
+						| 'enable_personal_sign_in';
+			  };
 		IntegrationDetail: components['schemas']['IntegrationEntry'] & {
 			config: {
 				[key: string]: unknown;
@@ -5702,6 +5778,7 @@ export interface components {
 			};
 		};
 		IntegrationBrowseCapability: {
+			capabilities?: components['schemas']['IntegrationCapabilities'];
 			surfaces: {
 				personal_sign_in?: boolean;
 				tables?: {
