@@ -208,6 +208,15 @@ it.each(['new', 'project', 'org'] as const)(
 					requests.push(request);
 					return jsonOk(entry);
 				}
+				if (new URL(request.url).pathname === '/api/v1/integrations/inventory') {
+					const projects = [{ project_id: 'sales', project_name: 'Sales', shadowed: false }];
+					return jsonOk({
+						items: [{ ...entry, projects }],
+						coverage: { partial: false, projects_scanned: 1 },
+						total: 1,
+						next_cursor: null,
+					});
+				}
 				if (request.url.endsWith('/kinds')) return jsonOk(kinds);
 				if (request.url.endsWith('/a')) return jsonOk({ ...entry, config });
 				return jsonOk({ items: [entry], next_cursor: null });
@@ -225,6 +234,7 @@ it.each(['new', 'project', 'org'] as const)(
 		} else {
 			await user.click(await screen.findByRole('option', { name: /catalog/ }));
 			await click('Edit server');
+			if (mode === 'org') expect(await screen.findByText('Inherits')).toBeVisible();
 			await user.type(await screen.findByDisplayValue(config.url), '/v2');
 			await click('Save changes');
 		}
@@ -234,6 +244,8 @@ it.each(['new', 'project', 'org'] as const)(
 			`/api/v1/${scope}/integrations${mode === 'new' ? '' : '/a'}`,
 		);
 		expect(requests[0].method).toBe(mode === 'new' ? 'POST' : 'PATCH');
+		if (mode !== 'new')
+			expect(requests[0].headers.get('If-Match')).toBe(JSON.stringify(entry.updated_at));
 		expect(await requests[0].json()).toMatchObject(
 			mode === 'new'
 				? { kind: 'mcp_server', name: 'research', config: { url: config.url } }

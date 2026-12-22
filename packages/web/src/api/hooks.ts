@@ -849,6 +849,7 @@ export function useIntegrationsQuery(scope: IntegrationsScope, enabled = true) {
 	return useQuery({
 		queryKey: integrationsListKey(scope),
 		enabled,
+		refetchOnMount: scope === 'org' ? 'always' : true,
 		retry: (count, err) => !isIntegrationsDisabledError(err) && count < 2,
 		queryFn: async () => {
 			try {
@@ -999,13 +1000,22 @@ export function useCreateIntegration(
 	);
 }
 
+function useIntegrationSettled(scope: IntegrationsScope) {
+	const invalidate = useInvalidate();
+	return (_data: unknown, error: Error | null, { id }: { id: string }) => {
+		// Reopening after a conflict must load the current version.
+		if (!error || isApiErrorCode(error, 'PRECONDITION_FAILED'))
+			invalidate(...integrationsInvalidations(scope, id));
+	};
+}
+
 export function useUpdateIntegration(
 	scope: IntegrationsScope,
 	opts?: { suppressErrorToast?: boolean },
 ) {
-	const invalidate = useInvalidate();
 	return useMutation({
 		meta: opts,
+		onSettled: useIntegrationSettled(scope),
 		mutationFn: ({
 			id,
 			etag,
@@ -1032,28 +1042,25 @@ export function useUpdateIntegration(
 							body,
 						}),
 			),
-		onSuccess: (_data, variables) => invalidate(...integrationsInvalidations(scope, variables.id)),
-		onError: (err, variables) => {
-			// Reopening the editor after a conflict must load the current version.
-			if (isApiErrorCode(err, 'PRECONDITION_FAILED')) {
-				invalidate(...integrationsInvalidations(scope, variables.id));
-			}
-		},
 	});
 }
 
 export function useDeleteIntegration(scope: IntegrationsScope) {
-	return useApiMutation(
-		(id: string) =>
-			apiData(
+	return useMutation({
+		onSettled: useIntegrationSettled(scope),
+		mutationFn: ({ id, updated_at }: IntegrationEntry) => {
+			const header = { 'if-match': JSON.stringify(updated_at) };
+			return apiData(
 				scope === 'org'
-					? apiClient.DELETE('/api/v1/org/integrations/{iid}', { params: { path: { iid: id } } })
+					? apiClient.DELETE('/api/v1/org/integrations/{iid}', {
+							params: { path: { iid: id }, header },
+						})
 					: apiClient.DELETE('/api/v1/projects/{pid}/integrations/{iid}', {
-							params: { path: { pid: scope.pid, iid: id } },
+							params: { path: { pid: scope.pid, iid: id }, header },
 						}),
-			),
-		() => integrationsInvalidations(scope),
-	);
+			);
+		},
+	});
 }
 
 /** Copies an integration; the server re-encrypts inline values and preserves references. */

@@ -17,6 +17,9 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { toast, Toaster } from 'sonner';
 import { OrgIntegrationsDialog, ProjectIntegrationsPanel } from './ProjectIntegrationsDialog';
 import type { IntegrationDetail, IntegrationEntry, IntegrationKind, ProjectDetail } from '@/types';
+import { inventoryKey } from '@/api/connectionInventory';
+import { mcpServer } from '../../../../core/src/services/integrations/kinds/mcpServer';
+import { chatTraces } from '../../../../core/src/services/integrations/kinds/chatTraces';
 import { projectKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
 import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
@@ -209,6 +212,12 @@ function rateLimited(retryAfter?: string) {
 	);
 }
 
+const denied = () =>
+	Response.json(
+		{ success: false, error: { code: 'FORBIDDEN', message: 'Access lost' } },
+		{ status: 403 },
+	);
+
 function serverError() {
 	return Response.json(
 		{ success: false, error: { code: 'INTERNAL', message: 'boom' } },
@@ -228,6 +237,7 @@ interface FetchOpts {
 	patchError?: boolean | (() => Response);
 	patch?: () => Promise<Response>;
 	orgEntries?: IntegrationEntry[];
+	inventory?: () => Response | Promise<Response>;
 	/** A second project offered by the copy picker. */
 	sourceProject?: { id: string; name: string; your_role: string; entries: IntegrationEntry[] };
 	/** Serve the source project on a SECOND /projects page. */
@@ -251,6 +261,7 @@ function makeFetch({
 	patchError = false,
 	patch,
 	orgEntries = [],
+	inventory,
 	sourceProject,
 	pagedProjects = false,
 	loopingProjects = false,
@@ -280,7 +291,12 @@ function makeFetch({
 			if (kinds === 'error') return serverError();
 			return kinds === null ? notFound() : ok(kinds);
 		}
+		if (url.includes('/api/v1/integrations/inventory?')) return inventory?.() ?? notFound();
 		if (url.includes('/api/v1/org/integrations')) {
+			const detail = details[url.split('/').at(-1)!];
+			if (method === 'GET' && detail)
+				return ok(detail, 200, { ETag: JSON.stringify(detail.updated_at) });
+			if (method === 'PATCH' || method === 'DELETE') return patch?.() ?? ok({ ...detail, ...body });
 			if (method === 'POST' && url.includes('/query-readiness')) {
 				return ok([
 					{
@@ -1233,20 +1249,63 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 	});
 });
 
+async function openIntegrationConfirmation(user: ReturnType<typeof setupUser>, action: string) {
+	await user.click(
+		await screen.findByRole('button', { name: action === 'Delete' ? 'Delete prod-db' : action }),
+	);
+	return within(await screen.findByRole('dialog', { name: `${action} integration` }));
+}
+
 describe('ProjectIntegrationsPanel — delete flow', () => {
-	it('confirms via ConfirmDialog before deleting', async () => {
+	it.each(['Disable', 'Delete'])(
+		'explains inheritance before %s on a project override',
+		async (action) => {
+			const user = setupUser();
+			const local = entry({
+				updated_at: '2026-10-01T00:00:00.000Z',
+				enabled: action === 'Disable',
+			});
+			const { calls } = setup(
+				{},
+				{
+					kinds: [postgresKind],
+					entries: [local, entry({ scope: 'org', id: 'shared', shadowed: true })],
+				},
+			);
+			const dialog = await openIntegrationConfirmation(user, action);
+			expect(dialog.getByText(/blocks inheritance/)).toHaveTextContent(
+				'restores inheritance if an enabled org default has the same name',
+			);
+			expect(calls).toHaveLength(0);
+			await user.click(dialog.getByRole('button', { name: action }));
+			await waitFor(() =>
+				expect(calls[0]?.headers['if-match']).toBe(JSON.stringify(local.updated_at)),
+			);
+			expect(calls[0].method).toBe(action === 'Delete' ? 'DELETE' : 'PATCH');
+		},
+	);
+
+	it('warns about a matching default created after the project list loaded', async () => {
 		const user = setupUser();
-		const { calls } = setup({}, { kinds: [postgresKind], entries: [entry()] });
-
-		await user.click(await screen.findByRole('button', { name: 'Delete prod-db' }));
-		expect(await screen.findByRole('heading', { name: 'Delete integration' })).toBeInTheDocument();
-		await user.click(screen.getByRole('button', { name: 'Delete' }));
-
-		await waitFor(() => {
-			const del = calls.find((c) => c.method === 'DELETE');
-			expect(del).toBeTruthy();
-			expect(del!.url).toContain(`/projects/${PID}/integrations/i_1`);
-		});
+		const local = entry({ updated_at: '2026-10-01T00:00:00.000Z' });
+		const entries = [local];
+		const { calls } = setup({}, { kinds: [postgresKind, customEnvKind], entries });
+		const remove = await screen.findByRole('button', { name: 'Delete prod-db' });
+		entries.push(entry({ id: 'other', kind: 'custom_env', scope: 'org', shadowed: true }));
+		await user.click(remove);
+		const dialog = within(await screen.findByRole('dialog', { name: 'Delete integration' }));
+		expect(
+			dialog.getByText(/restores inheritance if an enabled org default has the same name/),
+		).toBeVisible();
+		expect(calls).toHaveLength(0);
+		await user.click(dialog.getByRole('button', { name: 'Delete' }));
+		await waitFor(() =>
+			expect(calls[0]).toMatchObject({
+				method: 'DELETE',
+				url: expect.stringContaining(`/projects/${PID}/integrations/i_1`),
+				headers: { 'if-match': JSON.stringify(local.updated_at) },
+			}),
+		);
 	});
 });
 
@@ -1272,6 +1331,18 @@ const agentKind = {
 	...agentRegistry.describe('agent_context'),
 	secret_sources: { inline: true, references: [] },
 };
+
+const original = { name: 'legacy', content: 'Original guide' };
+function snapshot(version: number, skills: (typeof original)[]) {
+	return { version, skills, created_by: 'alex', created_at: '2026-10-01T00:00:00Z' };
+}
+
+async function previewOriginal(user: ReturnType<typeof setupUser>) {
+	await user.click(await screen.findByRole('button', { name: 'History' }, { timeout: 4000 }));
+	await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
+	await user.click(screen.getByRole('button', { name: 'Preview restore' }));
+	expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+}
 
 describe('Agent context skills', () => {
 	const chatOptInLabel = { name: 'Allow skill updates from chat' };
@@ -1345,11 +1416,7 @@ describe('Agent context skills', () => {
 		});
 	});
 
-	const original = { name: 'legacy', content: 'Original guide' };
 	const latest = { ...config, policy: { review: true } };
-	function snapshot(version: number, skills: typeof config.skills) {
-		return { version, skills, created_by: 'alex', created_at: '2026-10-01T00:00:00Z' };
-	}
 
 	it('shows a file-only edit and previews removals when restoring the full bundle', async () => {
 		const file = { path: 'references/notes.md', base64: btoa('before') };
@@ -1389,19 +1456,6 @@ describe('Agent context skills', () => {
 			details: { i_1: { ...integration, current_version: 3, config: { ...latest, skills } } },
 			versions: () => ok({ items: versions, next_cursor: null }),
 		};
-	}
-
-	const denied = () =>
-		Response.json(
-			{ success: false, error: { code: 'FORBIDDEN', message: 'Access lost' } },
-			{ status: 403 },
-		);
-
-	async function previewOriginal(user: ReturnType<typeof setupUser>) {
-		await user.click(button('History'));
-		await user.click(await screen.findByRole('button', { name: /v1 · Added/ }));
-		await user.click(button('Preview restore'));
-		expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
 	}
 
 	it('hides loaded snapshots when the next page denies access', async () => {
@@ -2123,8 +2177,504 @@ describe('OrgIntegrationsDialog', () => {
 			</QueryClientProvider>
 		);
 		render(<OrgIntegrationsDialog isOpen onClose={vi.fn()} />, { wrapper });
-		return { calls };
+		return { calls, client };
 	}
+
+	const shared = entry({ scope: 'org', updated_at: '2026-10-01T00:00:00.000Z' });
+	const orgOptions = {
+		kinds: [postgresKind],
+		entries: [],
+		orgEntries: [shared],
+		details: { i_1: { ...shared, config: { host: 'db.internal' } } },
+	};
+	function inventoryPage(
+		items: unknown[],
+		scanned: number,
+		{
+			partial = false,
+			total = items.length,
+			cursor = null,
+		}: { partial?: boolean; total?: number; cursor?: string | null } = {},
+	) {
+		return ok({
+			items,
+			total,
+			next_cursor: cursor,
+			coverage: { partial, projects_scanned: scanned },
+		});
+	}
+
+	function expectOverrides(view: ReturnType<typeof within>) {
+		expect(view.getByText(/Beta/).closest('li')).toHaveTextContent('Project override');
+		expect(view.getByText(/Gamma/).closest('li')).toHaveTextContent('Blocked by disabled override');
+	}
+
+	function scan(defaultEntry = shared) {
+		const projects = ['Alpha', 'Beta', 'Gamma'].map((project_name, index) => ({
+			project_id: `p_${index}`,
+			project_name,
+			shadowed: index !== 0,
+		}));
+		return inventoryPage(
+			[
+				{ ...defaultEntry, projects },
+				...projects.slice(1).map((project, index) => ({
+					...entry({ id: `override_${index}`, kind: 's3', enabled: index === 0 }),
+					projects: [{ ...project, shadowed: false }],
+				})),
+			],
+			projects.length,
+			{ partial: true },
+		);
+	}
+
+	function setupInventoryRefresh(first: () => Response, options: Partial<FetchOpts> = {}) {
+		const pending = deferred<Response>();
+		const { client, calls } = setupOrg({
+			...orgOptions,
+			...options,
+			inventory: vi
+				.fn()
+				.mockImplementationOnce(first)
+				.mockImplementation(() => pending.promise),
+		});
+		async function refresh() {
+			await act(async () => {
+				void client.invalidateQueries({ queryKey: inventoryKey });
+			});
+		}
+		return { calls, refresh, resolve: pending.resolve };
+	}
+
+	it.each([
+		[mcpServer, /MCP tools on each turn/, { url: 'https://tools.example/mcp' }],
+		[
+			chatTraces,
+			/trace destinations on each turn/,
+			{ destination: { type: 'otlp', url: 'https://example.org/v1/traces' } },
+		],
+	] as const)(
+		'explains chat timing for $kind in the editor and emergency disable',
+		async (definition, timing, config) => {
+			const user = setupUser();
+			const registry = new IntegrationRegistry();
+			registry.register(definition);
+			const item = { ...shared, kind: definition.kind };
+			const inventory = vi
+				.fn()
+				.mockImplementationOnce(() => scan(item))
+				.mockImplementation(serverError);
+			setupOrg({
+				...orgOptions,
+				kinds: [
+					{ ...registry.describe(item.kind), secret_sources: { inline: true, references: [] } },
+				],
+				orgEntries: [item],
+				details: { i_1: { ...item, config } },
+				inventory,
+			});
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+			expect(await screen.findByText(/Alpha/)).toBeVisible();
+			expect(screen.getByText(timing)).toHaveTextContent('existing conversations');
+			expect(screen.queryByText(/restart|snapshots|launches|job runs/i)).toBeNull();
+			await user.click(screen.getByRole('button', { name: 'Back' }));
+			const review = await reviewDisable(user);
+			expect(review.getByText(timing)).toBeVisible();
+			expect(review.queryByText(/new sessions|job runs/i)).toBeNull();
+		},
+	);
+
+	const agent = { ...shared, kind: 'agent_context', current_version: 2 };
+	const skills = [{ ...original, content: 'Edited guide' }];
+	const agentOptions = {
+		...orgOptions,
+		kinds: [agentKind],
+		orgEntries: [agent],
+		details: { i_1: { ...agent, config: { skills } } },
+		versions: () =>
+			ok({ items: [snapshot(2, skills), snapshot(1, [original])], next_cursor: null }),
+	};
+
+	it('explains both chat and sandbox timing for Agent context, including emergency disable', async () => {
+		const user = setupUser();
+		const inventory = vi
+			.fn()
+			.mockImplementationOnce(() => scan(agent))
+			.mockImplementation(serverError);
+		setupOrg({ ...agentOptions, inventory });
+		const dialog = await openIntegrationConfirmation(user, 'Disable');
+		expect(await dialog.findByText(/Alpha/)).toBeVisible();
+		const timing = /instructions and skills on each turn, including in existing conversations/;
+		expect(dialog.getByText(timing)).toBeVisible();
+		expect(dialog.getByText(/snapshots/)).toHaveTextContent('new sessions and job runs');
+		expect(dialog.getByText(/prevent launches/)).toBeVisible();
+		await user.click(dialog.getByRole('button', { name: 'Refresh preview' }));
+		await user.click(await dialog.findByRole('button', { name: 'Review emergency disable' }));
+		const review = within(await screen.findByRole('dialog', { name: 'Emergency disable' }));
+		expect(review.getByText(timing)).toHaveTextContent(/New sessions and job runs/);
+	});
+
+	it.each(['partial', 'failed', 'no coverage'])(
+		'keeps History closed until a delayed org preview is visible (%s)',
+		async (result) => {
+			const user = setupUser();
+			const pending = deferred<Response>();
+			const versions = vi.fn(agentOptions.versions);
+			const inventory = vi
+				.fn()
+				.mockImplementationOnce(() => pending.promise)
+				.mockImplementation(() => scan(agent));
+			const { calls } = setupOrg({ ...agentOptions, versions, inventory });
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+			const history = await screen.findByRole('button', { name: 'History' }, { timeout: 4000 });
+			expect(screen.getByText('Checking projects…')).toBeVisible();
+			expect(history).toBeDisabled();
+			// A disabled pointer press can leave React Aria ignoring Enter after the scan finishes.
+			expect(history).toHaveClass('disabled:pointer-events-none');
+			history.click();
+			if (result === 'partial') {
+				pending.resolve(scan(agent));
+			} else {
+				const failed = result === 'failed';
+				pending.resolve(failed ? serverError() : inventoryPage([], 0, { partial: true }));
+				expect(
+					await screen.findByText(failed ? /Could not load projects/ : /Impact is unknown/),
+				).toBeVisible();
+				expect(history).toBeDisabled();
+				await user.click(screen.getByRole('button', { name: 'Refresh preview' }));
+			}
+			expect(await screen.findByText(/Alpha/)).toBeVisible();
+			expect(screen.getByText(/Incomplete scan/)).toBeVisible();
+			expect(versions).not.toHaveBeenCalled();
+			expectOverrides(within(screen.getByRole('region', { name: 'Project impact' })));
+			expect(history).toBeEnabled();
+			history.focus();
+			expect(history).toHaveFocus();
+			await user.keyboard('{Enter}');
+			expect(await screen.findByRole('dialog', { name: 'Skill history' })).toBeVisible();
+			await waitFor(() => expect(versions).toHaveBeenCalledOnce());
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it.each(['current', 'stale'])(
+		'keeps the selected org skill revision while rechecking impact (%s)',
+		async (result) => {
+			const user = setupUser();
+			const { calls, refresh, resolve } = setupInventoryRefresh(() => scan(agent), agentOptions);
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+			await screen.findByText(/Alpha/);
+			await previewOriginal(user);
+			const restore = screen.getByRole('button', { name: 'Restore skill' });
+			expect(restore).toBeEnabled();
+			await refresh();
+			await waitFor(() => expect(restore).toBeDisabled());
+			expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+			expect(screen.getByText('Checking project impact…')).toBeVisible();
+			if (result === 'current') {
+				resolve(scan(agent));
+				await waitFor(() => expect(restore).toBeEnabled());
+			} else {
+				resolve(scan({ ...agent, enabled: false }));
+				expect(await screen.findByText(/Review the integration in the editor/)).toBeVisible();
+				expect(restore).toBeDisabled();
+			}
+			expect(screen.getByLabelText('Full SKILL.md')).toHaveTextContent(original.content);
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it('previews current and renamed inheritance, preserving the original ETag on concurrent edits', async () => {
+		const user = setupUser();
+		const { calls } = setupOrg({
+			...orgOptions,
+			inventory: () => scan(),
+			patch: async () => staleVersion(),
+		});
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const preview = within(await screen.findByRole('region', { name: 'Project impact' }));
+		expect((await preview.findByText(/Alpha/)).closest('li')).toHaveTextContent('Inherits');
+		expectOverrides(preview);
+		expect(preview.getByText(/Incomplete scan/)).toBeVisible();
+		expect(preview.getByText(/actual usage/)).toBeVisible();
+		expect(preview.getByText(/snapshots/)).toHaveTextContent('new sessions');
+		expect(preview.getByText(/prevent launches/)).toBeVisible();
+		await user.type(screen.getByLabelText('Name'), '-new');
+		expect(preview.getAllByText('Inherits')).toHaveLength(4);
+		await user.click(screen.getByRole('button', { name: 'Save changes' }));
+		expect(await screen.findByText(/changed while you were editing/)).toBeVisible();
+		expect(calls[0].headers['if-match']).toBe(JSON.stringify(shared.updated_at));
+		expect(screen.getByLabelText('Name')).toHaveValue('prod-db-new');
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+	});
+
+	it('rejects a rename to another org default without projecting a false change', async () => {
+		const user = setupUser();
+		const other = entry({ id: 'other', scope: 'org', name: 'taken', enabled: false });
+		const projects = [{ project_id: PID, project_name: 'Research', shadowed: false }];
+		const { calls } = setupOrg({
+			...orgOptions,
+			orgEntries: [shared, other],
+			inventory: () =>
+				inventoryPage(
+					[
+						{ ...shared, projects },
+						{ ...other, projects },
+					],
+					1,
+				),
+		});
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const name = await screen.findByLabelText('Name');
+		await user.clear(name);
+		await user.type(name, 'taken');
+		expect(await screen.findByText(/Another org default/)).toBeVisible();
+		expect(screen.queryByText(/After rename/)).toBeNull();
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+		await user.keyboard('{Enter}');
+		expect(calls).toHaveLength(0);
+		await user.type(name, '-new');
+		expect(screen.getByText(/After rename/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+	});
+
+	it('blocks a preview when the same number of rows comes back but a shadow changed across pages', async () => {
+		const user = setupUser();
+		const project = { project_id: PID, project_name: 'Research', shadowed: false };
+		const local = entry({ id: 'local', name: 'renamed' });
+		const inventory = vi
+			.fn()
+			.mockImplementationOnce(() =>
+				inventoryPage([{ ...shared, projects: [{ ...project, shadowed: true }] }], 1, {
+					total: 2,
+					cursor: 'next',
+				}),
+			)
+			.mockImplementationOnce(() =>
+				inventoryPage([{ ...local, projects: [project] }], 1, { total: 2 }),
+			);
+		const { calls } = setupOrg({ ...orgOptions, inventory });
+		await user.click(await screen.findByRole('button', { name: 'Delete prod-db' }));
+		expect(await screen.findByText(/Preview incomplete/)).toBeVisible();
+		expect(inventory).toHaveBeenCalledTimes(2);
+		expect(screen.queryByText('Project override')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('distinguishes potential inheritance from overrides when the default is disabled', async () => {
+		const user = setupUser();
+		const disabled = { ...shared, enabled: false };
+		setupOrg({ ...orgOptions, orgEntries: [disabled], inventory: () => scan(disabled) });
+		const dialog = await openIntegrationConfirmation(user, 'Enable');
+		expect((await dialog.findByText(/Alpha/)).closest('li')).toHaveTextContent(
+			'Would inherit if enabled',
+		);
+		expectOverrides(dialog);
+	});
+
+	it('blocks deletion when a partial scan covers no projects', async () => {
+		const user = setupUser();
+		const { calls } = setupOrg({
+			...orgOptions,
+			inventory: () => inventoryPage([], 0, { partial: true }),
+		});
+		await user.click(await screen.findByRole('button', { name: 'Delete prod-db' }));
+		expect(await screen.findByText(/Impact is unknown/)).toBeVisible();
+		expect(screen.getByText(/Incomplete scan/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+		expect(screen.queryByText('Review emergency disable')).toBeNull();
+		expect(calls).toHaveLength(0);
+	});
+
+	async function reviewDisable(user: ReturnType<typeof setupUser>) {
+		await user.click(await screen.findByRole('button', { name: 'Disable' }));
+		await user.click(await screen.findByRole('button', { name: 'Review emergency disable' }));
+		return within(await screen.findByRole('dialog', { name: 'Emergency disable' }));
+	}
+
+	it.each([
+		['outage', serverError],
+		['recovered', () => scan()],
+		['denied', denied],
+	] as const)(
+		'retains emergency confirmation during refetch and rechecks eligibility (%s)',
+		async (result, response) => {
+			const user = setupUser();
+			const { calls, refresh, resolve } = setupInventoryRefresh(serverError);
+			const review = await reviewDisable(user);
+			const input = review.getByLabelText('Type prod-db to confirm');
+			const submit = review.getByRole('button', { name: 'Disable anyway' });
+			await user.type(input, shared.name);
+			await waitFor(() => expect(submit).toBeEnabled());
+			await refresh();
+			await waitFor(() => expect(submit).toBeDisabled());
+			expect(input).toBeVisible();
+			await user.keyboard('{Enter}');
+			resolve(response());
+			if (result === 'outage') await waitFor(() => expect(submit).toBeEnabled());
+			else {
+				expect(await review.findByText(/Inventory status changed/)).toBeVisible();
+				expect(submit).toBeDisabled();
+			}
+			expect(input).toHaveValue(shared.name);
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it.each(['server error', 'no coverage'])(
+		'requires the default name and original ETag for emergency disable after %s',
+		async (failure) => {
+			const user = setupUser();
+			const { calls } = setupOrg({
+				...orgOptions,
+				inventory:
+					failure === 'server error' ? serverError : () => inventoryPage([], 0, { partial: true }),
+			});
+			const review = await reviewDisable(user);
+			const name = await review.findByLabelText('Type prod-db to confirm');
+			const submit = review.getByRole('button', { name: 'Disable anyway' });
+			expect(submit).toBeDisabled();
+			await user.type(name, 'prod{Enter}');
+			expect(calls).toHaveLength(0);
+			await user.type(name, '-db');
+			await user.click(submit);
+			await waitFor(() =>
+				expect(screen.queryByRole('dialog', { name: 'Emergency disable' })).toBeNull(),
+			);
+			expect(calls).toMatchObject([
+				{
+					method: 'PATCH',
+					body: { enabled: false },
+					headers: { 'if-match': JSON.stringify(shared.updated_at) },
+				},
+			]);
+		},
+	);
+
+	it.each([401, 403, 412])(
+		'does not offer emergency disable on inventory HTTP %i',
+		async (status) => {
+			const user = setupUser();
+			const { calls } = setupOrg({
+				...orgOptions,
+				inventory: () =>
+					Response.json(
+						{
+							success: false,
+							error: {
+								code: status === 412 ? 'PRECONDITION_FAILED' : 'FORBIDDEN',
+								message: 'denied',
+							},
+						},
+						{ status },
+					),
+			});
+			const dialog = await openIntegrationConfirmation(user, 'Disable');
+			expect(await dialog.findByText(/Preview incomplete/)).toBeVisible();
+			expect(dialog.getByRole('button', { name: 'Disable' })).toBeDisabled();
+			expect(dialog.queryByText('Review emergency disable')).toBeNull();
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	it('checks the org list again and rejects a changed default before emergency disable', async () => {
+		const user = setupUser();
+		const orgEntries = [shared];
+		const { calls } = setupOrg({ ...orgOptions, orgEntries, inventory: serverError });
+		await user.click(await screen.findByRole('button', { name: 'Disable' }));
+		orgEntries[0] = { ...shared, updated_at: '2026-10-02T00:00:00.000Z' };
+		await user.click(await screen.findByRole('button', { name: 'Review emergency disable' }));
+		expect(await screen.findByText(/Could not confirm the original version/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Disable anyway' })).toBeDisabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('keeps emergency disable fenced if another admin saves after review', async () => {
+		const user = setupUser();
+		const { calls } = setupOrg({
+			...orgOptions,
+			inventory: serverError,
+			patch: async () => staleVersion(),
+		});
+		const review = await reviewDisable(user);
+		await user.type(await review.findByLabelText('Type prod-db to confirm'), shared.name);
+		await user.click(review.getByRole('button', { name: 'Disable anyway' }));
+		expect(await screen.findByText(/Could not confirm the original version/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Disable anyway' })).toBeDisabled();
+		expect(calls).toHaveLength(1);
+	});
+
+	it('never offers emergency enable when the inventory fails', async () => {
+		const user = setupUser();
+		setupOrg({
+			...orgOptions,
+			orgEntries: [{ ...shared, enabled: false }],
+			inventory: serverError,
+		});
+		const dialog = await openIntegrationConfirmation(user, 'Enable');
+		expect(await dialog.findByText(/Preview incomplete/)).toBeVisible();
+		expect(dialog.getByRole('button', { name: 'Enable' })).toBeDisabled();
+		expect(dialog.queryByText('Review emergency disable')).toBeNull();
+	});
+
+	it('hides cached impact on a failed refresh and allows retry before deletion', async () => {
+		const user = setupUser();
+		const inventory = vi
+			.fn()
+			.mockImplementationOnce(() => scan())
+			.mockImplementationOnce(serverError)
+			.mockImplementation(() => scan());
+		const { calls } = setupOrg({ ...orgOptions, inventory });
+		const dialog = await openIntegrationConfirmation(user, 'Delete');
+		expect(await dialog.findByText(/Alpha/)).toBeVisible();
+		const refresh = dialog.getByRole('button', { name: 'Refresh preview' });
+		await user.click(refresh);
+		expect(await dialog.findByText(/Could not load projects/)).toBeVisible();
+		expect(dialog.queryByText(/Alpha/)).toBeNull();
+		const submit = dialog.getByRole('button', { name: 'Delete' });
+		expect(submit).toBeDisabled();
+		await user.click(refresh);
+		expect(await dialog.findByText(/Alpha/)).toBeVisible();
+		expect(submit).toBeEnabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it('blocks stale previews even if the configuration version is unchanged', async () => {
+		const user = setupUser();
+		const { calls } = setupOrg({
+			...orgOptions,
+			inventory: () => scan({ ...shared, updated_at: '2026-10-02T00:00:00.000Z' }),
+		});
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		expect(await screen.findByText(/default changed or was removed/)).toBeVisible();
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+		expect(calls).toHaveLength(0);
+	});
+
+	it.each(['Disable', 'Delete'])(
+		'waits for impact before %s and fences concurrent changes',
+		async (action) => {
+			const user = setupUser();
+			const response = deferred<Response>();
+			const { calls } = setupOrg({
+				...orgOptions,
+				inventory: () => response.promise,
+				patch: async () => staleVersion(),
+			});
+			const dialog = await openIntegrationConfirmation(user, action);
+			const submit = dialog.getByRole('button', { name: action });
+			expect(submit).toBeDisabled();
+			expect(calls).toHaveLength(0);
+			response.resolve(scan());
+			expect(await dialog.findByText('Blocked by disabled override')).toBeVisible();
+			await user.click(submit);
+			expect(await dialog.findByText(/This integration changed/)).toBeVisible();
+			expect(submit).toBeDisabled();
+			expect(calls[0].method).toBe(action === 'Delete' ? 'DELETE' : 'PATCH');
+			expect(calls[0].headers['if-match']).toBe(JSON.stringify(shared.updated_at));
+		},
+	);
 
 	it('omits the project-only chat opt-in from org Agent context', async () => {
 		const user = setupUser();

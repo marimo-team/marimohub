@@ -20,37 +20,47 @@ function overrideKey(projectId: string, name: string) {
 	return `${projectId}/${name}`;
 }
 
+export type ProjectOverrides = Record<string, boolean | undefined>;
+
+export function projectOverride(locals: ProjectOverrides, projectId: string, name: string) {
+	const enabled = locals[overrideKey(projectId, name)];
+	if (enabled === undefined) return;
+	return enabled ? 'Project override' : 'Blocked by disabled override';
+}
+
 function summarize(rows: Row[]) {
 	// Overrides match by name within a project, even across kinds and cursor pages.
-	const locals = new Map<string, boolean>();
+	const locals: ProjectOverrides = {};
 	const overrides = new Set<string>();
 	for (const row of rows) {
 		for (const project of row.projects) {
 			const key = overrideKey(project.project_id, row.name);
-			if (row.scope === 'project') locals.set(key, row.enabled);
+			if (row.scope === 'project') locals[key] = row.enabled;
 			else if (project.shadowed) overrides.add(key);
 		}
 	}
 
-	return rows.map(({ id, name, kind, scope, enabled, projects }) => ({
+	const connections = rows.map(({ id, name, kind, scope, enabled, updated_at, projects }) => ({
 		id,
 		name,
 		kind,
 		scope,
 		enabled,
+		updated_at,
 		projects: projects.map(({ project_id, project_name, shadowed }) => {
 			const key = overrideKey(project_id, name);
 			let status: Status;
 			if (!enabled) status = 'Disabled at source';
 			else if (scope === 'project') status = overrides.has(key) ? 'Project override' : 'Enabled';
 			else if (!shadowed) status = 'Inherited';
-			else status = locals.get(key) === false ? 'Blocked by disabled override' : 'Project override';
+			else status = projectOverride(locals, project_id, name) ?? 'Project override';
 			return { id: project_id, name: project_name, status, shadowed };
 		}),
 	}));
+	return { connections, locals };
 }
 
-export type Connection = ReturnType<typeof summarize>[number];
+export type Connection = ReturnType<typeof summarize>['connections'][number];
 
 // Org edits can change the effective status of every project.
 export const inventoryKey = [...integrationKeys.org(), 'inventory'] as const;
@@ -84,7 +94,7 @@ export function useConnectionInventory(enabled: boolean, projectId?: string) {
 				return page;
 			}, 'Inventory cursor did not advance');
 			if (rows.length !== total) throw new Error('Incomplete inventory');
-			return { connections: summarize(rows), partial };
+			return { ...summarize(rows), partial, scanned };
 		},
 	});
 }

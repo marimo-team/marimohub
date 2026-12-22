@@ -128,10 +128,8 @@ describe('App routes', () => {
 			expect(inventory).not.toHaveBeenCalled();
 		} else {
 			expect(await screen.findByText('No connections found.')).toBeVisible();
-			expect(screen.getByRole('link', { name: 'All connections' })).toHaveAttribute(
-				'aria-current',
-				'page',
-			);
+			expect(window.location.pathname).toBe('/connections');
+			expect(screen.getByRole('link', { name: 'Catalog' })).toHaveAttribute('aria-current', 'page');
 		}
 	});
 

@@ -82,7 +82,7 @@ export function Header({ navigationTrigger }: { navigationTrigger?: ReactNode })
 				</NavLink>
 				{user && !user.app_only && capabilities?.integrations?.available && (
 					<NavLink to="/connections" className={navLinkClass}>
-						All connections
+						Catalog
 					</NavLink>
 				)}
 				{links.map((link) => (

@@ -23,6 +23,7 @@ export interface HistoryContext {
 	config: Record<string, unknown>;
 	skills: Skill[];
 	dirty: boolean;
+	restoreState: 'checking' | 'blocked' | 'ready';
 	checkOwners: () => Promise<ReadonlyMap<string, string>>;
 	onDone: (saved: { id: string; current_version: number }, skills: Skill[]) => void;
 }
@@ -45,7 +46,14 @@ export function SkillHistoryButton(props: Omit<Props, 'onClose'>) {
 	const [open, setOpen] = useState(false);
 	return (
 		<>
-			<Button type="button" size="sm" variant="ghost" onPress={() => setOpen(true)}>
+			<Button
+				type="button"
+				size="sm"
+				variant="ghost"
+				className="disabled:pointer-events-none"
+				isDisabled={props.history.scope === 'org' && props.history.restoreState !== 'ready'}
+				onPress={() => setOpen(true)}
+			>
 				<History className="size-4" aria-hidden /> History
 			</Button>
 			{open && <SkillHistoryDialog {...props} onClose={() => setOpen(false)} />}
@@ -87,13 +95,24 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 	const restoreBlock = (owners?: ReadonlyMap<string, string>) => {
 		if (dirty) return 'Save or discard your draft before restoring a skill.';
 		if (stale) return 'This integration changed. Reopen the editor to review the latest version.';
+		if (history.restoreState === 'blocked')
+			return 'Review the integration in the editor before restoring.';
 		if (current && change?.nameReused)
 			return 'This name was reused after removal. Rename the current skill before restoring the older one.';
 		if (current && (change?.newerGap || missingHead))
 			return 'Missing versions prevent checking whether this name was reused. Rename the current skill before restoring the older one.';
 		return next && Object.values(skillErrors(next, owners))[0];
 	};
-	const blocked = error ?? restoreBlock(taken);
+	const problem = error ?? restoreBlock(taken);
+	const checking = history.restoreState === 'checking';
+	const blocked = checking || !!problem;
+	const notice = problem ? (
+		<p role="alert" className={preview ? 'text-destructive' : 'text-amber-700 dark:text-amber-400'}>
+			{problem}
+		</p>
+	) : checking ? (
+		<output>Checking project impact…</output>
+	) : null;
 	const restore = async () => {
 		if (busy || blocked || !preview || !next) return;
 		setBusy(true);
@@ -155,11 +174,7 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 						</pre>
 						<SupportingFiles files={source.files} previous={current?.files ?? []} />
 						{current?.files && !source.files && <p>This version removes all supporting files.</p>}
-						{blocked && (
-							<p role="alert" className="text-destructive">
-								{blocked}
-							</p>
-						)}
+						{notice}
 						<div className="flex justify-end gap-2">
 							<Button
 								type="button"
@@ -174,7 +189,7 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 							<Button
 								type="button"
 								variant="primary"
-								isDisabled={busy || !!blocked}
+								isDisabled={busy || blocked}
 								onPress={() => void restore().finally(() => setBusy(false))}
 							>
 								{busy ? 'Restoring…' : 'Restore skill'}
@@ -212,11 +227,7 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 								changed it.
 							</output>
 						)}
-						{blocked && (
-							<p role="alert" className="text-amber-700 dark:text-amber-400">
-								{blocked}
-							</p>
-						)}
+						{notice}
 						<div className="grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
 							<div className="max-h-48 space-y-1 overflow-auto md:max-h-[52dvh]">
 								{changes.map((item) => {
@@ -280,7 +291,7 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 													type="button"
 													variant="primary"
 													size="sm"
-													isDisabled={!!blocked}
+													isDisabled={blocked}
 													onPress={() => setPreview(change)}
 												>
 													Preview restore

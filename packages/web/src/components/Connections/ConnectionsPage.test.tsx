@@ -144,6 +144,13 @@ function setup({
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('labels the page, heading and browser tab as Catalog', async () => {
+	setup();
+	const page = await screen.findByRole('region', { name: 'Catalog' });
+	expect(within(page).getByRole('heading', { level: 1, name: 'Catalog' })).toBeVisible();
+	expect(document.title).toBe('Catalog · marimohub');
+});
+
 it('keeps duplicate names separate and shows only summaries to viewers across pages', async () => {
 	const { client, requests, container, select } = setup({
 		pages: [[org], [{ ...local, enabled: false, kind: 's3' }]],
