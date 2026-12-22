@@ -1,6 +1,7 @@
 import { inspectSkill } from '@/components/Skills/frontmatter';
 import { draftWarnings } from '@marimo-hub/core/chat/skill-draft';
 import { asRecord } from '@marimo-hub/core/validation';
+import { INTEGRATION_NAME_RE, blocksIntegrationEditor } from './integrationEditorUtils';
 import { useIntegrationDirty } from './IntegrationEditorGuard';
 import { FormErrorSummary } from '@/components/form/schema-form/FormErrorSummary';
 import { validateCodeFields } from '@/components/form/schema-form/codeValidation';
@@ -46,25 +47,9 @@ import type { JsonSchemaNode, UiHints } from '@/components/form/schema-form';
 
 export const SkillsEditor = lazy(() => import('@/components/Skills/SkillsEditor'));
 
-// Mirrors the server's `assertValidIntegrationName` for instant feedback.
-export const INTEGRATION_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
-
 function exportsAmbientEnv(schema: JsonSchemaNode, config: Record<string, unknown>): boolean {
 	const property = schema.properties?.ambient_env;
 	return property !== undefined && (config.ambient_env ?? property.default) === true;
-}
-
-export function blocksIntegrationEditor(query: {
-	isError: boolean;
-	isRefetchError: boolean;
-	error: unknown;
-}) {
-	if (!query.isRefetchError) return query.isError;
-	const { error } = query;
-	return !(
-		error instanceof TypeError ||
-		(error instanceof ApiRequestError && (error.status === undefined || error.status >= 500))
-	);
 }
 
 export type SkillAction =
