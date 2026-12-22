@@ -46,6 +46,7 @@ import {
 	startupFailure,
 	admissionCaps,
 	assertAdmissionRank,
+	validateAnonymousApp,
 	previewAvailable,
 	AppPoolService,
 	AppAssignmentExpiredError,
@@ -1748,6 +1749,8 @@ export interface NotebookSessionLaunch {
 	initiatorId?: UserId;
 	/** Only a trusted embedding host may set limits and creation metadata. */
 	initiatorLimits?: InitiatorLimits;
+	/** Apply initiatorLimits separately to anonymous apps. */
+	anonymousApp?: boolean;
 	sandboxAnnotations?: (sessionId: SessionId) => Record<string, string>;
 	/** Dedicated local notebook per initiator. Persist its workspace without granting credentials. */
 	isolatedEditor?: boolean;
@@ -1878,9 +1881,18 @@ async function startNotebookSessionOnce(
 	recordAuthReuse: () => void,
 ): Promise<SessionCreateResult> {
 	input.request.signal?.throwIfAborted();
-	const { deps, user, pid, nid, body, request } = input;
+	const { deps, user, pid, nid, body, request, initiatorLimits } = input;
 	const { sessions, projects, notebooks } = deps.services;
 	const mode: SessionMode = body?.mode ?? 'edit';
+	const sessionTarget = {
+		project_id: pid,
+		notebook_id: nid,
+		mode,
+		initiator_id: input.initiatorId,
+		initiatorLimits,
+		anonymous_app: input.anonymousApp ? (true as const) : undefined,
+	};
+	validateAnonymousApp(sessionTarget);
 	const isolatedEditor = input.isolatedEditor === true;
 	if (isolatedEditor && (!input.initiatorId || mode !== 'edit' || body?.edit_intent)) {
 		throw new BadRequestError('Isolated editors require a persistent edit and an initiator');
@@ -1910,6 +1922,8 @@ async function startNotebookSessionOnce(
 	if ((body?.app_visit_id || body?.replace_app_session_id) && mode !== 'app')
 		throw new BadRequestError('App visit and replacement options are only valid for app sessions');
 
+	if (body?.replace_app_session_id && input.anonymousApp)
+		throw new BadRequestError('Anonymous launches cannot replace an app session');
 	if (body?.replace_app_session_id && body.app_visit_id)
 		throw new BadRequestError('Replacement does not admit a visit. Open the app separately.');
 
@@ -2536,7 +2550,7 @@ async function startNotebookSessionOnce(
 	let workspaceStarted = false;
 	const atomicEditorAdmission = directEditorAdmission && sessions.supportsAtomicMetadata;
 	const deferBootForAdmission =
-		input.initiatorLimits !== undefined ||
+		initiatorLimits !== undefined ||
 		atomicEditorAdmission ||
 		capsFor(deps, mode, pid, user.id).some(
 			({ max, preflight }) => !preflight && max !== undefined && max > 0,
@@ -2926,15 +2940,10 @@ async function startNotebookSessionOnce(
 			})
 			.step('warm_sandbox', async () => {
 				// Avoid tying up a ready allocation for an already full initiator.
-				if (deps.warmPool && input.initiatorLimits) {
+				if (deps.warmPool && initiatorLimits) {
 					await sessions.assertInitiatorCapacity(
-						{
-							project_id: pid,
-							notebook_id: nid,
-							initiator_id: input.initiatorId,
-							compute_resources: appliedComputeProfile.record,
-						},
-						input.initiatorLimits,
+						{ ...sessionTarget, compute_resources: appliedComputeProfile.record },
+						initiatorLimits,
 					);
 				}
 				// A ready sandbox has already been placed by the scheduler.
@@ -2976,12 +2985,9 @@ async function startNotebookSessionOnce(
 						{
 							session_id: sessionId,
 							...(admission ? { app_pool: true as const } : {}),
-							notebook_id: nid,
+							...sessionTarget,
 							origin,
-							project_id: pid,
 							user_id: user.id,
-							initiator_id: input.initiatorId,
-							initiatorLimits: input.initiatorLimits,
 							isolated_editor: isolatedEditor || undefined,
 							sandbox_id: sandboxId,
 							kernel_auth_token: kernelAuthToken,
@@ -2995,7 +3001,6 @@ async function startNotebookSessionOnce(
 							persistence_mode: mode === 'edit' ? persistence : undefined,
 							restricted_viewer_credentials: restrictedViewerCredentials,
 							idle_timeout_ms: isPreview ? PREVIEW_IDLE_MS : lifetime?.idleTimeoutMs,
-							mode,
 							source_version_id: sourceVersionId,
 							editor_sandbox_sharing: mode === 'edit' ? sharing : undefined,
 							authorization_expires_at: earliestDeadline(
@@ -3061,8 +3066,8 @@ async function startNotebookSessionOnce(
 						}
 					};
 					// Transactional stores check under the initiator lock before publication.
-					if (input.initiatorLimits && !sessions.supportsAtomicMetadata)
-						await sessions.assertInitiatorCapacity(session!, input.initiatorLimits);
+					if (initiatorLimits && !sessions.supportsAtomicMetadata)
+						await sessions.assertInitiatorCapacity(session!, initiatorLimits);
 					// Settle every writer before compensation; cap errors retain precedence.
 					const checks = await allSettled({
 						cap: () =>
@@ -3448,12 +3453,31 @@ async function startNotebookSessionOnce(
 		await contextPublication;
 		await warmProbe?.catch(() => {});
 		await workspacePrefetch?.cancel();
+		const exhausted = err instanceof ResourceExhaustedError;
+		// Atomic quota checks precede the session PUT. A lost commit reply still needs reconciliation.
+		if (
+			!createdSession &&
+			sessions.supportsAtomicMetadata &&
+			initiatorLimits &&
+			exhausted &&
+			(err.limit === 'initiator' || err.limit === 'gpu')
+		) {
+			sessionRecordAttempted = false;
+		}
+		// A sessionless app reservation lets the sweeper destroy its sandbox by ID.
+		let appDetached = !admission;
+		if (admission?.kind === 'reserve') {
+			if (sessionRecordAttempted) {
+				await appPool.invalidate(pid, nid, sessionId).catch(() => {});
+			} else {
+				appDetached = await appPool
+					.releaseReservation(pid, nid, sessionId, admission.member.operation_token)
+					.catch(() => false);
+			}
+		}
 		if (warmClaim) {
 			let released = false;
-			if (
-				!workspaceStarted &&
-				(err instanceof ResourceExhaustedError || err instanceof EditorClaimLostError)
-			) {
+			if (appDetached && !workspaceStarted && (exhausted || err instanceof EditorClaimLostError)) {
 				try {
 					const relinquished =
 						!sessionRecordAttempted ||
@@ -3463,19 +3487,6 @@ async function startNotebookSessionOnce(
 			}
 			if (released) sandboxMayExist = false;
 			else await deps.warmPool!.abandon(warmClaim).catch(() => {});
-		}
-		if (admission?.kind === 'reserve') {
-			// A failed session PUT may have committed; only release when it was never attempted.
-			await (
-				sessionRecordAttempted
-					? appPool.invalidate(pid, nid, admission.member.session_id)
-					: appPool.releaseReservation(
-							pid,
-							nid,
-							admission.member.session_id,
-							admission.member.operation_token,
-						)
-			).catch(() => {});
 		}
 		if (!sandboxMayExist) await recordSandboxCleanup().catch(() => {});
 		if (previewRecord && !sessionRecordAttempted)

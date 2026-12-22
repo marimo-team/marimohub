@@ -195,6 +195,7 @@ describe('schema conformance: api response shapes vs core public shapes', () => 
 		// deadline.
 		const internalSessionFields = [
 			'initiator_id',
+			'anonymous_app',
 			'isolated_editor',
 			'admitted_at',
 			'startup',

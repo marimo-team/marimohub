@@ -84,6 +84,61 @@ describe('SessionService', () => {
 		await sessions.assertInitiatorCapacity({ ...target, notebook_id: createNotebookId() }, limits);
 	});
 
+	const anonymousApp = {
+		project_id: projectId,
+		notebook_id: notebookId,
+		user_id: uid('owner'),
+		initiator_id: ACTOR,
+		mode: 'app',
+		anonymous_app: true,
+	} as const;
+
+	it('holds anonymous GPU capacity across projects until confirmed reclamation', async () => {
+		const limits = { maxNotebooks: 2, maxGpuNotebooks: 1 };
+		const input = {
+			...anonymousApp,
+			initiatorLimits: limits,
+			sandbox_id: createSandboxId(),
+			compute_resources: { gpu: 'ANY' },
+		};
+		const app = await sessions.createSession(input);
+		await sessions.markTerminated(projectId, app.session_id);
+		const replica = new SessionService(bucket);
+		const target = { ...input, project_id: createProjectId(), user_id: uid('other') };
+		await replica.assertInitiatorCapacity(input, limits);
+		await replica.assertInitiatorCapacity({ ...target, anonymous_app: undefined }, limits);
+		await replica.assertInitiatorCapacity({ ...target, initiator_id: uid('second') }, limits);
+		await expect(replica.assertInitiatorCapacity(target, limits)).rejects.toMatchObject({
+			status: 429,
+			limit: 'gpu',
+		});
+		await sessions.markSandboxReclaimed(
+			projectId,
+			app.session_id,
+			new Date().toISOString(),
+			input.sandbox_id,
+		);
+		await replica.assertInitiatorCapacity(target, limits);
+	});
+
+	it('keeps a shared anonymous slot until the last sandbox is reclaimed', async () => {
+		const limits = { maxNotebooks: 1, maxGpuNotebooks: 1 };
+		const app = { ...anonymousApp, initiatorLimits: limits };
+		const first = await sessions.createSession({ ...app, sandbox_id: createSandboxId() });
+		const second = await sessions.createSession({ ...app, sandbox_id: createSandboxId() });
+		const target = { ...app, notebook_id: createNotebookId() };
+		await sessions.assertInitiatorCapacity(target, { ...limits, maxNotebooks: 2 });
+		const at = new Date().toISOString();
+		await sessions.markSandboxReclaimed(projectId, first.session_id, at, first.sandbox_id);
+		await sessions.markSandboxReclaimed(projectId, second.session_id, at, first.sandbox_id);
+		await expect(sessions.assertInitiatorCapacity(target, limits)).rejects.toMatchObject({
+			status: 429,
+			limit: 'initiator',
+		});
+		await sessions.markSandboxReclaimed(projectId, second.session_id, at, second.sandbox_id);
+		await sessions.assertInitiatorCapacity(target, limits);
+	});
+
 	it.each([
 		{ maxNotebooks: 1, maxGpuNotebooks: 2 },
 		{ maxNotebooks: 2, maxGpuNotebooks: 1 },

@@ -340,30 +340,35 @@ export function metadataCompositionContract(
 
 export function atomicMetadataContract(makeStorage: () => Promise<HubStorage>): void {
 	describe('atomic metadata domain operations', () => {
-		it('serializes the last GPU notebook slot across principals and replicas', async () => {
+		it('serializes the last GPU slot per initiator quota across principals and replicas', async () => {
 			const storage = await makeStorage();
 			const initiator_id = UserId.parse('operator');
-			const results = await Promise.allSettled(
-				['first', 'second'].map((owner) =>
-					createServices(storage).sessions.createSession({
-						project_id: ProjectId.create(),
-						notebook_id: NotebookId.create(),
-						user_id: UserId.parse(owner),
-						initiator_id,
-						initiatorLimits: { maxNotebooks: 2, maxGpuNotebooks: 1 },
-						sandbox_id: SandboxId.create(),
-						compute_resources: { gpu: 'ANY' },
+			const race = (anonymous: boolean) =>
+				Promise.allSettled(
+					['first', 'second'].map((owner) =>
+						createServices(storage).sessions.createSession({
+							project_id: ProjectId.create(),
+							notebook_id: NotebookId.create(),
+							user_id: UserId.parse(owner + (anonymous ? '-public' : '')),
+							initiator_id,
+							initiatorLimits: { maxNotebooks: 2, maxGpuNotebooks: 1 },
+							mode: anonymous ? 'app' : 'edit',
+							anonymous_app: anonymous || undefined,
+							sandbox_id: SandboxId.create(),
+							compute_resources: { gpu: 'ANY' },
+						}),
+					),
+				);
+			for (const results of await Promise.all([race(true), race(false)])) {
+				expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+				expect(results).toContainEqual(
+					expect.objectContaining({
+						status: 'rejected',
+						reason: expect.objectContaining({ status: 429, limit: 'gpu' }),
 					}),
-				),
-			);
-			expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-			expect(results).toContainEqual(
-				expect.objectContaining({
-					status: 'rejected',
-					reason: expect.objectContaining({ status: 429 }),
-				}),
-			);
-			expect(await createServices(storage).sessions.listSessions()).toHaveLength(1);
+				);
+			}
+			expect(await createServices(storage).sessions.listSessions()).toHaveLength(2);
 		});
 		async function fixture() {
 			const storage = await makeStorage();

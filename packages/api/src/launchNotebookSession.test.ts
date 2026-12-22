@@ -1,7 +1,10 @@
 import { expect, it, vi } from 'vitest';
+import { bucketStorage, MetadataStorageError } from '@marimo-hub/core/ports/metadata';
 import type { NotebookId } from '@marimo-hub/core';
 import { sha256Hex } from '@marimo-hub/core/sha256';
 import {
+	AppPoolService,
+	createSandboxId,
 	createNotebookId,
 	createServices,
 	Millis,
@@ -73,6 +76,21 @@ async function fixture(requestedId?: NotebookId) {
 		});
 	};
 	return { input, instance, calls, sessions: deps.services.sessions, duringExposure };
+}
+
+function warmPool(deps: ReturnType<typeof makeTestDeps>) {
+	return new WarmPoolService(
+		new WarmPoolStore(deps.bucket, 'kubernetes'),
+		deps.compute,
+		deps.services.sessions,
+		{
+			enabled: true,
+			size: 1,
+			profiles: [{ key: 'default', resources: {} }],
+			creationTimeoutMs: 300_000,
+			minimumRemainingMs: 60_000,
+		},
+	);
 }
 
 async function enableSavedPage(input: Awaited<ReturnType<typeof fixture>>['input']) {
@@ -642,6 +660,255 @@ it.each(['app', 'edit', 'isolated'] as const)(
 	},
 );
 
+async function anonymousAppFixture() {
+	const { input, sessions } = await fixture();
+	const owner = {
+		...input,
+		initiatorId: uid('owner'),
+		initiatorLimits: { maxNotebooks: 1, maxGpuNotebooks: 0 },
+	};
+	const app = { ...owner, body: { mode: 'app' as const }, anonymousApp: true };
+	const other = await input.deps.services.notebooks.createNotebook(
+		input.pid,
+		{ title: 'Private', description: '', code: 'import marimo' },
+		ACTOR,
+	);
+	return { app, editor: { ...owner, nid: other.id }, sessions };
+}
+
+it('keeps anonymous apps within their own limit while the owner starts a private editor', async () => {
+	const { app, editor, sessions } = await anonymousAppFixture();
+	const first = await launchNotebookSession(app);
+	await first.completion;
+	const reused = await launchNotebookSession({
+		...app,
+		anonymousApp: false,
+		initiatorId: uid('viewer'),
+	});
+	await reused.completion;
+	expect(reused.session_id).toBe(first.session_id);
+	expect(await sessions.getSession(app.pid, first.session_id)).toMatchObject({
+		user_id: ACTOR,
+		initiator_id: app.initiatorId,
+		anonymous_app: true,
+	});
+	const create = vi.spyOn(app.deps.compute, 'create');
+	await expect(launchNotebookSession({ ...app, nid: editor.nid })).rejects.toMatchObject({
+		status: 429,
+		limit: 'initiator',
+	});
+	expect(create).not.toHaveBeenCalled();
+	const pool = warmPool(app.deps);
+	const reserve = vi.spyOn(pool, 'reserve');
+	const deps = { ...app.deps, warmPool: pool };
+	await expect(launchNotebookSession({ ...app, deps, nid: editor.nid })).rejects.toMatchObject({
+		status: 429,
+	});
+	expect(reserve).not.toHaveBeenCalled();
+	const accepted = await launchNotebookSession({ ...editor, deps });
+	await accepted.completion;
+	expect(reserve).toHaveBeenCalledOnce();
+	await expect(launchNotebookSession({ ...editor, nid: app.nid })).rejects.toMatchObject({
+		status: 429,
+	});
+});
+
+it('releases denied anonymous starts and admits a retry despite a full editor quota', async () => {
+	const { app, editor, sessions } = await anonymousAppFixture();
+	const accepted = await launchNotebookSession(editor);
+	await accepted.completion;
+	const create = vi.spyOn(app.deps.compute, 'create');
+	await expect(
+		launchNotebookSession({
+			...app,
+			initiatorLimits: { maxNotebooks: 0, maxGpuNotebooks: 0 },
+		}),
+	).rejects.toMatchObject({ status: 429, limit: 'initiator' });
+	expect(create).not.toHaveBeenCalled();
+	await sessions.assertInitiatorCapacity(
+		{
+			project_id: app.pid,
+			notebook_id: createNotebookId(),
+			initiator_id: app.initiatorId,
+			anonymous_app: true,
+		},
+		app.initiatorLimits,
+	);
+	const retry = await launchNotebookSession(app);
+	expect(retry.reused).toBe(false);
+	await retry.completion;
+});
+
+it('blocks anonymous replacement but allows reuse at zero capacity', async () => {
+	const { app, sessions } = await anonymousAppFixture();
+	const existing = await launchNotebookSession({ ...app, anonymousApp: false });
+	await existing.completion;
+	const denied = { ...app, initiatorLimits: { maxNotebooks: 0, maxGpuNotebooks: 0 } };
+	await expect(
+		launchNotebookSession({
+			...denied,
+			body: { mode: 'app', replace_app_session_id: existing.session_id },
+		}),
+	).rejects.toMatchObject({ status: 400 });
+	const reused = await launchNotebookSession(denied);
+	await reused.completion;
+	expect(reused).toMatchObject({ reused: true, session_id: existing.session_id });
+	const session = await sessions.getSession(app.pid, existing.session_id);
+	expect(session.status).toBe('running');
+	expect(session.anonymous_app).toBeUndefined();
+});
+
+async function transactionalAppFixture(loseCommitReply = false) {
+	const { app: request, editor } = await anonymousAppFixture();
+	const { bucket } = request.deps;
+	const services = createServices({
+		...bucketStorage(bucket),
+		transactions: {
+			async run(_scopes, work) {
+				const result = await work({
+					records: bucket,
+					sessions: {
+						async list() {
+							const { objects } = await bucket.list({ prefix: paths.sessionsPrefix });
+							const records = await Promise.all(objects.map(({ key }) => bucket.get(key)));
+							return { records: records.filter((record) => record !== null) };
+						},
+					},
+				});
+				if (loseCommitReply) throw new MetadataStorageError('commit-unknown');
+				return result;
+			},
+		},
+	});
+	const app = { ...request, deps: { ...request.deps, services } };
+	const pool = new AppPoolService(bucket, services.sessions);
+	const readPool = () => pool.store.read(app.pid, app.nid);
+	const occupySlot = () =>
+		services.sessions.createSession({
+			project_id: app.pid,
+			notebook_id: editor.nid,
+			compute_resources: { gpu: app.deps.sandbox.resources?.gpu },
+			user_id: ACTOR,
+			initiator_id: app.initiatorId,
+			initiatorLimits: app.initiatorLimits,
+			anonymous_app: true,
+			mode: 'app',
+			sandbox_id: createSandboxId(),
+		});
+	return { app, readPool, occupySlot };
+}
+
+it.each(['initiator', 'gpu'])(
+	'releases reservations on repeated transactional %s denials',
+	async (limit) => {
+		const { app, readPool, occupySlot } = await transactionalAppFixture();
+		if (limit === 'gpu') {
+			app.initiatorLimits = { maxNotebooks: 2, maxGpuNotebooks: 1 };
+			app.deps.sandbox.resources = { gpu: 'A100' };
+		}
+		const blocker = await occupySlot();
+		for (let attempt = 0; attempt < 3; attempt++) {
+			await expect(launchNotebookSession(app)).rejects.toMatchObject({ status: 429, limit });
+			expect(await readPool()).toMatchObject({ members: [], assignments: [] });
+		}
+		const sessions = app.deps.services.sessions;
+		expect(await sessions.listSessions(app.nid)).toEqual([]);
+		await sessions.markSandboxReclaimed(
+			app.pid,
+			blocker.session_id,
+			new Date().toISOString(),
+			blocker.sandbox_id,
+		);
+		const accepted = await launchNotebookSession(app);
+		await accepted.completion;
+	},
+);
+
+async function warmAppFixture({ loseCommitReply = false } = {}) {
+	const fixture = await transactionalAppFixture(loseCommitReply);
+	const { app } = fixture;
+	const pool = warmPool(app.deps);
+	await pool.sweep();
+	return { ...fixture, pool, app: { ...app, deps: { ...app.deps, warmPool: pool } } };
+}
+
+it.each(['confirmed', 'failed', 'reply lost'])(
+	'fences warm reuse after a quota race (reservation release %s)',
+	async (outcome) => {
+		const { app, pool, readPool, occupySlot } = await warmAppFixture();
+		const [ready] = (await pool.store.read()).pools[0].members;
+		const reserve = pool.reserve.bind(pool);
+		vi.spyOn(pool, 'reserve').mockImplementationOnce(async (options) => {
+			const claim = await reserve(options);
+			expect(claim?.member.sandbox_id).toBe(ready.sandbox_id);
+			await occupySlot();
+			return claim;
+		});
+
+		const { bucket } = app.deps;
+		const put = bucket.put.bind(bucket);
+		const release = vi.spyOn(pool, 'releaseUnused');
+		const abandon = vi.spyOn(pool, 'abandon');
+		let claimedAtRelease = false;
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+			const removing =
+				key === paths.appPool(app.pid, app.nid) &&
+				typeof body === 'string' &&
+				JSON.parse(body).members.length === 0;
+			if (removing) {
+				claimedAtRelease = (await pool.store.read()).pools[0].members[0]?.state === 'claimed';
+				if (outcome === 'failed') throw new Error('reservation write failed');
+			}
+			const result = await put(key, body, options);
+			if (removing && outcome === 'reply lost') throw new Error('reservation response lost');
+			return result;
+		});
+		await expect(launchNotebookSession(app)).rejects.toMatchObject({
+			status: 429,
+			limit: 'initiator',
+		});
+		expect(claimedAtRelease).toBe(true);
+		const { members } = (await pool.store.read()).pools[0];
+		if (outcome === 'confirmed') {
+			expect(members).toMatchObject([{ state: 'ready', sandbox_id: ready.sandbox_id }]);
+			expect(await readPool()).toMatchObject({ members: [], assignments: [] });
+		} else {
+			expect(release).not.toHaveBeenCalled();
+			expect(abandon).toHaveBeenCalledOnce();
+			expect(members).toEqual([]);
+		}
+	},
+);
+
+it('retains the app member for reconciliation if the transaction commit reply is lost', async () => {
+	const { app, pool, readPool } = await warmAppFixture({ loseCommitReply: true });
+	const release = vi.spyOn(pool, 'releaseUnused');
+	await expect(launchNotebookSession(app)).rejects.toMatchObject({ kind: 'commit-unknown' });
+	expect(release).not.toHaveBeenCalled();
+	const [session] = await app.deps.services.sessions.listSessions(app.nid);
+	expect(await readPool()).toMatchObject({
+		members: [{ session_id: session.session_id, state: 'retiring' }],
+		assignments: [],
+	});
+});
+
+it('requires app mode, attribution and finite limits for anonymous capacity', async () => {
+	const { app } = await anonymousAppFixture();
+	for (const invalid of [
+		{ body: undefined },
+		{ initiatorId: undefined },
+		{ initiatorLimits: undefined },
+		{ initiatorLimits: { maxNotebooks: Infinity, maxGpuNotebooks: 0 } },
+		{ initiatorLimits: { maxNotebooks: -1, maxGpuNotebooks: 0 } },
+		{ initiatorLimits: { maxNotebooks: 1, maxGpuNotebooks: Number.NaN } },
+		{ initiatorLimits: { maxNotebooks: 1, maxGpuNotebooks: 0.5 } },
+	]) {
+		await expect(launchNotebookSession({ ...app, ...invalid })).rejects.toMatchObject({
+			status: 400,
+		});
+	}
+});
+
 it('excludes an intermediate reuse when a host switches compute', async () => {
 	const { input } = await fixture();
 	input.deps.sandbox.computeProfiles = [
@@ -695,18 +962,7 @@ it.each(['initiator', 'gpu'] as const)(
 	'leaves ready capacity alone at the %s limit',
 	async (reason) => {
 		const { input } = await fixture();
-		const pool = new WarmPoolService(
-			new WarmPoolStore(input.deps.bucket, 'kubernetes'),
-			input.deps.compute,
-			input.deps.services.sessions,
-			{
-				enabled: true,
-				size: 1,
-				profiles: [{ key: 'default', resources: {} }],
-				creationTimeoutMs: 300_000,
-				minimumRemainingMs: 60_000,
-			},
-		);
+		const pool = warmPool(input.deps);
 		const metrics = { increment: vi.fn(), gauge: vi.fn(), histogram: vi.fn() };
 		input.deps.metrics = metrics;
 		const reserve = vi.spyOn(pool, 'reserve');

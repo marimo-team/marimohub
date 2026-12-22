@@ -36,6 +36,7 @@ import {
 import { Millis, sleep } from '../../duration';
 import { EtagRecordCache } from '../../etagRecordCache';
 import {
+	BadRequestError,
 	ResourceExhaustedError,
 	ConflictError,
 	StartupCompletionExpiredError,
@@ -173,9 +174,27 @@ export interface InitiatorLimits {
 	maxGpuNotebooks: number;
 }
 
+export function validateAnonymousApp(
+	input: Pick<CreateSessionInput, 'mode' | 'initiator_id' | 'anonymous_app' | 'initiatorLimits'>,
+): void {
+	if (!input.anonymous_app) return;
+	const limits = input.initiatorLimits;
+	if (
+		input.mode !== 'app' ||
+		!input.initiator_id ||
+		!limits ||
+		![limits.maxNotebooks, limits.maxGpuNotebooks].every((n) => Number.isSafeInteger(n) && n >= 0)
+	) {
+		throw new BadRequestError(
+			'Anonymous apps require app mode, an initiator and bounded notebook limits',
+		);
+	}
+}
+
 export interface CreateSessionInput {
 	initiatorLimits?: InitiatorLimits;
 	initiator_id?: UserId;
+	anonymous_app?: true;
 	isolated_editor?: true;
 	origin?: Session['origin'];
 	idle_timeout_ms?: number;
@@ -514,12 +533,16 @@ export class SessionService {
 		return (await this.createSessionWithEtag(input)).value;
 	}
 
-	// An app and an editor for the same notebook share a slot. Count actual
-	// allocations across projects, including those still waiting for teardown.
+	// Within each quota, modes share a notebook slot across all unreclaimed allocations.
 	async assertInitiatorCapacity(
 		input: Pick<
 			CreateSessionInput,
-			'session_id' | 'initiator_id' | 'project_id' | 'notebook_id' | 'compute_resources'
+			| 'session_id'
+			| 'initiator_id'
+			| 'anonymous_app'
+			| 'project_id'
+			| 'notebook_id'
+			| 'compute_resources'
 		>,
 		limits: InitiatorLimits,
 	): Promise<void> {
@@ -530,6 +553,7 @@ export class SessionService {
 			invalidRecords: 'throw',
 			filter: (s) =>
 				s.initiator_id === initiatorId &&
+				s.anonymous_app === input.anonymous_app &&
 				s.session_id !== input.session_id &&
 				hasUnreclaimedSandbox(s),
 		});
@@ -558,6 +582,7 @@ export class SessionService {
 		input: CreateSessionInput,
 		admission?: EditorAdmissionPolicy,
 	): Promise<KnownObject<Session>> {
+		validateAnonymousApp(input);
 		if (this.transactions) {
 			const stable = { ...input, session_id: input.session_id ?? createSessionId() };
 			return this.transactions.run(
@@ -659,6 +684,7 @@ export class SessionService {
 			project_id: input.project_id,
 			user_id: input.user_id,
 			...(input.initiator_id !== undefined && { initiator_id: input.initiator_id }),
+			...(input.anonymous_app && { anonymous_app: true as const }),
 			...(input.isolated_editor && { isolated_editor: true as const }),
 			status: 'starting',
 			status_changed_at: now,

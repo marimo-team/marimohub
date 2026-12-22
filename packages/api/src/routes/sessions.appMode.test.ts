@@ -48,6 +48,14 @@ describe('Session routes (app mode)', () => {
 	const sessionsPath = (suffix = '', notebookId: NotebookId = nid) =>
 		`/projects/${pid}/notebooks/${notebookId}/sessions${suffix}`;
 
+	it('rejects host-only anonymous quota selection over HTTP', async () => {
+		await expectError(
+			await owner('POST', sessionsPath(), { mode: 'app', anonymousApp: true }),
+			422,
+			'VALIDATION_ERROR',
+		);
+	});
+
 	it('starts an app alongside an edit session; stopping one leaves the other', async () => {
 		const edit = await expectCreatedSession(await owner('POST', sessionsPath()));
 		const app = await expectCreatedSession(await owner('POST', sessionsPath(), { mode: 'app' }));
