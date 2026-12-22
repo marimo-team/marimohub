@@ -2682,7 +2682,9 @@ LIMIT
 		const { release } = pauseSchemaRead(integrations, false);
 		release();
 
-		expect((await loadSchema()).tables[0].columns[0].name).toBe('private');
+		const first = await loadSchema();
+		expect(first.tables[0].columns[0].name).toBe('private');
+		expect(first.cacheable).toBe(false);
 		expect((await loadSchema()).tables[0].columns[0].name).toBe('sales_id');
 	});
 
@@ -2700,6 +2702,7 @@ LIMIT
 		await load(large.id);
 		const limited = await load(small.id);
 		expect(limited.tables).toEqual([]);
+		expect(limited.cacheable).toBe(false);
 		expect(limited.counts.discovery_complete).toBe(false);
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
 		const fresh = await load(small.id, '?focus_namespace=sales&focus_table=sales');

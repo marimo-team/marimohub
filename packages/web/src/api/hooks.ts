@@ -1489,7 +1489,7 @@ export function useDataQuerySchemaQuery(
 	focus?: { namespace: readonly string[]; table: string } | null,
 	enabled = true,
 ) {
-	return useQuery({
+	const query = useQuery<components['schemas']['IntegrationQuerySchema']>({
 		queryKey: [
 			...browseKeys.querySchema(
 				projectId,
@@ -1500,8 +1500,7 @@ export function useDataQuerySchemaQuery(
 			revision,
 		],
 		enabled,
-		staleTime: BROWSE_SCHEMA_STALE_MS,
-		placeholderData: keepPreviousData,
+		staleTime: ({ state }) => (state.data?.cacheable === false ? 0 : BROWSE_SCHEMA_STALE_MS),
 		queryFn: ({ signal }) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/query/schema', {
@@ -1519,6 +1518,10 @@ export function useDataQuerySchemaQuery(
 				}),
 			),
 	});
+	// Do not expose a previous observer's private columns while refreshing on mount.
+	if (query.data?.cacheable === false && (!query.isFetchedAfterMount || query.isError))
+		return { ...query, data: undefined };
+	return query;
 }
 
 export function useRunDataQuery(projectId: string, integrationId: string) {

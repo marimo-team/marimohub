@@ -224,7 +224,9 @@ function SqlWorkspaceSession({
 		editorReadiness.getSnapshot,
 		editorReadiness.getSnapshot,
 	);
-	const [lastLoadedSchema, setLastLoadedSchema] = useState<typeof schemaQuery.data>(undefined);
+	const [lastLoadedSchema, setLastLoadedSchema] = useState<typeof schemaQuery.data | null>(
+		undefined,
+	);
 	const [fullscreen, setFullscreen] = useState(false);
 
 	useEffect(() => () => abortRef.current?.abort(), []);
@@ -298,9 +300,8 @@ function SqlWorkspaceSession({
 	if (activeFile && schemaQuery.isError) setActiveFile(undefined);
 
 	// Keep the editor mounted during table changes and failed refreshes within this revision.
-	if (schemaQuery.data !== undefined && schemaQuery.data !== lastLoadedSchema) {
-		setLastLoadedSchema(schemaQuery.data);
-	}
+	const reusable = schemaQuery.data?.cacheable === false ? null : schemaQuery.data;
+	if (reusable !== undefined && reusable !== lastLoadedSchema) setLastLoadedSchema(reusable);
 	const schema = schemaQuery.data ?? lastLoadedSchema;
 	if (schema === undefined) {
 		if (schemaQuery.isError) {
@@ -400,7 +401,7 @@ function SqlWorkspaceSession({
 				ref={editorRef}
 				wrapLines={Boolean(s3)}
 				initialSql={stored.draft || (s3 ? S3_STARTER_SQL : defaultSql(dialect))}
-				tables={schema.tables}
+				tables={schema?.tables ?? []}
 				fileColumns={inspection?.columns}
 				integrationName={integrationName}
 				dialect={dialect}
@@ -414,10 +415,12 @@ function SqlWorkspaceSession({
 				</output>
 			) : schemaQuery.isError ? (
 				<p className="border-t bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-					Couldn’t refresh completions; showing the last loaded schema.
+					{schema
+						? 'Couldn’t refresh completions. Showing the last loaded schema.'
+						: 'Couldn’t refresh completions.'}
 				</p>
 			) : null}
-			{schema.truncated.tables || schema.truncated.columns || schema.truncated.bytes ? (
+			{schema && (schema.truncated.tables || schema.truncated.columns || schema.truncated.bytes) ? (
 				<p className="flex items-center gap-1.5 border-t bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
 					Completion schema is bounded; some tables or columns were omitted.
 					<Tooltip content={completionSchemaSummary(schema.counts)}>

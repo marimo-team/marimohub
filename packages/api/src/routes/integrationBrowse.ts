@@ -262,6 +262,7 @@ const DataQueryResultSchema = z
 
 const QuerySchemaSchema = z
 	.object({
+		cacheable: z.boolean().optional(),
 		tables: z.array(
 			z.object({
 				namespace: z.array(z.string()),
@@ -1118,7 +1119,7 @@ async function loadQuerySchema(
 	const cached = cache.getIfPresent(schemaKey);
 	if (cached && cached.expiresAt <= Date.now()) cache.delete(schemaKey);
 	const coalesced = cache.hasPending(schemaKey);
-	const { snapshot } = await cache.getOrLoad(
+	const { snapshot, cacheable } = await cache.getOrLoad(
 		schemaKey,
 		async () => {
 			const collected = await collectQuerySchema(integrations, pid, iid, user.email, focus, () =>
@@ -1130,7 +1131,7 @@ async function loadQuerySchema(
 		{ cacheIf: (entry) => entry.cacheable },
 	);
 	if (coalesced) await confirm();
-	return { snapshot, dialect, integrationKind: capability.integration_kind, confirm };
+	return { snapshot, cacheable, dialect, integrationKind: capability.integration_kind, confirm };
 }
 
 export function clearIntegrationBrowseStateForTests(): void {
@@ -1510,11 +1511,13 @@ app.openapi(getDataQuerySchema, async (c) => {
 		throw new NotFoundError('Run SQL is not enabled on this deployment');
 	}
 	const schema = await loadQuerySchema(context, integrations, 'browse', c.req.valid('query'));
-	const data = schema?.snapshot ?? {
-		tables: [],
-		truncated: { tables: false, columns: false, bytes: false },
-		counts: { tables: 0, discovered_tables: 0, columns: 0, discovery_complete: true },
-	};
+	const data = schema
+		? { ...schema.snapshot, cacheable: schema.cacheable }
+		: {
+				tables: [],
+				truncated: { tables: false, columns: false, bytes: false },
+				counts: { tables: 0, discovered_tables: 0, columns: 0, discovery_complete: true },
+			};
 	return c.json({ success: true, data }, 200);
 });
 
