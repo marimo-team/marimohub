@@ -48,7 +48,7 @@ function fakeRunner(
 	return {
 		executed,
 		release,
-		async execute(run: JobRun): Promise<JobRun> {
+		async execute(run: JobRun, onDestroyed?: (id: SandboxId) => void): Promise<JobRun> {
 			executed.push(run);
 			const provisioning = await env.jobRuns.transition(run, 'provision', () => ({
 				sandbox_id: SB,
@@ -67,6 +67,7 @@ function fakeRunner(
 					...(outcome === 'fail' ? { error: { code: 'NOTEBOOK_FAILED', message: 'boom' } } : {}),
 				}),
 			);
+			onDestroyed?.(SB);
 			return done.run;
 		},
 	};
@@ -839,6 +840,41 @@ describe('JobScheduler', () => {
 		now += 5 * MINUTE;
 		expect((await s.tick()).dispatched).toBe(1);
 		await settle(s);
+	});
+
+	it.each(['succeed', 'fail'] as const)(
+		'reclaims the sandbox on restart if the runner exits after the %s transition',
+		async (outcome) => {
+			const job = await createJob({ schedule: undefined });
+			const run = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+			const finished = await fakeRunner(env, outcome, () => now).execute(run);
+			expect(finished.sandbox_id).toBe(SB);
+			expect(await env.jobRuns.getMarker(run)).not.toBeNull();
+
+			const restarted = scheduler(fakeRunner(env));
+			await restarted.tick();
+			await settle(restarted);
+			expect(await env.jobRuns.getMarker(run)).toBeNull();
+			expect((await env.jobRuns.getRun(pid, nid, job.id, run.run_id)).status).toBe(finished.status);
+			expect(compute.destroyed).toContain(SB);
+		},
+	);
+
+	it('releases capacity when sandbox cleanup succeeds but the audit write fails', async () => {
+		const job = await createJob({ schedule: undefined });
+		const enqueue = () => env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		const finished = await fakeRunner(env, 'succeed', () => now).execute(await enqueue());
+		await enqueue();
+		vi.spyOn(env.events, 'append').mockRejectedValueOnce(new Error('audit unavailable'));
+		const restarted = scheduler(fakeRunner(env), {
+			events: env.events,
+			config: { ...CONFIG, maxConcurrentRuns: 1 },
+		});
+		const result = await restarted.tick();
+		await settle(restarted);
+		expect(compute.destroyed).toContain(SB);
+		expect(await env.jobRuns.getMarker(finished)).not.toBeNull();
+		expect(result.dispatched).toBe(1);
 	});
 
 	it('reclaims an active run past its deadline: destroys the sandbox and lands timed_out', async () => {

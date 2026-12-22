@@ -5,7 +5,12 @@ import { startCompletion, currentCompletions } from '@codemirror/autocomplete';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import { projectKeys, userKeys } from '@/api/queryKeys';
-import { createTestQueryClient, installRangeClientRects, setupUser } from '@/test/render';
+import {
+	createTestQueryClient,
+	installRangeClientRects,
+	jsonError,
+	setupUser,
+} from '@/test/render';
 import { sqlWorkspaceKey } from './sqlWorkspaceUtils';
 import {
 	IID,
@@ -178,6 +183,28 @@ describe('S3 file queries', () => {
 		expect(localStorage.getItem(storageKey)).toBe(draft);
 	});
 
+	it('keeps the next SQL instruction typed while an earlier request is running', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const generateFileSql = vi.fn(() => late.promise);
+		setup(detail, { ...s3, aiQueryEnabled: true, generateFileSql });
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		await user.click(await button('Inspect columns'));
+		const instruction = await screen.findByLabelText('AI SQL instruction');
+		await user.type(instruction, 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(generateFileSql).toHaveBeenCalledOnce());
+		await user.clear(instruction);
+		await user.type(instruction, 'Group by month');
+		expect(instruction).toHaveValue('Group by month');
+
+		late.resolve(Response.json({ success: true, data: { sql: 'SELECT 7' } }));
+		await button('Apply SQL');
+		expect(editor).toHaveTextContent('SELECT 7');
+		expect(instruction).toHaveValue('Group by month');
+	});
+
 	it('drops a late AI answer after switching files even when the draft is unchanged', async () => {
 		const user = setupUser();
 		const late = deferred<Response>();
@@ -205,6 +232,59 @@ describe('S3 file queries', () => {
 		expect(document.querySelector('.cm-content')).not.toHaveTextContent('SELECT 999');
 		expect(screen.queryByText('DOUBLE')).toBeNull();
 		expect(screen.queryByLabelText('AI SQL instruction')).toBeNull();
+	});
+
+	it('keeps the new file inspection and instruction when a previous file query fails', async () => {
+		const user = setupUser();
+		const late = deferred<Response>();
+		const queryResponse = vi.fn(() => late.promise);
+		setup(detail, {
+			...s3,
+			aiQueryEnabled: true,
+			queryResponse,
+			objectEntries: [object('other.csv')],
+		});
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		expect(editor).toHaveTextContent('data/file.csv');
+		await user.click(await button('Run'));
+		await waitFor(() => expect(queryResponse).toHaveBeenCalledOnce());
+
+		await pickOtherFile(user);
+		await user.click(await button('Insert'));
+		expect(editor).toHaveTextContent('other.csv');
+		await user.click(await button('Inspect columns'));
+		await button('Insert column Order "Total"');
+		await user.type(await screen.findByLabelText('AI SQL instruction'), 'Group by region');
+
+		late.resolve(jsonError('SERVICE_UNAVAILABLE', 'First query timed out', 503));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
+		expect
+			.soft(screen.queryByRole('button', { name: 'Insert column Order "Total"' }))
+			.not.toBeNull();
+		expect(screen.queryByLabelText('AI SQL instruction')).toHaveValue('Group by region');
+	});
+
+	it('preserves the statement boundary when AI revises a selection including its semicolon', async () => {
+		const user = setupUser();
+		setup(detail, { ...s3, aiQueryEnabled: true });
+		await user.click(await button('Open in SQL'));
+		const editor = await waitForSqlEditor();
+		const view = EditorView.findFromDOM(editor!)!;
+		await user.click(await button('Inspect columns'));
+		const instruction = await screen.findByLabelText('AI SQL instruction');
+		const end = view.state.doc.length;
+		expect(view.state.doc.toString()).toMatch(/;$/);
+		act(() =>
+			view.dispatch({
+				changes: { from: end, insert: '\nSELECT 2;' },
+				selection: { anchor: 0, head: end },
+			}),
+		);
+		await user.type(instruction, 'Count rows');
+		await user.click(await button('Apply SQL'));
+		await waitFor(() => expect(editor).toHaveTextContent('SELECT 7'));
+		expect(view.state.doc.toString()).toBe('SELECT 7;\nSELECT 2;');
 	});
 
 	it('ignores a late AI denial after refreshing the same inspection', async () => {

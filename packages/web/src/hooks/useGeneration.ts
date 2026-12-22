@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 
 export interface Generation {
 	/** Invalidate everything in flight and return the new current generation. */
@@ -22,4 +22,16 @@ export function useGeneration(): Generation {
 	const current = useCallback(() => ref.current, []);
 	const isCurrent = useCallback((generation: number) => ref.current === generation, []);
 	return useMemo(() => ({ bump, current, isCurrent }), [bump, current, isCurrent]);
+}
+
+/** Ignore late completions after navigating away, even when returning to the same key. */
+export function useScopedGeneration(key: string | null): Generation {
+	const generation = useGeneration();
+	useLayoutEffect(
+		() => () => {
+			generation.bump();
+		},
+		[generation, key],
+	);
+	return generation;
 }

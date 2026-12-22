@@ -215,6 +215,14 @@ describe('toolPreview', () => {
 		expect(output).toMatchObject({ total: 250, truncated: false, truncated_paths: ['$.items'] });
 	});
 
+	it('drops the cursor when an external MCP page exceeds the item count limit', () => {
+		const items = Array.from({ length: 101 }, (_, i) => `table-${i}`);
+		const output = boundedOutput({ items, next_cursor: 'after-table-100' });
+		expect(output.items).toEqual(items.slice(0, 100));
+		expect(output.truncated_paths).toEqual(['$.items']);
+		expect(output).not.toHaveProperty('next_cursor');
+	});
+
 	it('never truncates a long cursor', () => {
 		const output = boundedOutput({ items: [1, 2], next_cursor: 'c'.repeat(30_000) });
 		expect(output).toEqual({ items: [1, 2], next_cursor: 'c'.repeat(30_000) });

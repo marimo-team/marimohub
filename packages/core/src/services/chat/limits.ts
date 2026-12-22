@@ -17,3 +17,7 @@ export const CHAT_LIMITS = {
 	conversationRecordCharacters: 480_000,
 	rememberedGrants: 200,
 } as const;
+
+export function truncateChatTitle(value: string): string {
+	return value.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '');
+}

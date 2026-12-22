@@ -285,6 +285,125 @@ it('releases a stopped turn while inherited instructions are still loading', asy
 	}
 });
 
+it('does not stop a resumed turn when a duplicate stop acknowledgement arrives late', async () => {
+	const { input } = await contextFixture(chatModel(hangingStream(), textStream('Resumed')));
+	const streaming = Promise.withResolvers<void>();
+	const first = executeTurn({
+		...input,
+		publish(chunk) {
+			if (chunk.type === 'text-delta') streaming.resolve();
+		},
+	});
+	const stopped = expect(first).rejects.toThrow(/stopped/i);
+	await streaming.promise;
+
+	const committed = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const original = ConversationService.prototype.requestStop;
+	const stop = vi
+		.spyOn(ConversationService.prototype, 'requestStop')
+		.mockImplementationOnce(async function (this: ConversationService, ...args) {
+			const result = await original.apply(this, args);
+			committed.resolve();
+			await release.promise;
+			return result;
+		});
+	try {
+		const slowStop = stopConversation(input);
+		await committed.promise;
+		await stopConversation(input);
+		await stopped;
+
+		const resumed = executeTurn({ ...input, resume: true, onStarted: () => release.resolve() });
+		await expect(slowStop).resolves.toEqual({ stopped: true });
+		const { conversation } = await resumed;
+		expect(conversation.messages.at(-1)?.parts).toMatchObject([{ type: 'text', text: 'Resumed' }]);
+	} finally {
+		release.resolve();
+		stop.mockRestore();
+	}
+});
+
+it('keeps the notebook chosen by the user while chat is opening a newly launched notebook', async () => {
+	const { input } = await contextFixture(
+		chatModel(
+			toolCallStream('create_notebook', { title: 'New', launch: true }),
+			textStream('Done'),
+		),
+	);
+	const { deps, pid, cid } = input;
+	const create = (title: string) =>
+		deps.services.notebooks.createNotebook(pid, { title, description: '', code: '' }, ACTOR);
+	const selected = await create('Selected');
+	const launched = await create('New');
+	await new ChatPermissionStore(deps.bucket).grant(pid, ACTOR, {
+		kind: 'tool',
+		scope_key: 'tool:create_notebook',
+		scope_label: 'creating notebooks',
+		action: 'Create a notebook',
+	});
+	const call = vi.spyOn(Client.prototype, 'callTool').mockResolvedValueOnce({
+		content: [],
+		structuredContent: { notebook_id: launched.id, launched: true },
+	});
+	const put = deps.bucket.put.bind(deps.bucket);
+	let switched = false;
+	const write = vi.spyOn(deps.bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (
+			!switched &&
+			typeof body === 'string' &&
+			body.includes(`"working_notebook":"${launched.id}"`)
+		) {
+			switched = true;
+			await new ConversationService(deps.bucket).setWorkingNotebook(pid, ACTOR, cid, selected.id);
+		}
+		return put(key, body, options);
+	});
+	try {
+		const { conversation } = await executeTurn(input);
+		expect(switched).toBe(true);
+		expect(conversation.working_notebook).toBe(selected.id);
+	} finally {
+		write.mockRestore();
+		call.mockRestore();
+	}
+});
+
+it('includes the newest unresolved write in inference after two interrupted turns', async () => {
+	const { input, model } = await contextFixture();
+	const { deps, pid, cid } = input;
+	const service = new ConversationService(deps.bucket);
+	await service.send(pid, ACTOR, cid, 'Create reports', async (_messages, turn) => {
+		for (let i = 0; i < CHAT_LIMITS.toolCallsPerTurn; i++) {
+			const call = { id: String(i), name: 'create_notebook' };
+			await turn.checkpoint({ ...call, type: 'tool_started' });
+			await turn.checkpoint({
+				...call,
+				type: 'tool_completed',
+				result: 'Lost reply',
+				outcome: 'uncertain',
+			});
+		}
+		return [{ type: 'text', text: 'Check the notebooks.' }];
+	});
+	await expect(
+		service.resume(
+			pid,
+			ACTOR,
+			cid,
+			async (_messages, turn) => {
+				await turn.checkpoint({ type: 'tool_started', name: 'run_job', id: 'job' });
+				throw new Error('Interrupted');
+			},
+			{ acknowledgeUncertain: true },
+		),
+	).rejects.toThrow('Interrupted');
+	const latest = (await service.get(pid, ACTOR, cid)).continuation!.unresolved_calls.at(-1)!;
+	expect(latest.name).toBe('run_job');
+	await executeTurn({ ...input, resume: true, acknowledgeUncertain: true });
+	expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain(latest.id);
+});
+
 it('does not leave a live stream when authorization expires while staging attachments', async () => {
 	const { input, model } = await contextFixture();
 	const expires = Date.now() + 60_000;
@@ -347,6 +466,28 @@ it('includes up to four images, prioritizing the newest messages', async () => {
 	expect(
 		prompts.map(({ content }) => content.filter((part) => part.type === 'file').length),
 	).toEqual([3, 1]);
+});
+
+it('keeps the original attachment available when resuming past the text history window', async () => {
+	const partial = 'x'.repeat(CHAT_LIMITS.answerCharacters);
+	const model = chatModel(
+		textStream(partial, 'length'),
+		textStream(partial, 'length'),
+		textStream('Done'),
+	);
+	const { input } = await contextFixture(model);
+	const { conversation } = await executeTurn({
+		...input,
+		content: 'Analyze this dataset',
+		attachments: [{ name: 'sales.csv', mediaType: 'text/csv', data: 'YSxi' }],
+	});
+	const file = conversation.messages[0].metadata.attachments![0];
+	await executeTurn({ ...input, resume: true });
+	await executeTurn({ ...input, resume: true });
+	const hasAttachment = model.doStreamCalls.map(({ prompt }) =>
+		JSON.stringify(prompt).includes(file.id),
+	);
+	expect(hasAttachment).toEqual([true, true, true]);
 });
 
 it('releases a stopped turn while an image attachment read is stalled', async () => {
@@ -416,16 +557,16 @@ it.each(['org', 'deployment'])(
 	async (source) => {
 		const { integrations, org, model, input } = await contextFixture();
 		const config = { skills: [{ name: 'shared', content: 'Skill body' }] };
-		if (source === 'org') await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
-		else
-			input.deps.deploymentSkills = [
-				{ name: 'shared', content: 'Image instructions', directory: '/skills/shared' },
-			];
 		const local = await integrations.create(
 			input.pid,
 			{ kind: 'agent_context', name: 'project', config },
 			ACTOR,
 		);
+		if (source === 'org') await org.create({ kind: 'agent_context', name: 'org', config }, ACTOR);
+		else
+			input.deps.deploymentSkills = [
+				{ name: 'shared', content: 'Image instructions', directory: '/skills/shared' },
+			];
 		await expect(executeTurn(input)).rejects.toThrow('Duplicate agent skill');
 		expect(model.doStreamCalls).toHaveLength(0);
 		const failed = await getConversation(input);
@@ -607,6 +748,62 @@ it.each([
 	const reply = model.doStreamCalls[1].prompt.filter((message) => message.role === 'tool');
 	expect(JSON.stringify(reply)).toContain('revoked');
 	expect(JSON.stringify(reply)).not.toContain(result);
+});
+
+it('does not flag an uncertain write when consent lookup fails before dispatch', async () => {
+	const model = chatModel(
+		toolCallStream('create_notebook', { title: 'Report', code: 'import marimo' }),
+		textStream('I could not check your permission.'),
+	);
+	const { input } = await contextFixture(model);
+	using find = vi
+		.spyOn(ChatPermissionStore.prototype, 'find')
+		.mockRejectedValueOnce(new Error('Permission store unavailable'));
+	using dispatch = vi.spyOn(Client.prototype, 'callTool');
+
+	await executeTurn(input);
+	expect(find).toHaveBeenCalledOnce();
+	expect(dispatch).not.toHaveBeenCalled();
+	const { conversation } = await getConversation(input);
+	expect(conversation.continuation?.unresolved_calls ?? []).toEqual([]);
+});
+
+it('keeps a task resumable if the only text precedes a tool call and the final step is empty', async () => {
+	const model = chatModel(
+		{
+			stream: new ReadableStream({
+				start(controller) {
+					controller.enqueue({ type: 'text-start', id: 'plan' });
+					controller.enqueue({
+						type: 'text-delta',
+						id: 'plan',
+						delta: 'I will check the catalog.',
+					});
+					controller.enqueue({ type: 'text-end', id: 'plan' });
+					controller.enqueue({
+						type: 'tool-call',
+						toolCallId: 'lookup',
+						toolName: 'list_catalog',
+						input: '{}',
+					});
+					controller.enqueue(finish('tool-calls'));
+					controller.close();
+				},
+			}),
+		},
+		textStream(''),
+	);
+	const { input } = await contextFixture(model);
+	await executeTurn(input).catch((error: unknown) => {
+		expect(error).toBeInstanceOf(UnavailableError);
+	});
+	const result = model.doStreamCalls[1].prompt.find((message) => message.role === 'tool');
+	expect(JSON.stringify(result)).toContain('projects');
+	const { conversation } = await getConversation(input);
+	expect(conversation.continuation).toMatchObject({
+		status: 'paused',
+		observations: [{ name: 'list_catalog' }],
+	});
 });
 
 it('pauses before sending oversized inherited context to the provider', async () => {

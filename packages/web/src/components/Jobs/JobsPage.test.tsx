@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
+import { projectKeys } from '@/api/queryKeys';
+import { deferred } from '@/test/deferred';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { JobsPage } from './JobsPage';
 import type { Job, JobRun } from '@/types';
@@ -71,6 +73,7 @@ interface World {
 	jobsCapabilityMissing?: boolean;
 	/** Reject manual triggers with this envelope. */
 	triggerError?: Response;
+	triggerGate?: Promise<void>;
 	/**
 	 * Live views a running run returns, in order: null means its server is not answering yet,
 	 * and an Error fails the request.
@@ -158,6 +161,7 @@ function makeFetch(world: World = {}) {
 			return new Response(world.logs ?? 'log line', { headers: { 'content-type': 'text/plain' } });
 		}
 		if (method === 'POST' && url.endsWith('/runs')) {
+			await world.triggerGate;
 			if (world.triggerError) return world.triggerError;
 			const queued = run({
 				run_id: 'run_02',
@@ -352,6 +356,25 @@ describe('JobsPage', () => {
 		expect(await screen.findByText('Traceback: boom')).toBeInTheDocument();
 	});
 
+	it('hides cached raw logs when a project refresh changes the editor to a viewer', async () => {
+		const world: World = {
+			role: 'editor',
+			logs: 'Private traceback',
+			jobs: [job({ consumer_history: 'shared' })],
+		};
+		makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage('?job=job-1&run=run_01');
+		await user.click(await screen.findByRole('tab', { name: 'Logs' }));
+		await screen.findByText('Private traceback');
+
+		world.role = 'viewer';
+		await act(async () => client.refetchQueries({ queryKey: projectKeys.detail(PID) }));
+		await waitFor(() => expect(screen.getByRole('tab', { name: 'Logs' })).toBeDisabled());
+		expect(screen.queryByText('Private traceback')).toBeNull();
+		expect(screen.getByRole('tab', { name: 'Output' })).toHaveAttribute('aria-selected', 'true');
+	});
+
 	it('shows an empty state when a run has no logs', async () => {
 		makeFetch({ logs: ' \n' });
 		const user = setupUser();
@@ -425,6 +448,30 @@ describe('JobsPage', () => {
 		expect(
 			await screen.findByText('Waiting for the scheduler to pick this run up.'),
 		).toBeInTheDocument();
+	});
+
+	it('keeps the job selected while another job’s Run now request finishes', async () => {
+		const gate = deferred();
+		const { calls } = makeFetch({
+			jobs: [job(), job({ id: 'job-2', name: 'Weekly report' })],
+			triggerGate: gate.promise,
+			runs: [],
+		});
+		const user = setupUser();
+		renderPage('?job=job-1');
+		await user.click(await screen.findByRole('button', { name: /Run now/ }));
+		await waitFor(() =>
+			expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/jobs/job-1/runs'))).toBe(
+				true,
+			),
+		);
+		await user.click(screen.getByRole('button', { name: /Weekly report/ }));
+		await screen.findByRole('heading', { name: 'Weekly report' });
+
+		gate.resolve();
+		await screen.findByText('Run queued');
+		expect(screen.getByRole('status', { name: 'Current search' })).toHaveTextContent('?job=job-2');
+		expect(screen.getByRole('heading', { name: 'Weekly report' })).toBeVisible();
 	});
 
 	it('cancels an in-progress run after confirmation', async () => {

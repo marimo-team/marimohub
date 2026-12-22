@@ -13,6 +13,7 @@ import {
 	defineIntegration,
 	IntegrationRegistry,
 	Millis,
+	ObjectBrowseError,
 	OrgIntegrationsStore,
 	ProjectIntegrationsStore,
 	UnavailableError,
@@ -669,6 +670,42 @@ describe('Data browser routes', () => {
 			base: `/projects/${pid}/integrations/${created.id}/browse`,
 		};
 	}
+
+	it('reaches tables before spending the search budget on Databricks catalogs', async () => {
+		const { manager, base, probe } = await databricksApi();
+		const catalogs = Array.from({ length: 16 }, (_, i) => ({ name: `catalog_${i}` }));
+		probe.fetch.mockImplementation(async (url) => {
+			const path = new URL(url).pathname;
+			const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+			if (path.endsWith('/catalogs')) return json({ catalogs });
+			if (path.endsWith('/schemas')) return json({ schemas: [{ name: 'sales' }] });
+			if (path.endsWith('/tables')) return json({ tables: [{ name: 'orders' }] });
+			throw new Error(`Unexpected Databricks request: ${path}`);
+		});
+
+		const search = async (suffix = '') =>
+			expectOk(
+				await manager('GET', `${base}/tables/search?q=orders${suffix}`),
+				'integrations.project.browse.search-tables',
+			);
+		const result = await search();
+		expect(probe.fetch.mock.calls.length).toBeLessThanOrEqual(32);
+		expect(await search('&namespace=catalog_0&namespace=sales')).toMatchObject({
+			items: [{ table: 'orders' }],
+		});
+		expect(result.items).toContainEqual(expect.objectContaining({ table: 'orders' }));
+	});
+
+	it('retires other Databricks page sizes when a catalog refresh is denied', async () => {
+		const { manager, base, probe } = await databricksApi();
+		const url = `${base}/namespaces?limit=10`;
+		await expectOk(await manager('GET', url));
+		probe.fetch.mockResolvedValue({ ok: false, status: 403, json: async () => ({}) });
+
+		const denied = await manager('GET', `${base}/namespaces?limit=20&fresh=true`);
+		expect(denied.ok).toBe(false);
+		expect((await manager('GET', url)).status).toBe(denied.status);
+	});
 
 	it('keeps Databricks cluster paths metadata-only with a notebook snippet in full mode', async () => {
 		const { manager, base, probe, deps } = await databricksApi('/sql/protocolv1/o/123/cluster');
@@ -1421,6 +1458,19 @@ describe('Data browser routes', () => {
 		expect(versions.items).toEqual([expect.objectContaining({ version_id: 'v1' })]);
 	});
 
+	it('stops serving a cached object listing after the provider denies a refresh', async () => {
+		const pid = await createProject();
+		const created = await createObjectStore(pid);
+		const url = `/projects/${pid}/integrations/${created.id}/browse/objects?bucket=lake`;
+		await expectOk(await request('GET', url));
+		vi.spyOn(objectBrowser, 'listObjects').mockRejectedValue(
+			new ObjectBrowseError('access_denied', 'Listing access revoked'),
+		);
+
+		await expectError(await request('GET', `${url}&fresh=true`), 403, 'FORBIDDEN');
+		await expectError(await request('GET', url), 403, 'FORBIDDEN');
+	});
+
 	it('reports low-cardinality object metadata cache outcomes', async () => {
 		const metrics = { increment: vi.fn(), gauge: vi.fn() };
 		(deps as typeof deps & { metrics: typeof metrics }).metrics = metrics;
@@ -1504,6 +1554,32 @@ describe('Data browser routes', () => {
 				`${base}?bucket=lake&query=needle&modified_after=2026-08-12T00%3A00%3A00.1Z&modified_before=2026-08-12T00%3A00%3A00.100Z`,
 			),
 		);
+	});
+
+	it('discards an object preview when the connection switches buckets during the read', async () => {
+		deps.dataBrowser.preview = true;
+		const pid = await createProject();
+		const created = await createObjectStore(pid);
+		const connection = `/projects/${pid}/integrations/${created.id}`;
+		const preview = objectBrowser.previewObject.bind(objectBrowser);
+		vi.spyOn(objectBrowser, 'previewObject').mockImplementationOnce(async (...args) => {
+			const data = await preview(...args);
+			await expectOk(
+				await request('PATCH', connection, {
+					config: {
+						bucket: 'replacement',
+						auth: { method: 'static', access_key_id: 'access', secret_access_key: 'secret' },
+					},
+				}),
+			);
+			return data;
+		});
+		const response = await request('POST', `${connection}/browse/objects/preview`, {
+			bucket: 'lake',
+			key: 'events.jsonl',
+			limit: 5,
+		});
+		await expectError(response, 409, 'CONFLICT');
 	});
 
 	it('enforces object search and preview budgets independently', async () => {
@@ -1829,6 +1905,28 @@ describe('Data browser routes', () => {
 		const eventsText = await eventsResponse.text();
 		expect(eventsText).toContain('integration.query');
 		expect(eventsText).not.toContain('audit-secret-must-not-leak');
+	});
+
+	it('withholds pending SQL rows after the manager is demoted to editor', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const manager = uid('query-manager');
+		const members = `/projects/${pid}/members`;
+		await expectOk(await request('POST', members, { user_id: manager, role: 'manager' }), 201);
+		const executions: DataQueryExecution[] = [];
+		const service = queryService(executions, async () => {
+			await expectOk(await request('PUT', `${members}/${manager}`, { role: 'editor' }));
+			return { columns: ['amount'], rows: [[42]], truncated: false };
+		});
+		const { query } = queryApi({ userId: manager, service });
+		const run = () =>
+			query('POST', `/projects/${pid}/integrations/${created.id}/browse/query`, {
+				sql: 'SELECT 42 AS amount',
+			});
+		const first = await run();
+		await expectError(await run(), 403, 'FORBIDDEN');
+		expect(executions).toHaveLength(1);
+		await expectError(first, 403, 'FORBIDDEN');
 	});
 
 	it('keeps Run SQL unavailable unless its independent gate and executor are both present', async () => {
@@ -2215,6 +2313,30 @@ LIMIT
 		);
 	});
 
+	it('matches quoted CSV columns using DuckDB case rules when revising SQL', async () => {
+		const { inspect, describe, query, url, generateSql, executions } = await setupInspection();
+		describe.mockResolvedValueOnce({
+			columns: ['column_name', 'column_type'],
+			rows: [['Amount', 'DOUBLE']],
+			truncated: false,
+		});
+		const { inspection } = await inspect();
+		const sql = executions[0].sql.replace('DESCRIBE SELECT *', 'SELECT "amount"');
+		generateSql.mockResolvedValueOnce('SELECT SUM("column_1") FROM selected_file');
+		const response = await query('POST', `${url}/generate`, {
+			inspection,
+			mode: 'revise',
+			instruction: 'Sum column_1',
+			sql,
+		});
+
+		const revised = await expectOk(response, 'integrations.project.browse.generate-query');
+		expect(revised.sql).toBe(sql.replace('"amount"', 'SUM("Amount")'));
+		expect(generateSql).toHaveBeenCalledWith(
+			expect.objectContaining({ sql: 'SELECT "column_1" FROM selected_file' }),
+		);
+	});
+
 	it('rejects unrelated drafts, forged and stale inspection contexts before AI', async () => {
 		const { url, query, inspect, generateSql, replaceFile } = await setupInspection();
 		const { inspection } = await inspect();
@@ -2497,7 +2619,10 @@ LIMIT
 			await query('POST', `${base}/generate`, { mode: 'generate', instruction: 'Show rows' }),
 		);
 		expect(generateSql).toHaveBeenCalledOnce();
-		expect(capability).toHaveBeenCalledTimes(2);
+		expect(capability).toHaveBeenCalledTimes(3);
+		expect(capability.mock.invocationCallOrder[2]).toBeGreaterThan(
+			generateSql.mock.invocationCallOrder[0],
+		);
 		expect(schemas).toHaveBeenCalledOnce();
 		expect(browseNamespaces).toHaveBeenCalledTimes(callsAfterMiss);
 	});
@@ -2537,6 +2662,70 @@ LIMIT
 		);
 		expect(schema.tables[0]).toMatchObject({ namespace: ['a.b', 'x+&'], name: 'a.b|x+&' });
 		expect((await loadSchema()).tables[0].namespace).toEqual(['sales']);
+	});
+
+	it('counts each qualified table once when catalog listings repeat names', async () => {
+		const { loadSchema, integrations } = await setupCatalogSchema('multi-catalog');
+		const columns = vi.spyOn(integrations, 'browseTableSchema');
+		const schema = await loadSchema();
+
+		expect(schema.tables.map(({ namespace, name }) => [namespace[0], name])).toEqual([
+			['east', 'Orders'],
+			['west', 'Orders'],
+		]);
+		expect(schema.counts).toMatchObject({ tables: 2, discovered_tables: 2, columns: 2 });
+		expect(columns).toHaveBeenCalledTimes(2);
+	});
+
+	it('reloads SQL completions when the provider marks column metadata non-cacheable', async () => {
+		const { loadSchema, integrations } = await setupCatalogSchema('small-catalog');
+		const { release } = pauseSchemaRead(integrations, false);
+		release();
+
+		const first = await loadSchema();
+		expect(first.tables[0].columns[0].name).toBe('private');
+		expect(first.cacheable).toBe(false);
+		expect((await loadSchema()).tables[0].columns[0].name).toBe('sales_id');
+	});
+
+	it('retries empty SQL completions after the shared work budget resets', async () => {
+		const pid = await createProject();
+		const large = await createBrowsable(pid, 'warehouse', { token: 'schema-work-limit' });
+		const small = await createBrowsable(pid, 'lake', { token: 'small-catalog' });
+		const { query } = queryApi();
+		const load = async (id: string, search = '') =>
+			expectOk(
+				await query('GET', `/projects/${pid}/integrations/${id}/browse/query/schema${search}`),
+				'integrations.project.browse.query-schema',
+			);
+
+		await load(large.id);
+		const limited = await load(small.id);
+		expect(limited.tables).toEqual([]);
+		expect(limited.cacheable).toBe(false);
+		expect(limited.counts.discovery_complete).toBe(false);
+		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+		const fresh = await load(small.id, '?focus_namespace=sales&focus_table=sales');
+		expect(fresh.tables).toMatchObject([{ name: 'sales' }]);
+		expect((await load(small.id)).tables).toEqual(fresh.tables);
+	});
+
+	it('discards generated SQL when the connection changes during inference', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'lake', { token: 'small-catalog' });
+		const base = `/projects/${pid}/integrations/${created.id}`;
+		const generateSql = vi.fn(async () => {
+			await expectOk(await request('PATCH', base, { config: { token: 'multi-catalog' } }));
+			return 'SELECT sales_id FROM sales.sales';
+		});
+		const { query } = queryApi({ generateSql });
+		const response = await query('POST', `${base}/browse/query/generate`, {
+			mode: 'generate',
+			instruction: 'Show IDs',
+		});
+
+		expect(generateSql).toHaveBeenCalledOnce();
+		await expectError(response, 409, 'CONFLICT');
 	});
 
 	it('reports table truncation when namespace traversal reaches its cap', async () => {
@@ -2990,6 +3179,38 @@ LIMIT
 			expect(exchanges).toBe(1);
 		},
 	);
+
+	it('does not reuse the server object listing after a project switches to federation', async () => {
+		const pid = await createProject();
+		const ambient = await expectOk(
+			await request('POST', `/projects/${pid}/integrations`, {
+				kind: 's3',
+				name: 'ambient-objects',
+				config: { bucket: 'lake', auth: { method: 'ambient' } },
+			}),
+			'integrations.project.create',
+			201,
+		);
+		deps.dataBrowser.objectBrowser.allowServerAmbientCredentials = true;
+		const api = createTestApi({
+			bucket,
+			userId: ACTOR,
+			deps: { ...deps, wif: makeTestWif({ storage: { region: 'us-east-1' } }) },
+		}).request;
+		vi.spyOn(objectBrowser, 'listObjects').mockImplementation(async (_source, context) => {
+			const name = context.federation ? 'project.csv' : 'server.csv';
+			return { items: [{ kind: 'object', key: name, name, size: 1 }], next_cursor: null };
+		});
+		const url = `/projects/${pid}/integrations/${ambient.id}/browse/objects?bucket=lake`;
+		const list = async (suffix = '') =>
+			expectOk(await api('GET', url + suffix), 'integrations.project.browse.objects');
+		expect(await list()).toMatchObject({ items: [{ key: 'server.csv' }] });
+		await expectOk(await api('PATCH', `/projects/${pid}`, { federation: { enabled: true } }));
+		const current = await list();
+		const fresh = await list('&fresh=true');
+		expect(fresh).toMatchObject({ items: [{ key: 'project.csv' }] });
+		expect(current).toEqual(fresh);
+	});
 
 	it('keeps ambient object browsing unavailable without WIF or explicit server opt-in', async () => {
 		const pid = await createProject();

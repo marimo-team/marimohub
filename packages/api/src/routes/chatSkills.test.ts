@@ -688,7 +688,7 @@ it('rejects stale project references across projects and after delete and recrea
 });
 
 it('rejects reserved names and recovers after disabling a colliding integration', async () => {
-	const { request, pid, path, own, integrations, list } = await fixture();
+	const { request, pid, path, own, integrations, list, deps, inherited } = await fixture();
 	await expectError(
 		await request('POST', `/projects/${pid}/integrations`, {
 			kind: 'agent_context',
@@ -697,7 +697,9 @@ it('rejects reserved names and recovers after disabling a colliding integration'
 		}),
 		422,
 	);
+	await deps.orgIntegrations.update(inherited.id, { enabled: false }, ACTOR);
 	await integrations.update(pid, own.id, { config: { skills: [shared] } }, ACTOR);
+	await deps.orgIntegrations.update(inherited.id, { enabled: true }, ACTOR);
 	const error = await expectError(await request('GET', path), 422);
 	expect(error.message).toContain('Duplicate agent skill');
 	await integrations.update(pid, own.id, { enabled: false }, ACTOR);

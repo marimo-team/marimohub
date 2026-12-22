@@ -167,7 +167,7 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 				onSubmit={() => void c.submit()}
 				canSubmit={c.canSubmit}
 				queueing={!c.canSend && c.canQueue}
-				onStop={c.live && c.cid ? () => void c.stopTurn() : undefined}
+				onStop={c.canStop ? () => void c.stopTurn() : undefined}
 			/>
 		</>
 	);
@@ -399,6 +399,7 @@ function ProjectChat({ keys, failed }: { keys: ConversationKeys; failed: boolean
 				confirmLabel="Delete"
 				variant="danger"
 				isPending={c.removing}
+				confirmDisabled={!verified}
 				onConfirm={() => void c.deleteSelected()}
 			/>
 		</section>
@@ -422,7 +423,9 @@ export function ChatPage() {
 	// A fast /me can settle before React renders the disabled queries.
 	useEffect(() => {
 		if (keys?.verified) {
-			void client.refetchQueries({ queryKey: keys.list, type: 'active' }, { cancelRefetch: false });
+			for (const queryKey of [keys.list, keys.mcpCatalog, keys.permissions]) {
+				void client.refetchQueries({ queryKey, type: 'active' }, { cancelRefetch: false });
+			}
 		}
 	}, [client, keys, identity.dataUpdatedAt]);
 	return (

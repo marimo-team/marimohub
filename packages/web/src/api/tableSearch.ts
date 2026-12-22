@@ -20,7 +20,7 @@ function revalidateTableAccess(client: QueryClient, pid: string, iid: string) {
 		queryFn: async () => {
 			const capability = browseKeys.capability(pid, iid);
 			void client.cancelQueries({ queryKey: capability });
-			client.setQueryData(capability, null);
+			client.setQueriesData({ queryKey: capability }, null);
 			// Notify mounted observers without resetQueries refetching the old keys.
 			const cache = client.getQueryCache();
 			for (const query of cache.findAll({ queryKey: [...browseKeys.all, pid, iid] })) {

@@ -29,7 +29,13 @@ async function textPreview(url: string, mediaType: string) {
 					truncated: rows.length > 20 || prefix.length < content.length,
 				};
 		} else if (prefix.length === content.length) {
-			content = JSON.stringify(JSON.parse(content), null, 2);
+			// Fall back to the original text if pretty printing would round an ID.
+			const parsed = JSON.parse(content, (_key, value: unknown) => {
+				if (typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER)
+					throw new RangeError('Number exceeds safe precision');
+				return value;
+			});
+			content = JSON.stringify(parsed, null, 2);
 		}
 	} catch {
 		// Malformed or incomplete records still have a readable text preview.

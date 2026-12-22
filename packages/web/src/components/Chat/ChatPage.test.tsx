@@ -125,6 +125,30 @@ describe('ChatPage', () => {
 		expect(screen.getByRole('button', { name: 'Remove clipboard.png' })).toBeVisible();
 	});
 
+	it('keeps a pasted file while a dropped attachment is still being read', async () => {
+		setup();
+		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
+		const first = new File(['a'], 'first.csv', { type: 'text/csv' });
+		const second = new File(['b'], 'second.csv', { type: 'text/csv' });
+		const read = FileReader.prototype.readAsDataURL;
+		const pending = deferred<void>();
+		const reader = vi
+			.spyOn(FileReader.prototype, 'readAsDataURL')
+			.mockImplementationOnce(function (this: FileReader, file) {
+				void pending.promise.then(() => read.call(this, file));
+			});
+		try {
+			fireEvent.drop(textbox(), { dataTransfer: { files: [first] } });
+			expect(screen.getByText('Reading attachments…')).toBeVisible();
+			fireEvent.paste(textbox(), { clipboardData: { files: [second] } });
+			pending.resolve();
+			await screen.findByRole('button', { name: 'Remove first.csv' });
+			expect(await screen.findByRole('button', { name: 'Remove second.csv' })).toBeVisible();
+		} finally {
+			reader.mockRestore();
+		}
+	});
+
 	it('keeps the current draft and accepts a retry after a file reader fails', async () => {
 		const { user, writes } = setup();
 		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
@@ -271,6 +295,7 @@ describe('ChatPage', () => {
 				'/api/v1/projects/sales/conversations/conversation-1/continuation/dismiss',
 			]),
 		);
+		expect(writes[0].body).toEqual({ expected_last_message_id: 'message-1' });
 	});
 
 	it('provides a keyboard-focusable history region separate from the composer', async () => {
@@ -443,6 +468,25 @@ describe('ChatPage', () => {
 
 		await act(async () => pending.resolve(jsonOk({ conversation: record })));
 		expect(screen.getByTestId('location')).toHaveTextContent('conversation=conversation-2');
+	});
+
+	it('does not move a fresh draft into a late creation after navigating away and back', async () => {
+		const pending = deferred<Response>();
+		const { user, writes } = setup({
+			createResponse: pending.promise,
+			detailResponse: (cid) => jsonOk({ conversation: { ...record, id: cid } }),
+		});
+		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
+		await user.type(textbox(), 'First investigation{Enter}');
+		await waitFor(() => expect(writes).toHaveLength(1));
+		await user.click(screen.getByRole('button', { name: 'Switch conversation' }));
+		await screen.findByText('Persisted project findings');
+		await user.click(screen.getByRole('button', { name: 'Return to chat' }));
+		await screen.findByRole('heading', { name: 'What should we build, Ada?' });
+		await user.type(textbox(), 'Unrelated question');
+		await act(async () => pending.resolve(jsonOk({ conversation: record })));
+		expect(textbox()).toHaveValue('Unrelated question');
+		expect(screen.getByTestId('location')).not.toHaveTextContent('conversation=');
 	});
 
 	it('keeps an unsent draft out of another conversation after route navigation', async () => {

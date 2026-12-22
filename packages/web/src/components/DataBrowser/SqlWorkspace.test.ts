@@ -88,6 +88,13 @@ SELECT 2;`;
 		]);
 	});
 
+	it('keeps Run and Run all aligned with PostgreSQL for Unicode identifiers containing dollar signs', () => {
+		const doc = 'SELECT 1 AS café$tag$; SELECT 2;';
+		const state = EditorState.create({ doc, selection: EditorSelection.cursor(doc.length) });
+		expect.soft(selectedOrCurrentStatement(state)).toBe('SELECT 2');
+		expect(allSqlStatements(doc)).toEqual(['SELECT 1 AS café$tag$;', 'SELECT 2;']);
+	});
+
 	it('replaces only the selected SQL and rejects a stale AI target', () => {
 		const document = 'SELECT 1;\nSELECT old_value;\nSELECT 3;';
 		const from = document.indexOf('old_value');

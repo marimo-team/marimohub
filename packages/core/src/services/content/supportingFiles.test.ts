@@ -7,6 +7,9 @@ import { workspaceArtifactPaths } from '../../integrations/remoteWorkspace';
 import { createServices } from '../index';
 import { paths } from '../../paths';
 import { ACTOR, setupTestEnv } from '../../testing';
+import { PreconditionFailedError } from '../../errors';
+import { SourceSchema } from '../../schema';
+import { loseNextPutResponse } from '../../testing/loseNextPutResponse';
 import { makeFsSandbox } from '../../testing/fakes';
 import { captureSupportingFiles } from '../runtime/sandboxFiles';
 import { validateRoots } from './supportingFiles';
@@ -200,6 +203,130 @@ describe('versioned supporting files', () => {
 		).rejects.toThrow();
 		await workspace.write(pid, nid, view, encode('C'), ACTOR, true);
 		expect(await read()).toEqual(encode('C'));
+	});
+
+	async function browserMove() {
+		await track();
+		const { notebooks } = env;
+		await notebooks.workspace.write(pid, nid, 'backup.toml', encode('previous'), ACTOR);
+		const detail = await notebooks.getNotebook(pid, nid);
+		const { revision } = await notebooks.workspace.manifest(pid, nid, detail);
+		return () =>
+			notebooks.syncWorkspace(
+				pid,
+				nid,
+				{
+					code,
+					revision,
+					files: [
+						{ path: 'backup.toml', bytes: encode('A') },
+						{ path: 'assets/data.csv/child', bytes: encode('child') },
+					],
+					deleted: [view, 'assets/data.csv'],
+					directories: [],
+					removedDirectories: [],
+				},
+				ACTOR,
+				detail.meta.updated_at,
+			);
+	}
+
+	it.each(['version', 'source', 'conflict'] as const)(
+		'preserves overwritten files and blocking files after a mixed save fails at %s',
+		async (failure) => {
+			const saveMove = await browserMove();
+			const { bucket } = env;
+			const nb = paths.project(pid).notebook(nid);
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+				if (failure === 'version' ? key.endsWith('/version.json') : key === nb.source) {
+					writes.mockRestore();
+					if (failure === 'conflict') throw new PreconditionFailedError('lost CAS');
+					throw new Error('put failed');
+				}
+				return put(key, bytes, options);
+			});
+			await expect(saveMove()).rejects.toThrow(/put failed|publication changed/);
+			expect(await read()).toEqual(encode('A'));
+			expect(await read('backup.toml')).toEqual(encode('previous'));
+			expect(await read('assets/data.csv')).toEqual(encode('data'));
+			expect(await bucket.head(nb.workspaceFile('assets/data.csv/child'))).toBeNull();
+		},
+	);
+
+	it('restores a blocked parent when the new child write loses its acknowledgement', async () => {
+		const saveMove = await browserMove();
+		const key = paths.project(pid).notebook(nid).workspaceFile('assets/data.csv/child');
+		const lost = loseNextPutResponse(env.bucket, key);
+		await expect(saveMove()).rejects.toThrow(lost);
+		expect(await env.bucket.head(key)).toBeNull();
+		expect(await read('assets/data.csv')).toEqual(encode('data'));
+		expect(await read('backup.toml')).toEqual(encode('previous'));
+	});
+
+	it('keeps a published browser move when the source write acknowledgement is lost', async () => {
+		const saveMove = await browserMove();
+		loseNextPutResponse(env.bucket, paths.project(pid).notebook(nid).source);
+		await saveMove();
+		await expect(read()).rejects.toThrow();
+		expect(await read('backup.toml')).toEqual(encode('A'));
+		expect(await read('assets/data.csv/child')).toEqual(encode('child'));
+	});
+
+	it('recognizes a committed browser move when the adapter retries and reports a conflict', async () => {
+		const saveMove = await browserMove();
+		const nb = paths.project(pid).notebook(nid);
+		loseNextPutResponse(env.bucket, nb.source, new PreconditionFailedError('retry lost CAS'));
+		await saveMove();
+		await expect(read()).rejects.toThrow();
+		expect(await read('backup.toml')).toEqual(encode('A'));
+		expect(await read('assets/data.csv/child')).toEqual(encode('child'));
+		expect(
+			(await env.bucket.list({ prefix: `${nb.base}/workspace-generations/` })).objects,
+		).toEqual([]);
+	});
+
+	it('retries a failed publication fence before restoring a mixed browser move', async () => {
+		const saveMove = await browserMove();
+		const { bucket } = env;
+		const nb = paths.project(pid).notebook(nid);
+		const put = bucket.put.bind(bucket);
+		let attempts = 0;
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+			if (key === nb.source && ++attempts <= 2) throw new Error('publication unavailable');
+			return put(key, bytes, options);
+		});
+		await expect(saveMove()).rejects.toThrow('publication unavailable');
+		expect(attempts).toBe(3);
+		expect(await read()).toEqual(encode('A'));
+		expect(await read('backup.toml')).toEqual(encode('previous'));
+		expect(await read('assets/data.csv')).toEqual(encode('data'));
+		expect((await bucket.list({ prefix: `${nb.base}/workspace-generations/` })).objects).toEqual(
+			[],
+		);
+	});
+
+	it('retains the original files outside the live workspace if publication cannot be confirmed', async () => {
+		const saveMove = await browserMove();
+		const { bucket } = env;
+		const nb = paths.project(pid).notebook(nid);
+		const put = bucket.put.bind(bucket);
+		let attemptedVersion = '';
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, bytes, options) => {
+			if (key === nb.source) {
+				attemptedVersion ||= SourceSchema.parse(JSON.parse(String(bytes))).current_version_id ?? '';
+				throw new Error('publication unavailable');
+			}
+			return put(key, bytes, options);
+		});
+		await expect(saveMove()).rejects.toThrow(/Recovery ID/);
+		const recovery = nb.workspaceAt(attemptedVersion);
+		expect(await (await bucket.get(recovery.workspaceFile('assets/data.csv')))?.text()).toBe(
+			'data',
+		);
+		expect(await (await bucket.get(recovery.workspaceFile('backup.toml')))?.text()).toBe(
+			'previous',
+		);
 	});
 
 	it('refuses a corrupt file even if it has the expected length', async () => {

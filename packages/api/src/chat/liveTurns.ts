@@ -65,12 +65,12 @@ class LiveTurn {
 
 const turns = new Map<string, LiveTurn>();
 
-function turnKey(pid: string, cid: string): string {
-	return `${pid}/${cid}`;
+function turnKey(pid: string, assistantId: string): string {
+	return `${pid}/${assistantId}`;
 }
 
-export function registerLiveTurn(pid: string, cid: string, controller: AbortController) {
-	const key = turnKey(pid, cid);
+export function registerLiveTurn(pid: string, assistantId: string, controller: AbortController) {
+	const key = turnKey(pid, assistantId);
 	const turn = new LiveTurn(controller);
 	turns.set(key, turn);
 	return {
@@ -83,13 +83,16 @@ export function registerLiveTurn(pid: string, cid: string, controller: AbortCont
 }
 
 /** Re-attach to a turn running in this process, or null when none is. */
-export function subscribeLiveTurn(pid: string, cid: string): ReadableStream<UIMessageChunk> | null {
-	return turns.get(turnKey(pid, cid))?.subscribe() ?? null;
+export function subscribeLiveTurn(
+	pid: string,
+	assistantId: string,
+): ReadableStream<UIMessageChunk> | null {
+	return turns.get(turnKey(pid, assistantId))?.subscribe() ?? null;
 }
 
 /** Abort the turn running here. False when this process does not own it. */
-export function stopLiveTurn(pid: string, cid: string, reason: Error): boolean {
-	const turn = turns.get(turnKey(pid, cid));
+export function stopLiveTurn(pid: string, assistantId: string, reason: Error): boolean {
+	const turn = turns.get(turnKey(pid, assistantId));
 	if (!turn) return false;
 	turn.controller.abort(reason);
 	return true;

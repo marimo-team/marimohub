@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UnavailableError, ValidationError } from '../../../errors';
+import { ForbiddenError, NotFoundError, UnavailableError, ValidationError } from '../../../errors';
 import { withDeadline } from '../../../async';
 import type { BrowsePageRequest, IntegrationProbe, TestResult } from '../../../ports/integrations';
 import { basicAuthHeader } from '../sdk';
@@ -69,6 +69,8 @@ async function withMetadata<T>(
 						scope: 'all-apis',
 					}).toString(),
 				});
+				if (response.status === 401 || response.status === 403)
+					throw new ForbiddenError('Databricks authentication failed.');
 				if (!response.ok) throw new UnavailableError('Databricks authentication failed.');
 				token = parseResponse(tokenSchema, await response.json()).access_token;
 			}
@@ -82,15 +84,13 @@ async function withMetadata<T>(
 					headers: { Authorization: `Bearer ${token}` },
 					signal: bounded,
 				});
-				if (!response.ok) {
-					throw new UnavailableError(
-						response.status === 401 || response.status === 403
-							? 'Databricks metadata access was denied. Check the integration credentials and catalog permissions.'
-							: response.status === 404
-								? 'The Databricks catalog resource was not found.'
-								: 'Databricks metadata is unavailable.',
+				if (response.status === 401 || response.status === 403)
+					throw new ForbiddenError(
+						'Databricks metadata access was denied. Check the integration credentials and catalog permissions.',
 					);
-				}
+				if (response.status === 404)
+					throw new NotFoundError('The Databricks catalog resource was not found.');
+				if (!response.ok) throw new UnavailableError('Databricks metadata is unavailable.');
 				return response.json();
 			};
 			return run(get, token, bounded);
@@ -175,7 +175,10 @@ export async function testDatabricksMetadata(
 			ok: false,
 			latency_ms: Math.round(performance.now() - started),
 			details:
-				error instanceof UnavailableError || error instanceof ValidationError
+				error instanceof UnavailableError ||
+				error instanceof ValidationError ||
+				error instanceof ForbiddenError ||
+				error instanceof NotFoundError
 					? error.message
 					: 'Databricks metadata access could not be verified.',
 		};

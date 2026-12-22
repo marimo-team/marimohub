@@ -36,7 +36,7 @@ describe('ChatPage', () => {
 				textMessage('reply-1', 'assistant', 'First answer'),
 			],
 		};
-		function heldTurn() {
+		function heldTurn(nextReply = () => uiStream(secondChunks)) {
 			const hold = deferred<void>();
 			let finished = false;
 			let streams = 0;
@@ -44,7 +44,7 @@ describe('ChatPage', () => {
 				route: saved,
 				streamResponse: () => {
 					streams += 1;
-					if (streams > 1) return uiStream(secondChunks);
+					if (streams > 1) return nextReply();
 					return uiStream(
 						[
 							{ type: 'start', messageId: 'reply-1' },
@@ -741,6 +741,31 @@ describe('ChatPage', () => {
 			expect(streamWrites(writes)).toHaveLength(1);
 		});
 
+		it('waits for the new reply id if Stop is pressed before the stream opens', async () => {
+			const response = deferred<Response>();
+			const hold = deferred<void>();
+			const { user, writes } = setup({ route: saved, streamResponse: response.promise });
+			try {
+				await startTurn(user);
+				await user.click(screen.getByRole('button', { name: 'Stop response' }));
+				expect(writes.map((write) => write.path)).toEqual([streamPath]);
+				await act(async () =>
+					response.resolve(
+						uiStream([{ type: 'start', messageId: 'new-reply' }], { hold: hold.promise }),
+					),
+				);
+				await waitFor(() =>
+					expect(writes.at(-1)).toEqual({
+						method: 'POST',
+						path: stopPath,
+						body: { expected_last_message_id: 'new-reply' },
+					}),
+				);
+			} finally {
+				hold.resolve();
+			}
+		});
+
 		it('stops a running response', async () => {
 			const { hold, options } = heldTurn();
 			const { user, writes } = setup(options);
@@ -752,6 +777,7 @@ describe('ChatPage', () => {
 					['POST', streamPath],
 					['POST', stopPath],
 				]);
+				expect(writes[1].body).toEqual({ expected_last_message_id: 'reply-1' });
 				await user.type(textbox(), 'Next question');
 				await waitFor(() =>
 					expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled(),
@@ -759,6 +785,32 @@ describe('ChatPage', () => {
 				expect(screen.queryByRole('button', { name: 'Stop response' })).not.toBeInTheDocument();
 			} finally {
 				await act(async () => hold.resolve());
+			}
+		});
+
+		it('keeps streaming the next reply when Stop reports the previous turn already finished', async () => {
+			const stop = deferred<Response>();
+			const second = deferred<void>();
+			const { hold, options } = heldTurn(() =>
+				uiStream(secondChunks.slice(0, 3), {
+					hold: second.promise,
+					rest: secondChunks.slice(3),
+				}),
+			);
+			const { user, writes } = setup({ ...options, stopResponse: stop.promise });
+			try {
+				await startTurn(user);
+				await user.click(screen.getByRole('button', { name: 'Stop response' }));
+				await waitFor(() => expect(writes.at(-1)?.path).toBe(stopPath));
+				await act(async () => hold.resolve());
+				await user.type(textbox(), 'Second question{Enter}');
+				await screen.findByText('Second answer');
+				expect(screen.getByRole('button', { name: 'Stop response' })).toBeVisible();
+				await act(async () => stop.resolve(jsonOk({ stopped: false })));
+				expect(screen.getByRole('button', { name: 'Stop response' })).toBeVisible();
+				expect(screen.getByText('Second answer')).toBeVisible();
+			} finally {
+				second.resolve();
 			}
 		});
 
@@ -916,6 +968,21 @@ describe('ChatPage', () => {
 			expect(writes).toEqual([]);
 		});
 
+		it('can stop a pending turn on another instance when reconnect returns 204', async () => {
+			const { user, writes } = setup({
+				route: saved,
+				detailResponse: () => jsonOk({ conversation: pendingRecord }),
+				reconnectResponse: () => new Response(null, { status: 204 }),
+			});
+			await screen.findByText('Partial so far');
+			await user.click(screen.getByRole('button', { name: 'Stop response' }));
+			await waitFor(() =>
+				expect(writes).toEqual([
+					{ method: 'POST', path: stopPath, body: { expected_last_message_id: 'reply-1' } },
+				]),
+			);
+		});
+
 		it('falls back to the saved record when no instance is streaming', async () => {
 			let polls = 0;
 			setup({
@@ -1063,6 +1130,48 @@ describe('ChatPage', () => {
 			expect(screen.getByTestId('location')).toHaveTextContent('notebook=0');
 			await user.click(screen.getByRole('button', { name: 'Show notebook Costs' }));
 			expect(await screen.findByTitle('Notebook Costs')).toBeInTheDocument();
+		});
+
+		it('keeps the saved notebook switch when an older conversation refresh arrives late', async () => {
+			const stale = deferred<Response>();
+			const withNotebook = (id: string) => ({
+				...record,
+				context: { ...record.context, working_notebook: id },
+			});
+			const original = withNotebook('notebook-1');
+			let current = original;
+			let delayNextRead = false;
+			const { user, client } = setup({
+				route: saved,
+				detailResponse: () => {
+					if (!delayNextRead) return jsonOk({ conversation: current });
+					delayNextRead = false;
+					return stale.promise;
+				},
+				patchResponse: () => {
+					current = withNotebook('notebook-2');
+					return jsonOk({ conversation: current });
+				},
+			});
+			await screen.findByTitle('Notebook Sales report');
+			delayNextRead = true;
+			const queryKey = conversationKeys('user-1', 'sales').detail(record.id);
+			const refresh = client.invalidateQueries({ queryKey });
+			await user.click(screen.getByRole('button', { name: 'Change' }));
+			await user.selectOptions(
+				screen.getByRole('combobox', { name: 'Notebook to open' }),
+				'notebook-2',
+			);
+			await user.click(screen.getByRole('button', { name: 'Open notebook' }));
+			await screen.findByTitle('Notebook Costs');
+			await act(async () => {
+				stale.resolve(jsonOk({ conversation: original }));
+				await refresh;
+			});
+			expect(client.getQueryData(queryKey)).toMatchObject({
+				conversation: { context: { working_notebook: 'notebook-2' } },
+			});
+			expect(screen.getByTitle('Notebook Costs')).toBeVisible();
 		});
 
 		it('resizes with the keyboard and remembers the width', async () => {

@@ -31,6 +31,7 @@ import {
 } from '../chat/operations';
 import {
 	CreateConversationBody,
+	ConversationTarget,
 	messageInput,
 	resumeInput,
 	consentDecision,
@@ -58,6 +59,10 @@ import type { Context } from 'hono';
 const app = createApp();
 const TAGS = ['Conversations'];
 const Params = ProjectIdParam.extend({ cid: ConversationIdSchema });
+const targetedAction = {
+	params: Params,
+	body: { required: false, content: { 'application/json': { schema: ConversationTarget } } },
+} as const;
 const MessageRating = z.object({ rating: ChatRatingSchema.nullable() });
 const ConversationContext = z
 	.object({
@@ -575,17 +580,21 @@ app.openapi(
 		tags: TAGS,
 		summary: 'Stop the running reply',
 		description:
-			'Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.',
-		request: { params: Params },
+			'Requests a stop on any instance. Completed results stay saved. Returns stopped=false if no turn is running, the expected message has changed, or a skill update is already publishing. In the latter case, the stop prevents further work but may not cancel that update.',
+		request: targetedAction,
 		responses: {
 			200: jsonContent(
 				z.object({ success: z.literal(true), data: z.object({ stopped: z.boolean() }) }),
 				'Stop request outcome',
 			),
-			...errorResponses(401, 403, 404),
+			...errorResponses(400, 401, 403, 404, 422),
 		},
 	}),
-	async (c) => ok(c, await stopConversation({ ...context(c), ...c.req.valid('param') })),
+	async (c) =>
+		ok(
+			c,
+			await stopConversation({ ...context(c), ...c.req.valid('param'), ...c.req.valid('json') }),
+		),
 );
 
 app.openapi(
@@ -595,11 +604,14 @@ app.openapi(
 		operationId: 'conversations.dismiss',
 		tags: TAGS,
 		summary: 'Discard the saved task without continuing it',
-		request: { params: Params },
+		request: targetedAction,
 		responses: conversationResponses,
 	}),
 	async (c) =>
-		okConversation(c, await dismissContinuation({ ...context(c), ...c.req.valid('param') })),
+		okConversation(
+			c,
+			await dismissContinuation({ ...context(c), ...c.req.valid('param'), ...c.req.valid('json') }),
+		),
 );
 
 const permissionParams = Params.extend({ rid: z.uuid() });

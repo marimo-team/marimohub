@@ -3,7 +3,7 @@ import { CHAT_LIMITS } from '@marimo-hub/core/chat/limits';
 import { CHAT_FILE_COUNT } from '@marimo-hub/core/chat/attachments';
 import { attachmentLimitMessage, emptyDraft, readChatFile } from '@/lib/chatFiles';
 import type { ChatDraft } from '@/lib/chatFiles';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -69,7 +69,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 	const setDraft = (text: string) => setMessage((current) => ({ ...current, text }));
 
 	const [reading, setReading] = useState(false);
-	const fileRead = useRef<symbol | null>(null);
+	const fileRead = useRef<{ count: number; batches: File[][] } | null>(null);
 	const clearDraft = () => {
 		fileRead.current = null;
 		setReading(false);
@@ -83,18 +83,21 @@ export function useProjectChatController(keys: ConversationKeys) {
 	const [deleting, setDeleting] = useState<ConversationSummary | null>(null);
 	const [paneWidth, setPaneWidthState] = useState(storedPaneWidth);
 	const mounted = useRef(true);
-	const activeCid = useRef(cid);
+	// Returning to a blank composer creates a new draft even when the id is null again.
+	const selection = useMemo(() => ({ cid }), [cid]);
+	const active = useRef(selection);
 	useLayoutEffect(() => {
-		if (activeCid.current !== cid) {
+		if (active.current.cid !== selection.cid) {
 			clearDraft();
 			setError(null);
-			activeCid.current = cid;
 		}
-	}, [cid]);
+		active.current = selection;
+	}, [selection]);
 	useLayoutEffect(() => {
 		mounted.current = true;
 		return () => {
 			mounted.current = false;
+			fileRead.current = null;
 		};
 	}, []);
 	const setPaneWidth = (width: number) => {
@@ -183,27 +186,35 @@ export function useProjectChatController(keys: ConversationKeys) {
 	const review = skills.filter((pin) => messageDraft.review?.has(pin));
 	const canSubmit = review.length === 0 && !reading && (canSend || canQueue);
 	const addFiles = async (files: File[]) => {
-		if (files.length === 0 || fileRead.current) return;
-		if (files.length + attachments.length > CHAT_FILE_COUNT) {
+		if (files.length === 0) return;
+		const pending = fileRead.current;
+		if (files.length + attachments.length + (pending?.count ?? 0) > CHAT_FILE_COUNT) {
 			setError(attachmentLimitMessage);
 			return;
 		}
-		const request = Symbol('attachment read');
+		setError(null);
+		if (pending) {
+			pending.count += files.length;
+			pending.batches.push(files);
+			return;
+		}
+		const request = { count: files.length, batches: [files] };
 		fileRead.current = request;
 		setReading(true);
-		setError(null);
-		try {
-			const loaded = await Promise.all(files.map(readChatFile));
-			if (fileRead.current === request)
+		while (request.batches.length > 0) {
+			const batch = request.batches.shift()!;
+			try {
+				const loaded = await Promise.all(batch.map(readChatFile));
+				if (fileRead.current !== request) return;
 				setMessage((current) => ({ ...current, attachments: [...current.attachments, ...loaded] }));
-		} catch (cause) {
-			if (fileRead.current === request) report(cause, 'Could not read the attachment.');
-		} finally {
-			if (fileRead.current === request) {
-				fileRead.current = null;
-				setReading(false);
+			} catch (cause) {
+				if (fileRead.current !== request) return;
+				report(cause, 'Could not read the attachment.');
 			}
+			request.count -= batch.length;
 		}
+		fileRead.current = null;
+		setReading(false);
 	};
 	const select = (id: string | null) => {
 		if (id !== null && id === cid) return;
@@ -213,7 +224,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 		chat.clearQueue();
 	};
 	const report = (cause: unknown, fallback: string) => {
-		if (mounted.current && activeCid.current === cid)
+		if (mounted.current && active.current === selection)
 			setError(cause instanceof Error ? cause.message : fallback);
 	};
 	const stopTurn = async () => {
@@ -226,7 +237,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 	};
 	const enterCreated = (id: string, notebook = false) => {
 		chat.attachDrafts(id);
-		activeCid.current = id;
+		active.current = { cid: id };
 		setParams(notebook ? { conversation: id, notebook: '1' } : { conversation: id }, {
 			replace: !notebook,
 		});
@@ -253,13 +264,13 @@ export function useProjectChatController(keys: ConversationKeys) {
 		}
 		try {
 			const created = await create.mutateAsync(message.text || {});
-			if (!mounted.current || activeCid.current !== cid) return;
+			if (!mounted.current || active.current !== selection) return;
 			// The new conversation's session mounts on the next render; the queue
 			// delivers the message once it is ready.
 			chat.enqueue(message, created.conversation.id);
 			enterCreated(created.conversation.id);
 		} catch (cause) {
-			if (mounted.current && activeCid.current === cid) {
+			if (mounted.current && active.current === selection) {
 				if (!restoreDraft(message)) chat.enqueue(message, null, 'restore');
 				setError(cause instanceof Error ? cause.message : 'Unable to send your message.');
 			}
@@ -277,9 +288,10 @@ export function useProjectChatController(keys: ConversationKeys) {
 		}
 	};
 	const dismissTask = async () => {
-		if (!cid) return;
+		const lastMessageId = conversation?.messages.at(-1)?.id;
+		if (!cid || !lastMessageId) return;
 		try {
-			await dismiss.mutateAsync(cid);
+			await dismiss.mutateAsync({ cid, lastMessageId });
 		} catch (cause) {
 			report(cause, 'Could not dismiss the task.');
 		}
@@ -300,7 +312,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 		} catch {
 			return;
 		}
-		if (!mounted.current || activeCid.current !== cid) return;
+		if (!mounted.current || active.current !== selection) return;
 		const next = new URLSearchParams(params);
 		next.set('notebook', '1');
 		next.delete('inspect');
@@ -313,7 +325,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 	};
 	const createWithContext = async (context: CreateContext) => {
 		const created = await create.mutateAsync({ context });
-		if (!mounted.current || activeCid.current !== cid) return;
+		if (!mounted.current || active.current !== selection) return;
 		enterCreated(created.conversation.id);
 	};
 	const repositories = conversation?.context.repositories ?? [];
@@ -351,7 +363,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 		}
 		try {
 			const created = await create.mutateAsync('Notebook chat');
-			if (!mounted.current || activeCid.current !== cid) return;
+			if (!mounted.current || active.current !== selection) return;
 			enterCreated(created.conversation.id, true);
 		} catch (cause) {
 			report(cause, 'Could not create conversation.');
@@ -362,7 +374,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 		try {
 			await remove.mutateAsync(deleting.id);
 			if (!mounted.current) return;
-			if (activeCid.current === deleting.id) select(null);
+			if (active.current.cid === deleting.id) select(null);
 		} catch (cause) {
 			report(cause, 'Could not delete conversation.');
 		} finally {
@@ -386,6 +398,7 @@ export function useProjectChatController(keys: ConversationKeys) {
 		canSubmit,
 		home,
 		live: chat.live,
+		canStop: chat.canStop,
 		latestTools,
 		latestWriting,
 		draft,

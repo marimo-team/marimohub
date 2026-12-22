@@ -1307,9 +1307,14 @@ async function guardBrowseAccess<T>(
 	}
 }
 
-export function useBrowseCapabilityQuery(projectId: string, integrationId: string, enabled = true) {
+export function useBrowseCapabilityQuery(
+	projectId: string,
+	integrationId: string,
+	enabled = true,
+	revision?: string,
+) {
 	return useQuery<IntegrationBrowseCapability | null>({
-		queryKey: browseKeys.capability(projectId, integrationId),
+		queryKey: [...browseKeys.capability(projectId, integrationId), revision],
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
 		queryFn: (context) =>
@@ -1484,7 +1489,7 @@ export function useDataQuerySchemaQuery(
 	focus?: { namespace: readonly string[]; table: string } | null,
 	enabled = true,
 ) {
-	return useQuery({
+	const query = useQuery<components['schemas']['IntegrationQuerySchema']>({
 		queryKey: [
 			...browseKeys.querySchema(
 				projectId,
@@ -1495,8 +1500,7 @@ export function useDataQuerySchemaQuery(
 			revision,
 		],
 		enabled,
-		staleTime: BROWSE_SCHEMA_STALE_MS,
-		placeholderData: keepPreviousData,
+		staleTime: ({ state }) => (state.data?.cacheable === false ? 0 : BROWSE_SCHEMA_STALE_MS),
 		queryFn: ({ signal }) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/query/schema', {
@@ -1514,6 +1518,10 @@ export function useDataQuerySchemaQuery(
 				}),
 			),
 	});
+	// Do not expose a previous observer's private columns while refreshing on mount.
+	if (query.data?.cacheable === false && (!query.isFetchedAfterMount || query.isError))
+		return { ...query, data: undefined };
+	return query;
 }
 
 export function useRunDataQuery(projectId: string, integrationId: string) {
@@ -1642,19 +1650,22 @@ export function useObjectDetailQuery(
 		queryKey: browseKeys.objectDetail(projectId, integrationId, bucket, key, versionId),
 		enabled: bucket !== '' && key !== '',
 		staleTime: BROWSE_LIST_STALE_MS,
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/objects/head', {
-					params: {
-						path: browsePath(projectId, integrationId),
-						query: {
-							bucket,
-							key,
-							...(versionId ? { version_id: versionId } : {}),
+		queryFn: (context) =>
+			guardBrowseAccess(
+				context,
+				apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/objects/head', {
+						params: {
+							path: browsePath(projectId, integrationId),
+							query: {
+								bucket,
+								key,
+								...(versionId ? { version_id: versionId } : {}),
+							},
 						},
-					},
-					signal,
-				}),
+						signal: context.signal,
+					}),
+				),
 			),
 	});
 }

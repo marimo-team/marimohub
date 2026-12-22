@@ -12,6 +12,7 @@ import type { S3SqlFile } from '@marimo-hub/core/s3-sql';
 import {
 	assertIntegrationBudget,
 	authorizeDataQuery,
+	confirmDataQueryAccess,
 	getIntegrationObjectMetadata,
 	queryIntegrationData,
 	requireQueryCapability,
@@ -29,7 +30,7 @@ async function inspectionScope(
 	if (!deps.dataBrowser?.query) throw new NotFoundError('Run SQL is unavailable.');
 	const { capability } = await requireQueryCapability(integrations, pid, iid);
 	if (capability.integration_kind !== 's3') throw new NotFoundError('Inspection requires S3.');
-	return JSON.stringify([
+	const scope = JSON.stringify([
 		user.id,
 		user.email,
 		pid,
@@ -37,6 +38,7 @@ async function inspectionScope(
 		capability.current_version,
 		capability.updated_at,
 	]);
+	return { scope, confirm: () => confirmDataQueryAccess(context, capability) };
 }
 
 function stale() {
@@ -55,6 +57,11 @@ async function checkFile(context: IntegrationBrowseContext, input: FileIdentity)
 	return metadata.etag;
 }
 
+// Quoted DuckDB identifiers also compare case-insensitively for ASCII.
+function identifierKey(name: string) {
+	return name.replaceAll(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
 function inspectionColumns(result: DataQueryResult) {
 	if (
 		result.truncated ||
@@ -68,8 +75,7 @@ function inspectionColumns(result: DataQueryResult) {
 	const columns = result.rows.map(([name, type]) => {
 		if (typeof name !== 'string' || !name || typeof type !== 'string' || !type)
 			throw new ValidationError('Invalid column metadata.');
-		// Quoted DuckDB identifiers also compare case-insensitively for ASCII.
-		const identifier = name.replaceAll(/[A-Z]/g, (letter) => letter.toLowerCase());
+		const identifier = identifierKey(name);
 		if (names.has(identifier)) throw new ValidationError('Duplicate column names in file schema.');
 		names.add(identifier);
 		return { name, type };
@@ -81,7 +87,7 @@ function inspectionColumns(result: DataQueryResult) {
 
 export async function inspectFile(context: IntegrationBrowseContext, input: FileIdentity) {
 	const integrations = await authorizeDataQuery(context);
-	const scope = await inspectionScope(context, integrations);
+	const { scope, confirm } = await inspectionScope(context, integrations);
 	const { bucket, key } = input;
 	const file = s3SqlFile(bucket, key);
 	if (!file) throw new ValidationError('Choose an exact CSV, TSV or Parquet path.');
@@ -91,7 +97,7 @@ export async function inspectFile(context: IntegrationBrowseContext, input: File
 	});
 	const columns = inspectionColumns(result);
 	await checkFile(context, { bucket, key, etag });
-	if (scope !== (await inspectionScope(context, integrations))) throw stale();
+	await confirm();
 	const expires_at = Date.now() + 5 * 60_000;
 	const ai = context.deps.ai;
 	const inspection =
@@ -109,7 +115,7 @@ export async function fileQuerySource(
 	instruction: string,
 ) {
 	assertIntegrationBudget(context.deps, 'aiQuery', context.user.id);
-	const scope = await inspectionScope(context, integrations);
+	const { scope, confirm } = await inspectionScope(context, integrations);
 	const ai = context.deps.ai;
 	const source = ai && (await verifySqlInspection(ai.signingSecret, token, scope));
 	if (!source) throw stale();
@@ -117,6 +123,7 @@ export async function fileQuerySource(
 	if (!file) throw stale();
 	const checkCurrentFile = async () => {
 		await checkFile(context, source);
+		await confirm();
 		if (source.expires_at <= Date.now()) throw stale();
 	};
 	await checkCurrentFile();
@@ -128,8 +135,8 @@ export async function fileQuerySource(
 		const modelName = s3AiColumnName(source.key, name, index);
 		const original = quoteSqlIdentifier(name);
 		const alias = quoteSqlIdentifier(modelName);
-		toModel.set(original, alias);
-		fromModel.set(alias, original);
+		toModel.set(identifierKey(original), alias);
+		fromModel.set(identifierKey(alias), original);
 		return { name: modelName, type };
 	});
 	return {
@@ -154,8 +161,6 @@ export async function fileQuerySource(
 			if (source.expires_at <= Date.now()) throw stale();
 			const restored = translateSelect(sql, fromModel, file.reader);
 			if (!restored) throw new ValidationError('Managed AI returned invalid file SQL.');
-			const current = await authorizeDataQuery(context);
-			if ((await inspectionScope(context, current)) !== scope) throw stale();
 			await checkCurrentFile();
 			return restored;
 		},
@@ -181,7 +186,7 @@ function maskReader(sql: string, reader: string) {
 // arbitrary editor text (including comments, string literals or other file readers).
 function translateSelect(sql: string, columns: Map<string, string>, reader: string) {
 	const normalized = sql.replaceAll(/"(?:[^"]|"")*"|@/g, (identifier) =>
-		columns.has(identifier) ? ' @ ' : '?',
+		columns.has(identifierKey(identifier)) ? ' @ ' : '?',
 	);
 	const column = '(?:@|[1-9][0-9]*)';
 	const value =
@@ -197,6 +202,6 @@ function translateSelect(sql: string, columns: Map<string, string>, reader: stri
 	).test(normalized.trim().replaceAll(/\s+/g, ' '));
 	if (!valid) return;
 	return sql.replaceAll(/"(?:[^"]|"")*"|\bFROM\s+selected_file\b/gi, (token) =>
-		token.startsWith('"') ? columns.get(token)! : `FROM ${reader}`,
+		token.startsWith('"') ? columns.get(identifierKey(token))! : `FROM ${reader}`,
 	);
 }

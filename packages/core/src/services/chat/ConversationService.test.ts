@@ -252,6 +252,16 @@ describe('ConversationService', () => {
 		},
 	);
 
+	it('keeps automatic titles valid Unicode when an emoji crosses the length limit', async () => {
+		const service = new ConversationService(new MemoryBucket());
+		const { id } = await service.create(pid, alice);
+		const message = `${'a'.repeat(119)}📈 Forecast`;
+		await service.send(pid, alice, id, message, answer('Done'));
+		const [summary] = await service.list(pid, alice);
+		expect(summary.title.length).toBeLessThanOrEqual(120);
+		expect(summary.title.isWellFormed()).toBe(true);
+	});
+
 	it('does not copy attachment names into automatic titles or summaries', async () => {
 		const service = new ConversationService(new MemoryBucket());
 		const { id } = await service.create(pid, alice);
@@ -659,6 +669,34 @@ describe('ConversationService', () => {
 		});
 	});
 
+	it('preserves a newer unresolved write when a stale task dismissal loses the race', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		await service.send(pid, alice, id, 'Run the report', async (_messages, turn) => {
+			await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+			return [text('Paused')];
+		});
+
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementationOnce(async (key, body, options) => {
+			await new ConversationService(bucket).resume(pid, alice, id, async (_messages, turn) => {
+				await turn.checkpoint({ type: 'tool_started', id: 'job', name: 'run_job' });
+				return [text('Check the job outcome.')];
+			});
+			return put(key, body, options);
+		});
+		await service.dismissContinuation(pid, alice, id).catch((error: unknown) => {
+			expect(error).toBeInstanceOf(ConflictError);
+		});
+		const saved = await service.get(pid, alice, id);
+		expect(messageText(saved.messages.at(-1)!)).toBe('Check the job outcome.');
+		expect(saved.continuation).toMatchObject({
+			status: 'needs_review',
+			unresolved_calls: [{ name: 'run_job' }],
+		});
+	});
+
 	it('offers a review for stored paused tasks that still have unresolved calls', async () => {
 		const bucket = new MemoryBucket();
 		const service = new ConversationService(bucket);
@@ -679,6 +717,33 @@ describe('ConversationService', () => {
 			...paused,
 			status: 'needs_review',
 		});
+	});
+
+	it('settles the displayed tool activity when a runner disappears mid-call', async () => {
+		let now = Date.now();
+		const service = new ConversationService(new MemoryBucket(), () => now, {
+			leaseDurationMs: 60_000,
+		});
+		const { id } = await service.create(pid, alice);
+		const held = heldTurn();
+		const stale = service.send(pid, alice, id, 'deploy', held.complete);
+		const turn = await held.entered;
+		await turn.saveParts([
+			{ type: 'dynamic-tool', toolName: 'run_job', toolCallId: 'c1', state: 'input-available' },
+		]);
+		await turn.checkpoint({ type: 'tool_started', id: 'c1', name: 'run_job' });
+		now += 61_000;
+		const recovered = await service.get(pid, alice, id);
+		held.release.resolve([text('late answer')]);
+		await expect(stale).rejects.toBeInstanceOf(PreconditionFailedError);
+		expect(recovered.pending).toBeUndefined();
+		expect(recovered.continuation).toMatchObject({
+			status: 'needs_review',
+			unresolved_calls: [{ name: 'run_job' }],
+		});
+		expect(recovered.messages.at(-1)?.parts).toMatchObject([
+			{ type: 'dynamic-tool', toolCallId: 'c1', state: 'output-error' },
+		]);
 	});
 
 	it('requires review when a runner disappears between a pause checkpoint and final save', async () => {
@@ -1000,6 +1065,22 @@ describe('ConversationService', () => {
 			const saved = await turn;
 			expect(saved).not.toHaveProperty('permission_decisions');
 			expect(await service.permissionDecision(pid, alice, created.id, card.id)).toBe('cancelled');
+		});
+
+		it('delivers a decision saved on another replica just before the final poll', async () => {
+			const bucket = new MemoryBucket();
+			let now = Date.now();
+			const owner = new ConversationService(bucket, () => now);
+			const replica = new ConversationService(bucket, () => now);
+			const { created, card, held, turn } = await openCard(owner);
+			const args = [pid, alice, created.id, card.id] as const;
+			now = Date.parse(card.expires_at) - 1;
+			expect(await replica.decidePermission(...args, 'allow')).toBe('accepted');
+			now += 1;
+			const decision = await owner.permissionDecision(...args);
+			held.release.resolve([text('done')]);
+			await turn;
+			expect(decision).toBe('allow');
 		});
 
 		it('rejects decisions for unknown, closed, other-owner, or expired requests', async () => {

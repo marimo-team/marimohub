@@ -183,6 +183,153 @@ describe('ProjectIntegrationsStore', () => {
 		await expect(store.list(pid)).resolves.toHaveLength(MAX_INTEGRATIONS_PER_SCOPE);
 	});
 
+	it('does not admit a second copy while the first copy of a skill is publishing', async () => {
+		const replica = () =>
+			new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const source = createProjectId();
+		const skills = [{ name: 'report', content: 'Instructions' }];
+		const from = await replica().create(
+			source,
+			{ kind: 'agent_context', name: 'team', config: { skills } },
+			ACTOR,
+		);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const original = bucket.put.bind(bucket);
+		const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (key.endsWith('/integration.json') && options?.onlyIfEtagMatches) {
+				writes.mockRestore();
+				paused.resolve();
+				await resume.promise;
+			}
+			return original(key, value, options);
+		});
+		const copy = (name: string) => replica().copy(source, from.id, pid, { name }, ACTOR);
+		const first = copy('first');
+		await paused.promise;
+		try {
+			await expect(copy('second')).rejects.toThrow(/skill name conflict/);
+		} finally {
+			resume.resolve();
+			await first;
+		}
+		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject({ skills });
+	});
+
+	it('rechecks published skills when an edit wins the admissions CAS before a create', async () => {
+		const replica = () =>
+			new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const local = await replica().create(
+			pid,
+			{ kind: 'agent_context', name: 'local', config: {} },
+			ACTOR,
+		);
+		const config = { skills: [{ name: 'report', content: 'Instructions' }] };
+		const original = bucket.put.bind(bucket);
+		const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (key === paths.project(pid).integrationAdmissions) {
+				writes.mockRestore();
+				await replica().update(pid, local.id, { config }, ACTOR);
+			}
+			return original(key, value, options);
+		});
+		await expect(
+			replica().create(pid, { kind: 'agent_context', name: 'new', config }, ACTOR),
+		).rejects.toThrow(/skill name conflict/);
+		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject(config);
+	});
+
+	it.each(['copy', 'edit', 'enable'] as const)(
+		'fences competing skill changes while waiting to publish a skill change (%s)',
+		async (first) => {
+			const replica = () =>
+				new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+			const source = createProjectId();
+			const config = { skills: [{ name: 'report', content: 'Instructions' }] };
+			const from = await replica().create(
+				source,
+				{ kind: 'agent_context', name: 'team', config },
+				ACTOR,
+			);
+			const local = await replica().create(
+				pid,
+				{
+					kind: 'agent_context',
+					name: 'local',
+					config: first === 'enable' ? config : {},
+				},
+				ACTOR,
+			);
+			if (first === 'enable') await replica().update(pid, local.id, { enabled: false }, ACTOR);
+			const paused = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const pause = async () => {
+				paused.resolve();
+				await resume.promise;
+			};
+			const copy = (beforePublish?: () => Promise<void>) =>
+				replica().copy(source, from.id, pid, {}, ACTOR, beforePublish);
+			const edit = (beforePublish?: () => Promise<void>) =>
+				replica().update(
+					pid,
+					local.id,
+					first === 'enable' ? { enabled: true } : { config },
+					ACTOR,
+					undefined,
+					beforePublish ? { beforePublish } : undefined,
+				);
+			const pending = first === 'copy' ? copy(pause) : edit(pause);
+			await paused.promise;
+			try {
+				await expect(first === 'copy' ? edit() : copy()).rejects.toThrow(/skill name conflict/);
+			} finally {
+				resume.resolve();
+				await pending;
+			}
+			await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject(config);
+		},
+	);
+
+	it('fences an expired edit before a copy can reuse the skill name', async () => {
+		let now = Date.now();
+		const replica = () =>
+			new ProjectIntegrationsStore({
+				bucket,
+				registry: defaultRegistry(),
+				codec,
+				now: () => new Date(now).toISOString(),
+			});
+		const source = createProjectId();
+		const config = { skills: [{ name: 'report', content: 'Instructions' }] };
+		const from = await replica().create(
+			source,
+			{ kind: 'agent_context', name: 'team', config },
+			ACTOR,
+		);
+		const local = await replica().create(
+			pid,
+			{ kind: 'agent_context', name: 'local', config: {} },
+			ACTOR,
+		);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const late = replica().update(pid, local.id, { config }, ACTOR, undefined, {
+			async beforePublish() {
+				paused.resolve();
+				await resume.promise;
+			},
+		});
+		await paused.promise;
+		try {
+			now += 120_000;
+			await replica().copy(source, from.id, pid, {}, ACTOR);
+		} finally {
+			resume.resolve();
+		}
+		await expect(late).rejects.toThrow(/skill name conflict/);
+		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject(config);
+	});
+
 	it.each(['stage', 'reservation', 'name claim'] as const)(
 		'fences an expired %s before a paused creator resumes',
 		async (step) => {
@@ -856,6 +1003,43 @@ describe('ProjectIntegrationsStore', () => {
 				)
 			).config,
 		).toEqual({ url });
+	});
+
+	it('keeps a staged edit out of revision comparisons when a later edit publishes first', async () => {
+		const store = makeStore(bucket);
+		const other = makeStore(bucket);
+		const { id, updated_at } = await store.create(
+			pid,
+			{ kind: 'echo', name: 'prod', config: { token: 'first' } },
+			ACTOR,
+		);
+		const staged = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const saving = store.update(
+			pid,
+			id,
+			{ config: { greeting: 'unpublished', token: 'second' } },
+			ACTOR,
+			updated_at,
+			{
+				beforePublish: async () => {
+					staged.resolve();
+					await release.promise;
+					throw new ForbiddenError();
+				},
+			},
+		);
+		await staged.promise;
+		try {
+			const winner = await other.update(pid, id, { config: { token: 'third' } }, ACTOR);
+			expect(winner.current_version).toBe(3);
+			const history = await other.listVersions(pid, id);
+			expect(history.items.map((item) => item.version)).toEqual([3, 1]);
+			await expect(other.compareVersion(pid, id, 2)).rejects.toThrow(NotFoundError);
+		} finally {
+			release.resolve();
+			await expect(saving).rejects.toThrow(ForbiddenError);
+		}
 	});
 
 	it('fences a concurrent save after restore appends but before publishing', async () => {

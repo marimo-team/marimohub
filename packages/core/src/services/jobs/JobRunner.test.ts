@@ -298,8 +298,10 @@ describe('JobRunner', () => {
 			paths.project(pid).notebook(nid).workspacePrefix,
 		);
 
-		const run = await runner(sandbox).execute(queued);
+		const onDestroyed = vi.fn();
+		const run = await runner(sandbox).execute(queued, onDestroyed);
 
+		expect(onDestroyed).toHaveBeenCalledExactlyOnceWith(run.sandbox_id);
 		expect(run).toMatchObject({
 			status: 'succeeded',
 			exit_code: 0,
@@ -818,7 +820,9 @@ describe('JobRunner unhappy paths', () => {
 		sandbox.instance.destroy = async () => {
 			throw new Error('provider unavailable');
 		};
-		const run = await runner(sandbox).execute(await enqueue());
+		const onDestroyed = vi.fn();
+		const run = await runner(sandbox).execute(await enqueue(), onDestroyed);
+		expect(onDestroyed).not.toHaveBeenCalled();
 		expect(run.status).toBe('succeeded');
 		expect(await env.bucket.head(paths.jobRunMarker(pid, run.run_id))).not.toBeNull();
 		expect(

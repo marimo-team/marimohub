@@ -623,6 +623,110 @@ describe.concurrent('DuckDB-Wasm data-query executor', () => {
 		}
 	}, 15_000);
 
+	it('preserves signs and scale for decimal values in a map', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const result = await executor.execute(
+			dataQuery("SELECT map(['fee', 'refund'], [1.20::DECIMAL(4,2), -0.01::DECIMAL(4,2)])"),
+			signal,
+		);
+		expect(result.rows).toEqual([[{ fee: '1.20', refund: '-0.01' }]]);
+	}, 15_000);
+
+	it('keeps distinct interval keys in a map', async ({ expect, onTestFinished }) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const { rows } = await executor.execute(
+			dataQuery("SELECT map([INTERVAL '1 day', INTERVAL '2 days'], ['first', 'second'])"),
+			signal,
+		);
+		expect(rows[0][0]).toEqual([
+			[{ months: 0, days: 1, nanoseconds: '0' }, 'first'],
+			[{ months: 0, days: 2, nanoseconds: '0' }, 'second'],
+		]);
+	}, 15_000);
+
+	it('keeps sub-day and whole-day timestamp differences distinct from zero', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT ts - TIMESTAMP '2026-01-01 12:00:00' AS elapsed FROM (VALUES
+			(TIMESTAMP '2026-01-01 12:00:00'),
+			(TIMESTAMP '2026-01-01 12:30:00'),
+			(TIMESTAMP '2026-01-02 12:00:00')) events(ts) ORDER BY ts`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows).toHaveLength(3);
+		expect(new Set(rows.map(([elapsed]) => JSON.stringify(elapsed))).size).toBe(3);
+	}, 15_000);
+
+	it('keeps distinct event timestamps one nanosecond apart', async ({ expect, onTestFinished }) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT ts, epoch_ns(ts) FROM (VALUES
+			(TIMESTAMP_NS '2026-01-01 12:00:00.000000001'),
+			(TIMESTAMP_NS '2026-01-01 12:00:00.000000002')) events(ts) ORDER BY ts`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows.map((row) => row[1])).toEqual(['1767268800000000001', '1767268800000000002']);
+		expect(rows[0][0]).not.toEqual(rows[1][0]);
+	}, 15_000);
+
+	it('returns both expired and open-ended records with an infinite end date', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT version, valid_until FROM (VALUES
+			(1, DATE '2026-01-01'),
+			(2, DATE 'infinity'),
+			(3, DATE '300000-02-29')) history(version, valid_until) ORDER BY version`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows).toEqual([
+			[1, '2026-01-01T00:00:00.000Z'],
+			[2, 'infinity'],
+			[3, '+300000-02-29T00:00:00.000Z'],
+		]);
+	}, 15_000);
+
+	it('preserves signed interval components and exact timestamps in nested values', async ({
+		expect,
+		onTestFinished,
+	}) => {
+		const signal = new AbortController().signal;
+		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(signal);
+		onTestFinished(() => executor.terminate());
+		const sql = `SELECT {
+			'deltas': [NULL, INTERVAL '-1 year 2 days -3 hours'],
+			'events': map(['before', 'at', 'after'], [
+				TIMESTAMP_NS '1969-12-31 23:59:59.999999999',
+				TIMESTAMP_NS '1970-01-01 00:00:00',
+				TIMESTAMP_NS '1970-01-01 00:00:00.000000001'
+			]),
+			'ends': [TIMESTAMP 'infinity', TIMESTAMP '-infinity', NULL]
+		}, DATE '-infinity'`;
+		const { rows } = await executor.execute(dataQuery(sql), signal);
+		expect(rows).toEqual([
+			[
+				{
+					deltas: [null, { months: -12, days: 2, nanoseconds: '-10800000000000' }],
+					events: { before: '-0.000001', at: 0, after: '0.000001' },
+					ends: ['infinity', '-infinity', null],
+				},
+				'-infinity',
+			],
+		]);
+	}, 15_000);
+
 	it('rejects multiple statements and ambient external access', async ({ expect }) => {
 		const executor = await createNodeDataQueryExecutorFactory({ memoryLimitMb: 64 }).create(
 			new AbortController().signal,

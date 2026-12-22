@@ -10,6 +10,7 @@ import {
 	useBrowseTablePreview,
 	useBrowseTablesQuery,
 	useCapabilitiesQuery,
+	useDataQuerySchemaQuery,
 	useDownloadWorkspace,
 	useEditorSessionQuery,
 	useCancelJobRun,
@@ -1318,6 +1319,20 @@ describe('refreshBrowseQueries budget', () => {
 		fetchMock.mockClear();
 		await refreshBrowseQueries(client);
 		expect(urlsOf(fetchMock).some((url) => url.includes('fresh=true'))).toBe(true);
+	});
+
+	it('does not reuse non-cacheable SQL completions when reopening the editor', async () => {
+		const second = deferred<Response>();
+		const fetch = stubFetch(async () => second.promise);
+		fetch.mockResolvedValueOnce(jsonOk({ tables: [{ name: 'private' }], cacheable: false }));
+		const useSchema = () => useDataQuerySchemaQuery(PID, 'int-1', 'revision');
+		const first = renderHookWithClient(useSchema);
+		await waitFor(() => expect(first.result.current.data?.tables[0].name).toBe('private'));
+		first.unmount();
+		const reopened = renderHookWithClient(useSchema, { client: first.client });
+		expect(reopened.result.current.data).toBeUndefined();
+		second.resolve(jsonOk({ tables: [{ name: 'public' }] }));
+		await waitFor(() => expect(reopened.result.current.data?.tables[0].name).toBe('public'));
 	});
 
 	it('capability lookups ride along without spending fresh budget', async () => {

@@ -16,6 +16,7 @@ function setup(
 	destination = 'data',
 	expires_at = new Date(Date.now() + 900_000).toISOString(),
 	lookup?: () => Response,
+	route = `/projects/p/connection-setup${lookup ? '/abc' : destination === 'data' ? '' : '?from=chat'}`,
 ) {
 	installMatchMedia();
 	const request = {
@@ -65,9 +66,7 @@ function setup(
 				/>
 			</Routes>
 		</ThemeProvider>,
-		{
-			route: `/projects/p/connection-setup${lookup ? '/abc' : destination === 'data' ? '' : '?from=chat'}`,
-		},
+		{ route },
 	);
 	return fetch;
 }
@@ -91,6 +90,16 @@ it('uses the shared editor and waits for an explicit return to Data', async () =
 		name: 'sales',
 		config: {},
 	});
+});
+
+it('keeps the MCP return destination when starting again after setup expires', async () => {
+	const user = setupUser();
+	setup(undefined, 'mcp', undefined, undefined, '/projects/p/connection-setup?from=mcp');
+	await user.click(await screen.findByRole('button', { name: 'Warehouse' }));
+	await user.type(await screen.findByPlaceholderText('prod'), 'sales');
+	await user.click(screen.getByRole('button', { name: 'Add integration' }));
+	await screen.findByText('Connection saved');
+	expect(screen.queryByText(/Return to your MCP client/)).toBeInTheDocument();
 });
 
 it('copies the manager request without opening the editor', async () => {

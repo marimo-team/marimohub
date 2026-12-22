@@ -266,6 +266,7 @@ export interface ProjectIntegrationsService {
 		targetProjectId: ProjectId,
 		options: CopyIntegrationOptions,
 		actor: UserId,
+		beforePublish?: () => Promise<void>,
 	): Promise<IntegrationDetail>;
 	/** Renders enabled project and unshadowed organization integrations for one session. */
 	resolveForSession(

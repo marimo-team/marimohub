@@ -212,7 +212,7 @@ function useDataBrowserPageState() {
 	const { summary, check } = connectionAccess(selected, project.your_role);
 	const accessRefresh = useTableSearchRevalidation(pid!, iid ?? '');
 	const canCheck = check && !accessRefresh.isFetching;
-	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', canCheck);
+	const selectedCapability = useBrowseCapabilityQuery(pid!, iid ?? '', canCheck, revision);
 	const live = canCheck ? (selectedCapability.data ?? undefined) : undefined;
 	const waitingForCheck = check && !live;
 	const operations =

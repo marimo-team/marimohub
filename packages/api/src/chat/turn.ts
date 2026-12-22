@@ -413,6 +413,18 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		}
 		await session.authorizeCall(runtimeSignal);
 		const activeText = new Set<string>();
+		// Runtime IDs can restart at each step. The UI, previews and permission cards
+		// all need the same unique ID over the entire assistant message.
+		const stepIds = new Map<string, string>();
+		const usedIds = new Set<string>();
+		const transcriptId = (id: string) => {
+			const existing = stepIds.get(id);
+			if (existing !== undefined) return existing;
+			const next = usedIds.has(id) ? crypto.randomUUID() : id;
+			usedIds.add(next);
+			stepIds.set(id, next);
+			return next;
+		};
 		let visible = false;
 		const request: RuntimeInput = {
 			instructions: {
@@ -429,6 +441,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				filterSkillHistory(message, { catalog: false, reviews: false }),
 			),
 			continuation: turn.continuation,
+			resumeMessageId: turn.resumeMessageId,
 			review: turn.review,
 			tools,
 			budgets: {
@@ -463,6 +476,8 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			},
 			emit: (event) => {
 				runtimeSignal.throwIfAborted();
+				if (event.type === 'start-step') visible = false;
+				if (event.type === 'finish-step') stepIds.clear();
 				if (event.type === 'text-start') {
 					if (activeText.has(event.id)) throw new UnavailableError(INVALID_RESPONSE);
 					activeText.add(event.id);
@@ -482,11 +497,11 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 					}
 					if (event.delta.trim()) visible = true;
 				}
-				const chunk = sanitizeChunk(
-					event.type === 'tool-output-available' && previews.has(event.toolCallId)
-						? { ...event, output: previews.get(event.toolCallId) }
-						: event,
-				);
+				const part =
+					'toolCallId' in event ? { ...event, toolCallId: transcriptId(event.toolCallId) } : event;
+				if (part.type === 'tool-output-available' && previews.has(part.toolCallId))
+					part.output = previews.get(part.toolCallId);
+				const chunk = sanitizeChunk(part);
 				if (chunk) emit(chunk);
 			},
 		};
@@ -495,7 +510,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 		for (const tool of Object.values(tools)) {
 			const execute = tool.execute;
 			tool.execute = (args, id) => {
-				const call = execute(args, id);
+				const call = execute(args, transcriptId(id));
 				pending.add(call);
 				const settled = () => pending.delete(call);
 				void call.then(settled, settled);

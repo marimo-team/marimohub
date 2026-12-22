@@ -20,6 +20,7 @@ import {
 } from '../chat/operations';
 import {
 	CreateConversationBody,
+	ConversationTarget,
 	CreateContext,
 	ResumeConversationBody,
 	MessageFields,
@@ -60,8 +61,11 @@ const RequestSchema = z.discriminatedUnion('action', [
 		conversation: ConversationIdSchema,
 		...ResumeConversationBody.shape,
 	}),
-	z.strictObject({ action: z.literal('stop'), conversation: ConversationIdSchema }),
-	z.strictObject({ action: z.literal('dismiss_continuation'), conversation: ConversationIdSchema }),
+	ConversationTarget.extend({ action: z.literal('stop'), conversation: ConversationIdSchema }),
+	ConversationTarget.extend({
+		action: z.literal('dismiss_continuation'),
+		conversation: ConversationIdSchema,
+	}),
 	z.strictObject({ action: z.literal('delete'), conversation: ConversationIdSchema }),
 	z.strictObject({
 		action: z.literal('permissions'),
@@ -189,11 +193,18 @@ export function registerConversationTools(
 						});
 					}
 					case 'stop':
-						return result(await stopConversation({ ...context, cid: action.conversation }));
+						return result(
+							await stopConversation({
+								...context,
+								cid: action.conversation,
+								expected_last_message_id: action.expected_last_message_id,
+							}),
+						);
 					case 'dismiss_continuation': {
 						const { conversation } = await dismissContinuation({
 							...context,
 							cid: action.conversation,
+							expected_last_message_id: action.expected_last_message_id,
 						});
 						return result({ conversation: summarizeConversation(conversation) });
 					}

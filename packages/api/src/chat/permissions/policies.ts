@@ -338,9 +338,17 @@ export function permissionRequest(
 	const warehouseCost =
 		(tool.name === 'preview_table' || tool.name === 'profile_table') &&
 		input.allow_warehouse_cost === true;
+	const forceStop = tool.name === 'stop_session' && input.force === true;
 	const known = ACTIONS[tool.name];
 	const fields = known
-		? known.fields.map(([label, key, limit]) => detail(label, input[key], limit))
+		? known.fields.map(([label, key, limit]) => {
+				const value = input[key];
+				const clear =
+					tool.name === 'update_notebook' &&
+					value === '' &&
+					['description', 'readme', 'code'].includes(key);
+				return detail(label, clear ? 'Clear existing content' : value, limit);
+			})
 		: Object.entries(input)
 				.filter(([key]) => key !== 'project')
 				.slice(0, 6)
@@ -349,6 +357,7 @@ export function permissionRequest(
 		kind: 'tool',
 		action: known?.action ?? `Run ${humanize(tool.name)}`.slice(0, 120),
 		details: details(
+			forceStop ? detail('Force stop', 'Discard unsaved edits in this session.') : undefined,
 			warehouseCost
 				? detail(
 						'Databricks cost',
@@ -361,6 +370,6 @@ export function permissionRequest(
 			key: `tool:${tool.name}`.slice(0, 200),
 			label: `${known?.label ?? humanize(tool.name)} in this project`.slice(0, 120),
 		},
-		can_remember: !warehouseCost && canRemember && known?.remember !== false,
+		can_remember: !forceStop && !warehouseCost && canRemember && known?.remember !== false,
 	};
 }

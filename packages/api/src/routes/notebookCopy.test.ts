@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NotebookId, UserId, paths } from '@marimo-hub/core';
+import { NotebookId, UserId, paths, workspaceSourcePolicy } from '@marimo-hub/core';
 import { localResourceSecurity, makeSubjectContext, ACTOR } from '@marimo-hub/core/testing';
 import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
 
@@ -144,6 +144,33 @@ describe('POST notebook copy', () => {
 			entry_notebook: 'docs/app.md',
 		});
 		expect(await notebooks.getNotebookContent(destination.id, nid)).toBe('# Starter');
+	});
+
+	it('keeps a synced Markdown notebook in Markdown format when duplicated in its project', async () => {
+		const { bucket, notebooks, source } = await setup();
+		const { request } = createTestApi({ bucket, userId: ACTOR });
+		const git = { repo: 'owner/repo', branch: 'main', root_path: '' };
+		const entry = 'docs/report.md';
+		const code = '# Report\n\nQuarterly sales by region.';
+		const { meta } = await notebooks.synced.create(
+			source.id,
+			{ ...git, title: 'Report', description: '', entry_notebook: entry },
+			ACTOR,
+		);
+		await notebooks.synced.sync(source.id, meta.id, {
+			...git,
+			commit: 'a'.repeat(40),
+			files: [{ path: entry, bytes: new TextEncoder().encode(code) }],
+		});
+		const copy = await expectOk(
+			await request('POST', `/projects/${source.id}/notebooks/${meta.id}/duplicate`, {}),
+			'notebooks.duplicate',
+			201,
+		);
+		const nid = NotebookId.parse(copy.id);
+		expect(await notebooks.getNotebookContent(source.id, nid)).toBe(code);
+		const detail = await notebooks.getNotebook(source.id, nid);
+		expect(workspaceSourcePolicy(detail.source).entryNotebook).toMatch(/\.md$/);
 	});
 
 	it('rechecks both projects for a scoped token even on replay', async () => {

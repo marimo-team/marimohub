@@ -243,7 +243,6 @@ export async function prepareRevision(
 	};
 	return {
 		comparison,
-		selectedSkills,
 		authoring(decisions: RestoreCredentials) {
 			if (comparison.requires_skill_edit)
 				throw new ValidationError(

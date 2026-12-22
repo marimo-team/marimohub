@@ -70,6 +70,11 @@ describe('QueryResultTable column sorting', () => {
 			expected: ['-5', '-3', '1.25', '1.5'],
 		},
 		{
+			name: 'negative decimals beyond number precision',
+			values: ['-1000000000000000.01', '-1000000000000000.02'],
+			expected: ['-1000000000000000.02', '-1000000000000000.01'],
+		},
+		{
 			name: 'exponent strings',
 			values: ['1e21', '9223372036854775807', '-1e22'],
 			expected: ['-1e22', '9223372036854775807', '1e21'],

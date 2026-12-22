@@ -1035,26 +1035,25 @@ app.openapi(copyIntegration, async (c) => {
 	const { pid } = c.req.valid('param');
 	const integrations = requireIntegrations(deps);
 	const body = c.req.valid('json');
-	// The copy moves decrypted secret material across the project boundary, so
-	// the caller must hold manager on BOTH sides (a super admin is admin
-	// everywhere). Destination first: its 404/403 must not confirm the source.
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.manage', deps);
-	// Visibility before role for the SOURCE: any destination manager can probe an
-	// arbitrary id here, so a project the caller cannot see answers the same 404
-	// as one that does not exist; 403 is reserved for projects they can see.
-	const source = await loadVisibleProject(
-		deps.services.projects,
-		body.source_project_id,
-		user,
-		deps,
-	);
-	await assertProjectActionOn(source, user, 'integration.manage', deps);
+	const authorize = async (scope: ApiDeps) => {
+		// Check the destination first and mask invisible sources before checking their role.
+		const { projects } = scope.services;
+		await assertProjectRole(projects, pid, user, 'integration.manage', scope);
+		const source = await loadVisibleProject(projects, body.source_project_id, user, scope);
+		await assertProjectActionOn(source, user, 'integration.manage', scope);
+	};
+	await authorize(deps);
 	const detail = await integrations.copy(
 		body.source_project_id,
 		body.source_integration_id,
 		pid,
 		{ name: body.name },
 		user.id,
+		async () => {
+			const fresh = withRequestMemo(deps);
+			await authorize(fresh);
+			if (await delegatedPrincipalFailure(fresh, user)) throw new ForbiddenError();
+		},
 	);
 	await appendAudit(
 		deps,

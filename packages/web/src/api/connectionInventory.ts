@@ -49,6 +49,8 @@ function summarize(rows: Row[]) {
 		updated_at,
 		projects: projects.map(({ project_id, project_name, shadowed }) => {
 			const key = overrideKey(project_id, name);
+			if (scope === 'org' && !shadowed && locals[key] !== undefined)
+				throw new Error('Inventory changed during pagination');
 			let status: Status;
 			if (!enabled) status = 'Disabled at source';
 			else if (scope === 'project') status = overrides.has(key) ? 'Project override' : 'Enabled';

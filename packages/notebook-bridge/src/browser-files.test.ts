@@ -266,6 +266,18 @@ describe('execution workspace', () => {
 		links.clear();
 		expect(workspace.capture().files).toEqual([]);
 	});
+	it('does not turn a new cache tag into a deletion of a saved Studio view', () => {
+		const { workspace, files, directories } = fixture();
+		const path = 'studio/dashboard/view.toml';
+		directories.add('/marimo/studio');
+		directories.add('/marimo/studio/dashboard');
+		files.set(`/marimo/${path}`, bytes('saved'));
+		expect(workspace.capture().files).toEqual([{ path, bytes: bytes('saved') }]);
+		expect(workspace.acknowledge()).toBe(false);
+
+		files.set('/marimo/studio/dashboard/CACHEDIR.TAG', bytes(''));
+		expect(workspace.capture().deleted).not.toContain(path);
+	});
 	it('only skips cache directories tagged with a regular file', () => {
 		const { workspace, files, directories, links } = fixture();
 		directories.add('/marimo/cache');

@@ -6,6 +6,7 @@ import {
 	contextVersion,
 	CHAT_LIMITS,
 	ChatPermissionStore,
+	ConversationService,
 	messageText,
 } from '@marimo-hub/core/chat';
 import { ACTOR } from '@marimo-hub/core/testing';
@@ -26,8 +27,10 @@ import {
 	decidePermission,
 	executeTurn,
 	getConversation,
+	listConversations,
 	reconnectTurn,
 	stopConversation,
+	streamTurn,
 } from './operations';
 import { listChatSkills } from './skills';
 import type { ChatRuntime, RuntimeHost } from './runtime';
@@ -384,6 +387,83 @@ it('rejects unsupported repository selections before claiming and stale skills b
 	expect(model.doStreamCalls).toHaveLength(0);
 });
 
+async function heldReply(text: string) {
+	const ready = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const input = await fixture({
+		capabilities: new Set(),
+		async run(_, host) {
+			ready.resolve();
+			await release.promise;
+			return answer(host, text);
+		},
+	});
+	return { input, ready: ready.promise, release: release.resolve };
+}
+
+it('reports a failed final conversation write to both original and reconnected viewers', async () => {
+	const { input, ready, release } = await heldReply('Done');
+	const { bucket } = input.deps;
+	const put = bucket.put.bind(bucket);
+	using write = vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+		if (
+			key.endsWith(`${input.cid}.json`) &&
+			typeof body === 'string' &&
+			!body.includes('"continuation"')
+		)
+			throw new Error('Final save unavailable');
+		return put(key, body, options);
+	});
+	const turn = streamTurn(input);
+	await ready;
+	const replay = await reconnectTurn(input);
+	release();
+	await expect(turn.done).rejects.toThrow('Final save unavailable');
+	expect(write).toHaveBeenCalled();
+	expect((await getConversation(input)).conversation.continuation?.reason).toBe('interrupted');
+	const original = await Array.fromAsync(turn.stream);
+	expect(original.at(-1)).toMatchObject({ type: 'error' });
+	expect(await Array.fromAsync(replay!)).toContainEqual(original.at(-1));
+});
+
+it('does not reconnect to a stale local stream after another replica finishes the task', async () => {
+	const { input, ready, release } = await heldReply('Stale');
+	const stale = executeTurn(input);
+	await ready;
+	const { conversation } = await getConversation(input);
+	const afterExpiry = Date.parse(conversation.pending!.expires_at) + 1;
+	const replica = new ConversationService(input.deps.bucket, () => afterExpiry);
+	await replica.resume(input.pid, ACTOR, input.cid, async () => [
+		{ type: 'text', text: 'Recovered' },
+	]);
+	const replay = await reconnectTurn(input);
+	release();
+	await expect(stale).rejects.toThrow();
+	expect(messageText((await getConversation(input)).conversation.messages.at(-1)!)).toBe(
+		'Recovered',
+	);
+	const chunks = replay && (await Array.fromAsync(replay));
+	expect(chunks).toBeNull();
+});
+
+it('omits the empty reply from history and counts when a stream fails before its first word', async () => {
+	const input = await fixture({
+		capabilities: new Set(),
+		async run(_, host) {
+			host.emit({ type: 'text-start', id: 'reply' });
+			return { type: 'failed' };
+		},
+	});
+	await expect(executeTurn(input)).rejects.toThrow(/could not complete/);
+	const { conversation } = await getConversation(input);
+	const { conversations } = await listConversations(input);
+	expect(conversation.continuation?.reason).toBe('interrupted');
+	expect({
+		messages: conversation.messages.map((message) => message.role),
+		count: conversations[0].message_count,
+	}).toEqual({ messages: ['user'], count: 1 });
+});
+
 it('preserves partial text and records an interruption on runtime failure', async () => {
 	const input = await fixture({
 		capabilities: new Set(),
@@ -694,6 +774,38 @@ it('preserves an uncertain mutation when a read reuses the adapter call ID', asy
 		'list_catalog',
 	]);
 	await expect(executeTurn({ ...input, resume: true })).rejects.toThrow(/acknowledge/);
+});
+
+it('keeps both tool results in the transcript when a later step reuses a skill call ID', async () => {
+	const input = await fixture(
+		{
+			capabilities: new Set(['skills']),
+			async run({ tools }, host) {
+				for (const [toolName, args] of [
+					['load_agent_skill', { name: 'audit' }],
+					['list_catalog', { q: 'sales' }],
+				] as const) {
+					const toolCallId = 'call-1';
+					host.emit({ type: 'start-step' });
+					host.emit({ type: 'tool-input-available', toolName, toolCallId, input: args });
+					const output = await tools[toolName].execute(args, toolCallId);
+					if (toolName === 'list_catalog') expect(output).toHaveProperty('projects');
+					host.emit({ type: 'tool-output-available', toolCallId, output });
+					host.emit({ type: 'finish-step' });
+				}
+				return answer(host, 'Done');
+			},
+		},
+		undefined,
+		[{ name: 'audit', directory: '/audit', content: 'Inspect totals.' }],
+	);
+	await executeTurn(input);
+	const { conversation } = await getConversation(input);
+	const tools = conversation.messages.at(-1)!.parts.filter((part) => part.type === 'dynamic-tool');
+	expect(tools).toMatchObject([
+		{ toolName: 'load_agent_skill', output: expect.stringContaining('Skill loaded') },
+		{ toolName: 'list_catalog', output: expect.stringContaining('projects') },
+	]);
 });
 
 it('does not drop a stale pin on selection-free resume', async () => {

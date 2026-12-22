@@ -96,6 +96,37 @@ describe('Integrations routes', () => {
 		);
 	}
 
+	it('keeps chat usable when a single-skill restore conflicts with another integration', async () => {
+		const pid = ProjectId.parse(await createProject());
+		const skills = [{ name: 'report', content: 'Original' }];
+		const team = await createTeam(pid, skills);
+		const base = `/projects/${pid}/integrations`;
+		const path = `${base}/${team.id}`;
+		const current = await request('PATCH', path, { config: { instructions: 'Private' } });
+		await expectOk(current);
+		const replacement = { name: 'report', content: 'Replacement' };
+		await expectOk(
+			await request('POST', base, {
+				kind: 'agent_context',
+				name: 'peer',
+				config: { skills: [replacement] },
+			}),
+			201,
+		);
+
+		const restored = await request(
+			'PATCH',
+			path,
+			{ config: { instructions: 'Private', skills }, change_note: 'Restored skill from v1' },
+			{ 'if-match': current.headers.get('etag')! },
+		);
+		const { integrations } = integrationsDeps(bucket);
+		await expect(integrations.resolveAgentContext(pid)).resolves.toMatchObject({
+			skills: [replacement],
+		});
+		await expectError(restored, 422, 'VALIDATION_ERROR');
+	});
+
 	it('pages through deleted skill names without returning bundles', async () => {
 		const pid = await createProject();
 		const skills = [{ name: 'report', content: 'Original' }];
@@ -531,10 +562,21 @@ describe('Integrations routes', () => {
 			const restore = () => request('POST', `${target}/restore`, { credentials: {} }, headers);
 			const { integrations, orgIntegrations } = integrationsDeps(bucket);
 			const peer = { kind: 'agent_context', name: 'peer', config: { skills } };
+			// Reproduce a legacy collision. Only the peer's creation sees a stale catalog.
+			const createLegacyPeer = async () => {
+				const head = paths.project(pid).integration(IntegrationId.parse(created.id)).head;
+				const get = bucket.get.bind(bucket);
+				const reads = vi
+					.spyOn(bucket, 'get')
+					.mockImplementation(async (key, options) => (key === head ? null : get(key, options)));
+				try {
+					return await integrations.create(pid, peer, ACTOR);
+				} finally {
+					reads.mockRestore();
+				}
+			};
 			const other =
-				source === 'project'
-					? await integrations.create(pid, peer, ACTOR)
-					: await orgIntegrations.create(peer, ACTOR);
+				source === 'project' ? await createLegacyPeer() : await orgIntegrations.create(peer, ACTOR);
 			await expectError(await restore(), 422, 'VALIDATION_ERROR');
 			expect(await expectOk(await request('GET', path))).toMatchObject({ current_version: 2 });
 			if (source === 'inherited') await createPg(pid, 'peer');
@@ -2091,6 +2133,75 @@ describe('Integration copy route', () => {
 			source_integration_id: sourceIid,
 		});
 		expect(JSON.stringify(events)).not.toContain('sup3r-secret');
+	});
+
+	it.each(['source', 'destination', 'account'])(
+		'rolls back staged credentials when %s access is lost during a copy',
+		async (scope) => {
+			for (const pid of [sourcePid, targetPid]) {
+				await expectOk(
+					await asOwner('POST', `/projects/${pid}/members`, { user_id: MANAGER, role: 'manager' }),
+					201,
+				);
+			}
+			const manager = createTestApi({ bucket, userId: MANAGER, deps });
+			const target = ProjectId.parse(targetPid);
+			const keys = paths.project(target);
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === keys.integrationNameClaim('prod')) {
+					writes.mockRestore();
+					if (scope === 'account') {
+						vi.spyOn(manager.deps.services.identities, 'isSuspended').mockResolvedValue(true);
+					} else {
+						const pid = scope === 'source' ? sourcePid : targetPid;
+						await expectOk(
+							await asOwner('PUT', `/projects/${pid}/members/${MANAGER}`, { role: 'editor' }),
+						);
+					}
+				}
+				return result;
+			});
+
+			await expectError(
+				await manager.request('POST', `/projects/${targetPid}/integrations/copy`, copyBody()),
+				403,
+			);
+			await expect(deps.integrations.list(target)).resolves.toEqual([]);
+			const { objects } = await bucket.list({ prefix: keys.integrationsPrefix });
+			expect(objects.some(({ key }) => key.includes('/versions/'))).toBe(false);
+		},
+	);
+
+	it('keeps destination chat usable when copying a skill with an existing name', async () => {
+		const source = ProjectId.parse(sourcePid);
+		const target = ProjectId.parse(targetPid);
+		const original = { name: 'report', content: 'Target instructions' };
+		const from = await deps.integrations.create(
+			source,
+			{
+				kind: 'agent_context',
+				name: 'team',
+				config: { skills: [{ name: 'report', content: 'Source instructions' }] },
+			},
+			ACTOR,
+		);
+		await deps.integrations.create(
+			target,
+			{ kind: 'agent_context', name: 'local', config: { skills: [original] } },
+			ACTOR,
+		);
+		const response = await asOwner(
+			'POST',
+			`/projects/${targetPid}/integrations/copy`,
+			copyBody({ source_integration_id: from.id }),
+		);
+
+		await expect(deps.integrations.resolveAgentContext(target)).resolves.toMatchObject({
+			skills: [original],
+		});
+		await expectError(response, 422, 'VALIDATION_ERROR');
 	});
 
 	it('requires manager on BOTH projects — destination-only managers are refused', async () => {

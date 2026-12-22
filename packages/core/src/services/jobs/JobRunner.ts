@@ -249,7 +249,10 @@ export class JobRunner {
 		this.metrics = deps.metrics ?? noopMetrics;
 	}
 
-	async execute(queued: JobRun): Promise<JobRun> {
+	async execute(
+		queued: JobRun,
+		onDestroyed?: (id: ReturnType<typeof createSandboxId>) => void,
+	): Promise<JobRun> {
 		const { runs } = this.deps;
 		const startedAt = Date.now();
 		const deadlineAt = startedAt + queued.timeout_seconds * 1000 + JOB_PROVISION_ALLOWANCE_MS;
@@ -306,6 +309,7 @@ export class JobRunner {
 		const destroySandbox = async (instance: SandboxInstance) => {
 			try {
 				await instance.destroy();
+				onDestroyed?.(sandboxId);
 			} catch (err) {
 				logOperationalError(
 					'job_sandbox_destroy_failed',

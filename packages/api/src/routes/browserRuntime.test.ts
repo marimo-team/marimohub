@@ -651,6 +651,33 @@ describe('browser workspace sync', () => {
 		expect(await read('data/Input.bin')).toEqual(bytes);
 		await expect(read('data/input.bin')).rejects.toThrow('not found');
 	});
+	it('keeps the saved Studio file when a move into the ordinary workspace fails', async () => {
+		const { bucket, deps, pid, nid, path, request, save, read } = await workspaceFixture();
+		const view = 'studio/report/view.toml';
+		const bytes = new TextEncoder().encode('title = "Sales"');
+		await deps.services.notebooks.commitSession(
+			pid,
+			nid,
+			{ code: 'original', supportingRoots: ['studio'], supportingFiles: new Map([[view, bytes]]) },
+			ACTOR,
+		);
+		const launch = await request('GET', `${path}/content?editor=browser`);
+		const { workspace } = await expectOk(launch, 'notebooks.content');
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (key.endsWith('/backup.toml')) throw new Error('Storage unavailable');
+			return put(key, body, options);
+		});
+		const response = await save(
+			{ code: 'original', revision: workspace!.revision, files: ['backup.toml'], deleted: [view] },
+			[bytes],
+			launch.headers.get('etag')!,
+		);
+		await expectError(response, 500);
+		await expect(read('backup.toml')).rejects.toThrow('not found');
+		expect(await read(view)).toEqual(bytes);
+	});
+
 	it('preserves files without a successful write and reports the partial save', async () => {
 		const { save, read, bucket } = await workspaceFixture();
 		const put = bucket.put.bind(bucket);

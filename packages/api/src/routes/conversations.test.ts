@@ -692,6 +692,44 @@ describe('project conversations', () => {
 		expect(cancelled).toHaveBeenCalled();
 	});
 
+	it('fences late stop and dismiss requests against the reply shown by the caller', async () => {
+		const { request } = await fixture([hangingStream(), hangingStream()]);
+		const pid = await createProject(request);
+		const path = await startConversation(request, pid);
+		const start = async (body: { content: string } | { resume: true }) => {
+			const stream = request('POST', `${path}/stream`, body);
+			const active = await waitForRecord(
+				request,
+				path,
+				(c) => Boolean(c.pending) && messageText(c.messages.at(-1)!) === 'Working',
+			);
+			return { stream, target: { expected_last_message_id: active.messages.at(-1)!.id } };
+		};
+		const first = await start({ content: 'Long task' });
+		expect(await expectOk(await request('POST', `${path}/stop`, first.target))).toEqual({
+			stopped: true,
+		});
+		await readChunks(await first.stream);
+		const second = await start({ resume: true });
+		try {
+			expect(await expectOk(await request('POST', `${path}/stop`, first.target))).toEqual({
+				stopped: false,
+			});
+		} finally {
+			await request('POST', `${path}/stop`, second.target);
+			await readChunks(await second.stream);
+		}
+		const dismiss = `${path}/continuation/dismiss`;
+		await expectError(await request('POST', dismiss, first.target), 409);
+		const saved = await expectOk(await request('GET', path), 'conversations.get');
+		expect(saved.conversation.continuation?.reason).toBe('stopped');
+		const dismissed = await expectOk(
+			await request('POST', dismiss, second.target),
+			'conversations.dismiss',
+		);
+		expect(dismissed.conversation.continuation).toBeUndefined();
+	});
+
 	it('re-attaches a reconnecting client to the running reply', async () => {
 		const { request } = await fixture([hangingStream(), textStream('x')]);
 		const pid = await createProject(request);

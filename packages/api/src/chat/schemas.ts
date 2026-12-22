@@ -1,6 +1,7 @@
 import { z } from '@hono/zod-openapi';
 import {
 	ChatRepositorySchema,
+	ConversationMessageSchema,
 	RepositoryPathSchema,
 	McpServerIdSchema,
 	ChatSkillPinSchema,
@@ -123,6 +124,12 @@ export const SendMessageBody = MessageFields.extend({
 	(message) => Boolean(message.content || message.attachments?.length),
 	'Enter a message or attach a file',
 );
+
+export const ConversationTarget = z.strictObject({
+	expected_last_message_id: ConversationMessageSchema.shape.id
+		.describe('Apply only if this is still the last message in the conversation.')
+		.optional(),
+});
 
 export const ResumeConversationBody = z.strictObject({
 	model: z.string().optional(),

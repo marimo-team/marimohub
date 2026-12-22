@@ -40,6 +40,33 @@ function ResultsHarness() {
 }
 
 describe('QueryExecutionResults', () => {
+	it('distinguishes SQL NULL from the literal string "null" in the result grid', () => {
+		render(
+			<QueryExecutionResults
+				executions={[
+					{
+						id: 0,
+						sql: "SELECT NULL AS missing, 'null' AS label",
+						result: {
+							columns: ['missing', 'label'],
+							rows: [[null, 'null']],
+							truncated: false,
+							execution_ms: 1,
+						},
+					},
+				]}
+				activeIndex={0}
+				onSelect={() => {}}
+			/>,
+		);
+		const [missing, label] = screen.getAllByTitle('Copy cell');
+		expect(label).toHaveTextContent('null');
+		expect([label.textContent, label.className]).not.toEqual([
+			missing.textContent,
+			missing.className,
+		]);
+	});
+
 	it('renders bigint SQL results using the preview formatter', () => {
 		render(
 			<QueryExecutionResults

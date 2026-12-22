@@ -2,6 +2,7 @@ import { asRecord } from '@marimo-hub/core/validation';
 import { readToolPreview } from './toolActivityModel';
 import type { ChatUIMessage, ConversationMessage, ConversationKeys } from '@/api/conversations';
 import type { ChatDraft } from '@/lib/chatFiles';
+import { useScopedGeneration } from '@/hooks/useGeneration';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
@@ -67,6 +68,7 @@ export function useProjectChatSession(
 	const { pid } = keys;
 	const client = useQueryClient();
 	const sending = useRef<Submission | null>(null);
+	const turn = useScopedGeneration(cid);
 	const [localTurn, setLocalTurn] = useState<{
 		cid: string;
 		baseline: number;
@@ -148,6 +150,26 @@ export function useProjectChatSession(
 		setLive(chat.live);
 	}, [chat.live]);
 	const stop = useStopConversation(keys);
+	const remote = recordPending && (!chat.live || chat.resuming);
+	const reply = remote ? conversation?.messages.at(-1) : chat.messages.at(-1);
+	const stopId =
+		reply?.role === 'assistant' && (recordPending || reply.id !== conversation?.messages.at(-1)?.id)
+			? reply.id
+			: undefined;
+	const waitingStop = useRef<((id?: string) => void) | null>(null);
+	useEffect(() => {
+		if (stopId || !chat.live) {
+			waitingStop.current?.(chat.live ? stopId : undefined);
+			waitingStop.current = null;
+		}
+	}, [stopId, chat.live]);
+	useEffect(
+		() => () => {
+			waitingStop.current?.();
+			waitingStop.current = null;
+		},
+		[cid],
+	);
 	const busy = chat.live || contextPending || recordPending || awaitingSnapshot;
 	const conversationReady =
 		keys.verified && !detail.isError && (!cid || (!detail.isPending && chat.ready));
@@ -170,6 +192,7 @@ export function useProjectChatSession(
 	const { send: sendMessage } = chat;
 	const send = useCallback(
 		async (id: string, draft: ChatDraft) => {
+			turn.bump();
 			setLocalTurn({ cid: id, model: draft.model, baseline: snapshotTime(client, keys, id) });
 			const submission = { cid: id, draft, previousUserMessageId: lastUserMessageId };
 			sending.current = submission;
@@ -179,7 +202,7 @@ export function useProjectChatSession(
 				if (sending.current === submission) sending.current = null;
 			}
 		},
-		[client, keys, sendMessage, lastUserMessageId],
+		[client, keys, sendMessage, lastUserMessageId, turn],
 	);
 	const dispatch = useCallback(
 		(item: QueuedMessage) => {
@@ -202,6 +225,7 @@ export function useProjectChatSession(
 		ready: chat.ready,
 		messages: chat.messages,
 		live: chat.live,
+		canStop: Boolean(cid) && keys.verified && (chat.live || recordPending),
 		busy,
 		canSend,
 		canQueue,
@@ -221,18 +245,30 @@ export function useProjectChatSession(
 		removeQueued: (id: string) => setQueue((current) => current.filter((item) => item.id !== id)),
 		send,
 		resume(id: string, acknowledgeUncertain: boolean, model?: string) {
+			turn.bump();
 			setLocalTurn({ cid: id, model, baseline: snapshotTime(client, keys, id) });
 			sending.current = null;
 			return chat.resume(acknowledgeUncertain, model);
 		},
 		async stop() {
-			if (!cid) return;
+			if (!cid || waitingStop.current) return;
+			const generation = turn.current();
 			setQueue((current) => current.filter((item) => item.recovery || item.held));
+			// Stop can be pressed before the first stream chunk assigns an assistant ID.
+			let lastMessageId = stopId;
+			if (!lastMessageId) {
+				lastMessageId = await new Promise<string | undefined>((resolve) => {
+					waitingStop.current = resolve;
+				});
+				if (!lastMessageId || !turn.isCurrent(generation)) return;
+			}
 			try {
-				await stop.mutateAsync(cid);
+				await stop.mutateAsync({ cid, lastMessageId });
 			} finally {
-				await chat.stop();
-				setLocalTurn(null);
+				if (turn.isCurrent(generation)) {
+					await chat.stop();
+					if (turn.isCurrent(generation)) setLocalTurn(null);
+				}
 			}
 		},
 	};
