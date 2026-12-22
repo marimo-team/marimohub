@@ -18,6 +18,7 @@ import type {
 	AuthenticatedPrincipal,
 	IntegrationDetail,
 	IntegrationEntry,
+	IntegrationTestOptions,
 	ObjectBrowseContext,
 	ProjectIntegrationsService,
 	OrgIntegrationsService,
@@ -1029,8 +1030,11 @@ function assertBudget(budget: SlidingWindowBudget<string>, userId: string, messa
 }
 
 const testBudget = createUserBudget(10);
-function assertTestBudget(userId: string): void {
-	assertBudget(testBudget, userId, 'Too many connection tests — try again in a minute.');
+function startConnectionTest(userId: string, signal: AbortSignal): IntegrationTestOptions {
+	const charge = () =>
+		assertBudget(testBudget, userId, 'Too many connection tests — try again in a minute.');
+	charge();
+	return { signal, chargeAdditionalRequest: charge };
 }
 
 export function trackedTestBudgets(): number {
@@ -1105,7 +1109,7 @@ app.openapi(testIntegration, async (c) => {
 		'integration.manage',
 		deps,
 	);
-	assertTestBudget(user.id);
+	const options = startConnectionTest(user.id, c.req.raw.signal);
 	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
@@ -1116,7 +1120,7 @@ app.openapi(testIntegration, async (c) => {
 	return c.json(
 		{
 			success: true,
-			data: await integrations.test(pid, body, objectContext, { signal: c.req.raw.signal }),
+			data: await integrations.test(pid, body, objectContext, options),
 		},
 		200,
 	);
@@ -1284,7 +1288,7 @@ app.openapi(testOrgIntegration, async (c) => {
 		deps,
 		'Requires org-integration.manage',
 	);
-	assertTestBudget(user.id);
+	const options = startConnectionTest(user.id, c.req.raw.signal);
 	const body: TestIntegrationRequest = c.req.valid('json');
 	const objectContext = await objectTestContext(
 		integrations.listKinds(),
@@ -1305,7 +1309,7 @@ app.openapi(testOrgIntegration, async (c) => {
 	return c.json(
 		{
 			success: true,
-			data: await integrations.test(body, objectContext, { signal: c.req.raw.signal }),
+			data: await integrations.test(body, objectContext, options),
 		},
 		200,
 	);

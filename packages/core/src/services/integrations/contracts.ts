@@ -56,8 +56,9 @@ import type { PreviewCredentialVars } from './data-preview/programs';
 import type { DataQueryResult } from './data-query';
 
 export interface IntegrationTestOptions {
-	/** Cancels an in-flight database probe when the caller goes away. */
 	signal?: AbortSignal;
+	/** The caller already charged the first request, even if secret resolution fails. */
+	chargeAdditionalRequest?: () => void;
 }
 
 export interface IntegrationListOptions {

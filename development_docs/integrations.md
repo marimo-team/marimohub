@@ -460,6 +460,22 @@ pnpm --filter @marimo-hub/database-browser-bigquery test src/bigquery.live.test.
 Each suite skips when either variable is absent. These hosted-provider suites do not run in
 the container-based catalog workflow. Record live results separately from fixture test results.
 
+### Snowflake OAuth live test
+
+Use a dedicated, publicly reachable account and a restricted OAuth token.
+Set these variables with the prefix `MARIMOHUB_TEST_SNOWFLAKE_` in the test environment.
+
+- `ACCOUNT` and `TOKEN` identify the account and short-lived access token.
+- `ROLE` must see `DATABASE`. Set `DENIED_ROLE` to an existing role the token cannot use.
+
+```sh
+MARIMOHUB_TEST_SNOWFLAKE_LIVE=1 pnpm --filter @marimo-hub/config exec vp test run src/snowflake.live.test.ts
+```
+
+The live test only reads metadata. The local fixture covers expired tokens and
+private DNS. A skipped live test leaves Snowflake role selection and database
+visibility unverified.
+
 ### Repository checks
 
 Add kind-specific coverage to

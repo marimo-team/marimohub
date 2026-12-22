@@ -33,6 +33,7 @@ import type {
 	PreviewProgramInput,
 	PreviewPrograms,
 } from './data-preview/programs';
+import type { IntegrationTestOptions } from './contracts';
 import type { DataQueryPlan } from './data-query';
 import { secretPaths } from './secretFields';
 import type { SecretPath } from './secretFields';
@@ -47,8 +48,7 @@ export interface RenderInput<C> extends IntegrationWorkloadContext {
 	packageRegistryCredentials?: PackageRegistryCredentials;
 }
 
-export interface TestConnectionOptions {
-	signal?: AbortSignal;
+export interface TestConnectionOptions extends IntegrationTestOptions {
 	/** Present for `packageRegistry` kinds, as for {@link RenderInput}. */
 	packageRegistryCredentials?: PackageRegistryCredentials;
 }

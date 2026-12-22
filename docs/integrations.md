@@ -829,6 +829,19 @@ PKCS#8 key file and optional passphrase, or OAuth token. Only password
 authentication also provides `_URL` for `snowflake-sqlalchemy`. For key pairs,
 `_PRIVATE_KEY_PATH` points to the key file beside the descriptor.
 
+**Test connection** uses OAuth to [list accessible databases](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/database).
+It checks the account, then the [role](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/setting-context)
+and exact database name if configured. Without a role, it uses the token's default context.
+Each check counts toward your limit of 10 connection-test requests per minute.
+
+Use an account identifier such as `myorg-account1` or `myorg-account1.privatelink`.
+Private addresses require `MARIMOHUB_INTEGRATIONS_PROBE=private`. Tests accept
+unquoted role and database names and resolve them in uppercase.
+
+The test sends no SQL and starts no warehouse. Verify the notebook username,
+schema, warehouse access, and query execution in a notebook. Test password
+and key-pair connections there too.
+
 <!--@include: ./partials/integrations/snowflake.md-->
 
 ## BigQuery
