@@ -179,6 +179,7 @@ interface S3QueryOptions {
 
 interface SqlWorkspaceProps {
 	storageKey: string;
+	revision: string;
 	s3?: S3QueryOptions;
 	projectId: string;
 	integrationId: string;
@@ -189,10 +190,13 @@ interface SqlWorkspaceProps {
 }
 
 export default function SqlWorkspace(props: SqlWorkspaceProps) {
-	return <SqlWorkspaceSession key={props.storageKey} {...props} />;
+	return (
+		<SqlWorkspaceSession key={JSON.stringify([props.storageKey, props.revision])} {...props} />
+	);
 }
 
 function SqlWorkspaceSession({
+	revision,
 	s3,
 	projectId,
 	integrationId,
@@ -202,7 +206,7 @@ function SqlWorkspaceSession({
 	dialect = 'duckdb',
 	storageKey,
 }: SqlWorkspaceProps) {
-	const schemaQuery = useDataQuerySchemaQuery(projectId, integrationId, selection);
+	const schemaQuery = useDataQuerySchemaQuery(projectId, integrationId, revision, selection);
 	const query = useRunDataQuery(projectId, integrationId);
 	const editorRef = useRef<SqlEditorHandle>(null);
 	const abortRef = useRef<AbortController>(null);
@@ -292,8 +296,7 @@ function SqlWorkspaceSession({
 	if (inspection && (s3?.file || schemaQuery.isError)) setInspection(undefined);
 	if (activeFile && schemaQuery.isError) setActiveFile(undefined);
 
-	// Retain the last loaded schema so table clicks (new query key) and refresh
-	// failures never unmount the editor and discard the user's draft.
+	// Keep the editor mounted during table changes and failed refreshes within this revision.
 	if (schemaQuery.data !== undefined && schemaQuery.data !== lastLoadedSchema) {
 		setLastLoadedSchema(schemaQuery.data);
 	}

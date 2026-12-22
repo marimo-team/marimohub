@@ -1,3 +1,9 @@
+import {
+	searchIntegrationTables,
+	TableSearchQuery,
+	TableSearchResult,
+	TABLE_SEARCH_LIMIT,
+} from '../integrations/discovery';
 import { IntegrationCapabilitiesSchema } from '../integrations/capabilities';
 import { quoteSqlIdentifier } from '@marimo-hub/core/data-query-sql';
 import { inspectFile, fileQuerySource } from '../integrations/fileQuery';
@@ -91,14 +97,17 @@ const NamespaceQueryValue = NamespaceValue.openapi({
 	example: 'sales',
 });
 
-const BrowsePageQuery = z.object({
-	limit: z.coerce
+const browseLimit = (limits: { default: number; max: number }) =>
+	z.coerce
 		.number()
 		.int()
 		.positive()
-		.max(CATALOG_PAGE_LIMIT.max)
-		.default(CATALOG_PAGE_LIMIT.default)
-		.openapi({ param: { name: 'limit', in: 'query' }, example: CATALOG_PAGE_LIMIT.default }),
+		.max(limits.max)
+		.default(limits.default)
+		.openapi({ param: { name: 'limit', in: 'query' }, example: limits.default });
+
+const BrowsePageQuery = z.object({
+	limit: browseLimit(CATALOG_PAGE_LIMIT),
 	/** Opaque upstream pagination token from the previous page's `next_cursor`. */
 	cursor: z
 		.string()
@@ -315,6 +324,32 @@ const browseTables = createRoute({
 	},
 });
 
+const searchTables = createRoute({
+	method: 'get',
+	path: '/projects/{pid}/integrations/{iid}/browse/tables/search',
+	operationId: 'integrations.project.browse.search-tables',
+	tags: ['Integrations'],
+	summary: 'Search table names in one integration (editor or above)',
+	description:
+		'Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.complete is false, coverage.reason explains why the search stopped.',
+	request: {
+		params: IntegrationIdParam,
+		query: z.object({
+			q: TableSearchQuery,
+			namespace: NamespaceQueryValue.optional(),
+			limit: browseLimit(TABLE_SEARCH_LIMIT),
+		}),
+	},
+	responses: {
+		200: jsonContent(
+			z.object({ success: z.literal(true), data: TableSearchResult }),
+			'Matching tables and search coverage',
+		),
+		...commonErrors(),
+		...errorResponses(400, 403, 404, 409),
+	},
+});
+
 const browseTableSchema = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/integrations/{iid}/browse/schema',
@@ -470,13 +505,7 @@ const ObjectVersionValue = ObjectVersionIdValue.optional().openapi({
 	param: { name: 'version_id', in: 'query' },
 });
 const ObjectPageQuery = z.object({
-	limit: z.coerce
-		.number()
-		.int()
-		.positive()
-		.max(OBJECT_PAGE_LIMIT.max)
-		.default(OBJECT_PAGE_LIMIT.default)
-		.openapi({ param: { name: 'limit', in: 'query' }, example: OBJECT_PAGE_LIMIT.default }),
+	limit: browseLimit(OBJECT_PAGE_LIMIT),
 	cursor: BrowsePageQuery.shape.cursor,
 	fresh: BrowsePageQuery.shape.fresh,
 });
@@ -1336,6 +1365,16 @@ app.openapi(browseTables, async (c) => {
 		...input,
 		fresh: input.fresh === 'true',
 		namespace: splitNamespace(input.namespace),
+	});
+	return c.json({ success: true, data }, 200);
+});
+
+app.openapi(searchTables, async (c) => {
+	c.header('Cache-Control', 'no-store');
+	const input = c.req.valid('query');
+	const data = await searchIntegrationTables(browseContext(c, c.req.valid('param')), {
+		...input,
+		namespace: input.namespace === undefined ? undefined : splitNamespace(input.namespace),
 	});
 	return c.json({ success: true, data }, 200);
 });

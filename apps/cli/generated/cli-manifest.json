@@ -2353,6 +2353,62 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integrations.project.browse.search-tables",
+			"command": ["integrations", "project", "browse", "search-tables"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/tables/search",
+			"summary": "Search table names in one integration (editor or above)",
+			"description": "Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.complete is false, coverage.reason explains why the search stopped.",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "limit",
+					"cli_name": "limit",
+					"in": "query",
+					"required": false,
+					"value_type": "integer",
+					"repeatable": false
+				},
+				{
+					"name": "namespace",
+					"cli_name": "namespace",
+					"in": "query",
+					"required": false,
+					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "q",
+					"cli_name": "q",
+					"in": "query",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.project.browse.tables",
 			"command": ["integrations", "project", "browse", "tables"],
 			"method": "GET",

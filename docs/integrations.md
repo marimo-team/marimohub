@@ -96,8 +96,8 @@ overridden by the project show only a summary.
   For Remote DuckDB (`duckdb_http`) and DuckLake, choose **Open SQL editor**
   without selecting a table.
 
-Shared links restore the connection, view, item, and search scope allowed by
-the recipient’s permissions. Opening a link never runs SQL. Project chat and the
+Shared links restore the connection, view, and selected item if the recipient
+has access. Opening a link never runs SQL. Project chat and the
 [MCP data discovery tools](./mcp.md#discover-data) also support browsing.
 
 Catalog browsing is read-only. Object stores can opt into [uploads](./data-browser.md).
@@ -144,6 +144,25 @@ The hub supports Iceberg REST Catalog, Trino, ClickHouse, PostgreSQL, Databricks
 and BigQuery. PostgreSQL requires its separate data-access switch.
 Trino and Databricks use catalog → schema → table. ClickHouse uses database →
 table. BigQuery lists datasets and tables within the configured project.
+
+**Filter loaded tables** narrows the visible tree as you type. Press **Enter**
+or choose **Search source** to search the selected connection, including
+collapsed namespaces. Search ignores case and shows each match’s namespace
+to distinguish tables with the same name. Selecting a match updates the
+namespace and table in the URL without interrupting running SQL in **Query**.
+
+If results are incomplete, try a more specific name. **Search one namespace**
+searches an expanded namespace without its children. After a connection change,
+expand a namespace in the new catalog before narrowing your search.
+
+If the hub can’t verify access after a search, choose **Retry**. The table tree
+and SQL editor stay hidden until the check succeeds.
+
+`GET /api/v1/projects/{pid}/integrations/{iid}/browse/tables/search` accepts
+`q` (1–256 characters), an optional `namespace`, and `limit` (default 20,
+maximum 50). Join namespace parts with `%1F`, preserving dots within each
+part. Check `data.coverage.complete` and `data.coverage.reason` before
+treating results as exhaustive.
 
 The hub cannot browse an Iceberg REST integration that uses:
 

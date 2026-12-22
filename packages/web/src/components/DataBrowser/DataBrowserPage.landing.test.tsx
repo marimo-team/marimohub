@@ -102,7 +102,7 @@ describe('data connection landing pages', () => {
 			if (kind === 'duckdb_http')
 				await user.click(await screen.findByRole('button', { name: 'Open SQL editor' }));
 			await waitForSqlEditor();
-			expect(screen.queryByLabelText('Filter tables')).toBeNull();
+			expect(screen.queryByLabelText('Filter loaded tables')).toBeNull();
 			expect(screen.queryByText('Connect')).toBeNull();
 			expect(
 				fetch.mock.calls.some(
@@ -144,7 +144,7 @@ describe('data connection landing pages', () => {
 		await user.click(screen.getByRole('button', { name: /archive/ }));
 		await screen.findByText('This connection is disabled.');
 		expect(screen.queryByRole('button', { name: 'Run' })).toBeNull();
-		expect(screen.queryByLabelText('Filter tables')).toBeNull();
+		expect(screen.queryByLabelText('Filter loaded tables')).toBeNull();
 		expectNoBrowse(fetch);
 
 		await user.click(screen.getByTestId('history-back'));

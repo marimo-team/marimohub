@@ -78,6 +78,17 @@ const browsyKind = defineIntegration({
 		// Echo the inputs so route tests can assert round-trips.
 		listNamespaces: async (config, _probe, request) => {
 			namespaceSignal = request.signal;
+			if (config.token === 'multi-catalog') {
+				const catalog = request.parent?.[0];
+				return {
+					items: !catalog
+						? [['west'], ['east']]
+						: request.parent?.length === 1
+							? [[catalog, 'a."b&+']]
+							: [],
+					next_cursor: null,
+				};
+			}
 			if (config.token === 'many-namespaces') {
 				return {
 					items: request.parent
@@ -107,6 +118,8 @@ const browsyKind = defineIntegration({
 		},
 		listTables: async (config, _probe, namespace, request) => {
 			tableSignal = request.signal;
+			if (config.token === 'multi-catalog')
+				return { items: namespace.length === 2 ? ['Orders', 'Orders'] : [], next_cursor: null };
 			// Simulated outage, so route tests can exercise the failure path.
 			if (namespace[0] === 'boom') throw new UnavailableError('The catalog answered HTTP 503.');
 			if (config.token === 'schema-work-limit' && namespace[0]?.startsWith('ns-')) {
@@ -2730,6 +2743,10 @@ LIMIT
 			'integrations.project.browse.namespaces',
 		);
 		expect(namespaces.items).toContainEqual(['sales', 'eu.central']);
+		const searchUrl = `/projects/${pid}/integrations/${created.id}/browse/tables/search?q=sales&namespace=sales`;
+		await expectOk(await asEditor('GET', searchUrl));
+		await expectOk(await request('PUT', `/projects/${pid}/members/${editor}`, { role: 'viewer' }));
+		await expectError(await asEditor('GET', searchUrl), 403, 'FORBIDDEN');
 
 		const asViewer = createTestApi({ bucket, userId: viewer, deps }).request;
 		await expectError(
@@ -2751,6 +2768,105 @@ LIMIT
 			403,
 			'FORBIDDEN',
 		);
+	});
+
+	it('searches across catalogs and preserves exact namespace parts and coverage', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'warehouse', { token: 'multi-catalog' });
+		const base = `/projects/${pid}/integrations/${created.id}/browse/tables/search`;
+		const search = async (query: string) =>
+			expectOk(
+				await request('GET', `${base}?${query}`),
+				'integrations.project.browse.search-tables',
+			);
+		const items = ['west', 'east'].map((catalog) => ({
+			integration_id: created.id,
+			namespace: [catalog, 'a."b&+'],
+			table: 'Orders',
+		}));
+		expect(await search('q=ord')).toMatchObject({
+			items,
+			coverage: { complete: true, reason: null },
+		});
+		expect(await search('q=ord&limit=1')).toMatchObject({
+			items: items.slice(0, 1),
+			coverage: { complete: false, reason: 'limit' },
+		});
+		const namespace = encodeURIComponent(items[1].namespace.join(SEP));
+		expect(await search(`q=ord&namespace=${namespace}`)).toMatchObject({
+			items: items.slice(1),
+			browse_calls: 1,
+			coverage: { complete: true },
+		});
+		for (const query of ['q=', 'q=x&limit=51', 'q=x&namespace=a%1F']) {
+			await expectError(await request('GET', `${base}?${query}`), 422, 'VALIDATION_ERROR');
+		}
+	});
+
+	it.each([
+		['role', 403, 'FORBIDDEN'],
+		['revision', 409, 'CONFLICT'],
+		['enablement', 422, 'VALIDATION_ERROR'],
+	] as const)('discards table hits on an in-flight %s change', async (change, status, code) => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const editor = uid('search-editor');
+		await expectOk(
+			await request('POST', `/projects/${pid}/members`, { user_id: editor, role: 'editor' }),
+			201,
+		);
+		const asEditor = createTestApi({ bucket, userId: editor, deps }).request;
+		const base = `/projects/${pid}/integrations/${created.id}`;
+		const list = deps.integrations.browseTables.bind(deps.integrations);
+		vi.spyOn(deps.integrations, 'browseTables').mockImplementationOnce(async (...args) => {
+			const page = await list(...args);
+			if (change === 'role') {
+				await expectOk(
+					await request('PUT', `/projects/${pid}/members/${editor}`, { role: 'viewer' }),
+				);
+			} else {
+				const patch = change === 'revision' ? { name: 'renamed' } : { enabled: false };
+				await expectOk(await request('PATCH', base, patch));
+			}
+			return page;
+		});
+		const response = await asEditor('GET', `${base}/browse/tables/search?q=sales&namespace=sales`);
+		await expectError(response, status, code);
+	});
+
+	it('keeps exact identities through the query limit and omits oversized hits without clipping them', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid);
+		const base = `/projects/${pid}/integrations/${created.id}/browse/tables/search`;
+		const q = '界'.repeat(256);
+		const namespace = ['cat."west"', 'a +&b'];
+		const table = `${q}  "Q1" +&%`;
+		vi.spyOn(deps.integrations, 'browseTables').mockResolvedValueOnce({
+			items: [table, q + '雪'.repeat(6000)],
+			next_cursor: null,
+		});
+		const params = new URLSearchParams({ q, namespace: namespace.join(SEP) });
+		const data = await expectOk(
+			await request('GET', `${base}?${params}`),
+			'integrations.project.browse.search-tables',
+		);
+		expect(data.items).toEqual([{ integration_id: created.id, namespace, table }]);
+		expect(data.coverage).toEqual({ complete: false, reason: 'bytes' });
+		params.set('q', `${q}x`);
+		await expectError(await request('GET', `${base}?${params}`), 422, 'VALIDATION_ERROR');
+	});
+
+	it('reports incomplete table search when the traversal runs out of calls', async () => {
+		const pid = await createProject();
+		const created = await createBrowsable(pid, 'warehouse', { token: 'many-namespaces' });
+		const result = await expectOk(
+			await request(
+				'GET',
+				`/projects/${pid}/integrations/${created.id}/browse/tables/search?q=missing`,
+			),
+			'integrations.project.browse.search-tables',
+		);
+		expect(result).toMatchObject({ items: [], coverage: { complete: false, reason: 'budget' } });
 	});
 
 	it('round-trips dotted namespace parts and cursors through the query params', async () => {

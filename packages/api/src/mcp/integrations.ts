@@ -1,4 +1,9 @@
-import { searchIntegrationTables, profileIntegrationTable } from '../integrations/discovery';
+import {
+	searchIntegrationTables,
+	profileIntegrationTable,
+	TableSearchQuery,
+	TABLE_SEARCH_LIMIT,
+} from '../integrations/discovery';
 import { searchWorkspace } from '../search/operations';
 import { boundedData } from '../integrations/bounds';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -57,7 +62,7 @@ const Namespace = NamespaceParts.describe(
 	'Namespace parts from list_namespaces. Preserve dots inside each part.',
 );
 const Table = { namespace: Namespace, table: z.string().min(1) };
-const SearchLimit = z.number().int().min(1).max(50).default(20);
+const SearchLimit = page(TABLE_SEARCH_LIMIT).limit;
 const Bucket = ObjectBucketValue.describe('Bucket or container name from list_object_buckets.');
 const ObjectIdentity = {
 	bucket: Bucket,
@@ -190,7 +195,7 @@ export function registerIntegrationTools(
 		'search_tables',
 		'Find table names within one integration. Bounded traversal returns coverage and a reason when incomplete.',
 		IntegrationSelector.extend({
-			q: z.string().min(1).max(256),
+			q: TableSearchQuery,
 			namespace: Namespace.optional(),
 			limit: SearchLimit,
 		}),

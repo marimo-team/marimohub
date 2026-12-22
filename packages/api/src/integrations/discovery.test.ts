@@ -148,6 +148,28 @@ describe('bounded table discovery failures', () => {
 		expect(list).toHaveBeenCalledOnce();
 	});
 
+	it('withholds partial hits if access cannot be confirmed after a timeout', async () => {
+		const target = await context();
+		vi.useFakeTimers();
+		const secondPage = Promise.withResolvers<void>();
+		target.listTables
+			.mockResolvedValueOnce({ items: ['orders'], next_cursor: 'next' })
+			.mockImplementationOnce(() => {
+				secondPage.resolve();
+				vi.spyOn(browse, 'authorizeCatalogBrowse').mockImplementationOnce(
+					() => new Promise(() => {}),
+				);
+				return new Promise(() => {});
+			});
+		const rejected = expect(searchIntegrationTables(target, search)).rejects.toThrow(
+			'Could not confirm table search access',
+		);
+		await secondPage.promise;
+		await vi.advanceTimersByTimeAsync(7500);
+		await rejected;
+		expect(target.listTables).toHaveBeenCalledTimes(2);
+	});
+
 	it('rejects cancellation rather than returning a successful partial search', async () => {
 		const target = await context();
 		const controller = new AbortController();

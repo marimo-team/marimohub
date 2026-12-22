@@ -1,3 +1,4 @@
+import { NAMESPACE_JOINER } from '@/lib/integrationBrowse';
 import { DEPLOYMENT_SKILL_OWNER, isSkillList } from '@/lib/agentSkills';
 import { asRecord } from '@marimo-hub/core/validation';
 import type { StopTarget } from './sessionStop';
@@ -1150,12 +1151,6 @@ export function useQueryReadinessQuery(
 
 // Data browser (read-only catalog metadata over an integration)
 
-/**
- * Multi-part namespaces ride in one query param, parts joined by U+001F — the
- * separator the API defines, so namespace parts containing dots round-trip.
- */
-const NAMESPACE_JOINER = '\u001f';
-
 /** Server-side TTLs are 60s (lists) / 300s (schemas); mirror them client-side. */
 const BROWSE_LIST_STALE_MS = 60_000;
 const BROWSE_SCHEMA_STALE_MS = 300_000;
@@ -1397,16 +1392,20 @@ export function useBrowseTablePreview(projectId: string, integrationId: string) 
 export function useDataQuerySchemaQuery(
 	projectId: string,
 	integrationId: string,
+	revision: string,
 	focus?: { namespace: readonly string[]; table: string } | null,
 	enabled = true,
 ) {
 	return useQuery({
-		queryKey: browseKeys.querySchema(
-			projectId,
-			integrationId,
-			focus?.namespace ?? [],
-			focus?.table ?? '',
-		),
+		queryKey: [
+			...browseKeys.querySchema(
+				projectId,
+				integrationId,
+				focus?.namespace ?? [],
+				focus?.table ?? '',
+			),
+			revision,
+		],
 		enabled,
 		staleTime: BROWSE_SCHEMA_STALE_MS,
 		placeholderData: keepPreviousData,
@@ -1422,6 +1421,7 @@ export function useDataQuerySchemaQuery(
 								}
 							: {},
 					},
+					cache: 'no-store',
 					signal,
 				}),
 			),
