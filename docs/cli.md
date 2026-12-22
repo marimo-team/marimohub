@@ -146,6 +146,11 @@ mohub projects list --all --output jsonl
 Use `json`, `jsonl`, `raw`, or `csv` in scripts. These formats do not contain
 terminal colors. Progress and update notices use standard error.
 
+`mohub integrations inventory list --all` follows every page of the
+[connection inventory](./integrations.md#connection-inventory). If any page
+reports partial coverage, the CLI warns once on standard error in every output
+format. Use `--project-id <PROJECT_ID>` to scan one project directly.
+
 The CLI skips its daily release check when standard error is not a terminal, including in CI. Use
 `--no-update-check` or `MARIMOHUB_NO_UPDATE_CHECK=true` to disable it explicitly.
 

@@ -48,6 +48,7 @@ import workingBranchesApp from './routes/workingBranches';
 import projectsApp from './routes/projects';
 import projectAlertsApp from './routes/projectAlerts';
 import integrationsApp from './routes/integrations';
+import integrationInventoryApp from './routes/integrationInventory';
 import jobsApp from './routes/jobs';
 import projectRunsApp from './routes/projectRuns';
 import deepLinksApp from './routes/deepLinks';
@@ -668,6 +669,7 @@ function mountDocumentedRoutes(app: ReturnType<typeof createApp>) {
 	app.route(API_PREFIX, jobsApp);
 	app.route(API_PREFIX, projectRunsApp);
 	app.route(API_PREFIX, integrationsApp);
+	app.route(API_PREFIX, integrationInventoryApp);
 	app.route(API_PREFIX, usersApp);
 	app.route(API_PREFIX, tokensApp);
 	app.route(API_PREFIX, cliAuthorizationsApp);
