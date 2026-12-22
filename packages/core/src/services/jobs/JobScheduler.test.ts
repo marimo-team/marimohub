@@ -860,6 +860,23 @@ describe('JobScheduler', () => {
 		},
 	);
 
+	it('releases capacity when sandbox cleanup succeeds but the audit write fails', async () => {
+		const job = await createJob({ schedule: undefined });
+		const enqueue = () => env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		const finished = await fakeRunner(env, 'succeed', () => now).execute(await enqueue());
+		await enqueue();
+		vi.spyOn(env.events, 'append').mockRejectedValueOnce(new Error('audit unavailable'));
+		const restarted = scheduler(fakeRunner(env), {
+			events: env.events,
+			config: { ...CONFIG, maxConcurrentRuns: 1 },
+		});
+		const result = await restarted.tick();
+		await settle(restarted);
+		expect(compute.destroyed).toContain(SB);
+		expect(await env.jobRuns.getMarker(finished)).not.toBeNull();
+		expect(result.dispatched).toBe(1);
+	});
+
 	it('reclaims an active run past its deadline: destroys the sandbox and lands timed_out', async () => {
 		const job = await createJob({ schedule: undefined });
 		const run = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });

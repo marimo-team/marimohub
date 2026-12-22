@@ -167,6 +167,8 @@ export function admit(
 export class JobScheduler {
 	private readonly inFlight = new InFlightWork();
 	private readonly executing = new Map<RunId, LocalExecution>();
+	// Audit or alert retries keep their markers but no longer consume sandbox capacity.
+	private readonly destroyed = new BoundedLruMap<RunId, SandboxId>(10_000);
 	private readonly completedOccurrences = new BoundedLruMap<string, number>(10_000);
 	private idleRecoveryPosition = 0;
 	private nextIdleRecoveryAt: number | undefined;
@@ -321,7 +323,8 @@ export class JobScheduler {
 					result.markersPruned++;
 				} catch (err) {
 					result.errors++;
-					if (run.sandbox_id) running.push(run);
+					if (run.sandbox_id && this.destroyed.get(run.run_id) !== run.sandbox_id)
+						running.push(run);
 					logOperationalError(
 						'job_finalization_failed',
 						{ operation: 'job.scheduler.finalize', run_id: run.run_id },
@@ -355,7 +358,8 @@ export class JobScheduler {
 					await this.finalize(stopped);
 				} catch (error) {
 					result.errors++;
-					running.push(run);
+					if (!run.sandbox_id || this.destroyed.get(run.run_id) !== run.sandbox_id)
+						running.push(run);
 					logOperationalError(
 						'job_stop_cleanup_failed',
 						{ operation: 'job.scheduler.stop', run_id: run.run_id },
@@ -377,7 +381,7 @@ export class JobScheduler {
 					error,
 				);
 			}
-			running.push(run);
+			if (!run.sandbox_id || this.destroyed.get(run.run_id) !== run.sandbox_id) running.push(run);
 		}
 
 		// Unknown owners can hold sandboxes outside the visible concurrency count.
@@ -682,7 +686,8 @@ export class JobScheduler {
 				sandbox_id: run.sandbox_id ?? null,
 			});
 			if (cleanupFailed) return 'pending';
-			await this.finalize(reclaimed, run.sandbox_id);
+			if (run.sandbox_id) this.destroyed.set(run.run_id, run.sandbox_id);
+			await this.finalize(reclaimed);
 			return 'reclaimed';
 		}
 	}
@@ -690,14 +695,11 @@ export class JobScheduler {
 	private dispatch(run: JobRun): void {
 		const local: LocalExecution = { finalizedExternally: false };
 		this.executing.set(run.run_id, local);
-		let destroyed: SandboxId | undefined;
 		const execution = this.deps.runner
 			.execute(run, (id) => {
-				destroyed = id;
+				this.destroyed.set(run.run_id, id);
 			})
-			.then((finished) =>
-				local.finalizedExternally ? undefined : this.finalize(finished, destroyed),
-			)
+			.then((finished) => (local.finalizedExternally ? undefined : this.finalize(finished)))
 			.catch((err: unknown) => {
 				logOperationalError(
 					'job_dispatch_failed',
@@ -711,7 +713,7 @@ export class JobScheduler {
 		void this.inFlight.track(execution);
 	}
 
-	private async finalize(finished: JobRun, destroyed?: JobRun['sandbox_id']): Promise<void> {
+	private async finalize(finished: JobRun): Promise<void> {
 		if (!isTerminalRunStatus(finished.status)) return;
 		await this.deps.runs.withJobMutation(
 			{
@@ -719,16 +721,16 @@ export class JobScheduler {
 				notebook_id: finished.notebook_id,
 				id: finished.job_id,
 			},
-			async () => this.finalizeLocked(finished, destroyed),
+			async () => this.finalizeLocked(finished),
 		);
 	}
 
-	private async finalizeLocked(finished: JobRun, destroyed?: JobRun['sandbox_id']): Promise<void> {
+	private async finalizeLocked(finished: JobRun): Promise<void> {
 		const marker = await this.deps.runs.getMarker(finished);
 		if (!marker) return;
 		// A failed destroy must keep the marker and capacity until cleanup succeeds.
 		const sandboxId = finished.sandbox_id;
-		if (sandboxId && sandboxId !== destroyed) {
+		if (sandboxId && sandboxId !== this.destroyed.get(finished.run_id)) {
 			const id = SandboxId.parse(sandboxId);
 			if (this.deps.compute.destroyExisting) {
 				await this.deps.compute.destroyExisting(id, {
@@ -737,11 +739,13 @@ export class JobScheduler {
 			} else {
 				await this.deps.compute.create(id).destroy();
 			}
+			this.destroyed.set(finished.run_id, id);
 		}
 		// A locator write that fails must retry on the next tick before any alert is sent.
 		await this.deps.runs.publishProjectRun(finished);
 		await this.afterRun(finished, marker.continuation_run_id);
 		await this.deps.runs.deleteMarker(finished);
+		this.destroyed.delete(finished.run_id);
 	}
 
 	/** Post-run policy: audit the outcome, schedule a retry, or notify on the final outcome. */
