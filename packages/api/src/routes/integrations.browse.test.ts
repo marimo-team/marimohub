@@ -1,3 +1,4 @@
+import { databricksFixture, fetchDatabricks } from '../testing/databricks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from '@hono/zod-openapi';
 import {
@@ -494,36 +495,72 @@ describe('Data browser routes', () => {
 		);
 	});
 
-	it('advertises Databricks metadata without previews and browses inherited org integrations', async () => {
+	async function databricksApi(httpPath?: string) {
 		const pid = await createProject();
-		const probe: IntegrationProbe = {
-			connect: vi.fn(),
-			fetch: async () => ({
-				ok: true,
-				status: 200,
-				json: async () => ({ catalogs: [{ name: 'main' }] }),
-			}),
+		const probe = { connect: vi.fn(), fetch: vi.fn(fetchDatabricks) };
+		const deps = browserDeps(bucket, undefined, undefined, { probe });
+		const created = await deps.orgIntegrations.create(databricksFixture(httpPath), ACTOR);
+		const manager = createTestApi({ bucket, userId: ACTOR, deps }).request;
+		return {
+			pid,
+			probe,
+			deps,
+			manager,
+			base: `/projects/${pid}/integrations/${created.id}/browse`,
 		};
-		const warehouseDeps = browserDeps(bucket, undefined, undefined, { probe });
-		const created = await warehouseDeps.orgIntegrations.create(
-			{
-				kind: 'databricks',
-				name: 'warehouse',
-				config: {
-					host: 'warehouse.example.test',
-					http_path: '/sql/1.0/warehouses/test',
-					auth: { method: 'personal_access_token', token: 'fixture' },
-				},
-			},
-			ACTOR,
+	}
+
+	it('keeps Databricks cluster paths metadata-only with a notebook snippet in full mode', async () => {
+		const { manager, base, probe, deps } = await databricksApi('/sql/protocolv1/o/123/cluster');
+		deps.dataBrowser.preview = true;
+		expect(await expectOk(await manager('GET', base))).toMatchObject({
+			surfaces: { tables: { available: true, preview: false } },
+			capabilities: { table_preview: { status: 'unavailable' } },
+		});
+		await expectError(
+			await manager('POST', `${base}/preview`, {
+				namespace: ['main', 'sales'],
+				table: 'orders',
+				allow_warehouse_cost: true,
+			}),
+			422,
+			'VALIDATION_ERROR',
 		);
-		const manager = createTestApi({ bucket, userId: ACTOR, deps: warehouseDeps }).request;
-		const base = `/projects/${pid}/integrations/${created.id}/browse`;
+		const schema = await expectOk(
+			await manager('GET', `${base}/schema?namespace=main%1Fsales&table=orders`),
+			'integrations.project.browse.schema',
+		);
+		expect(schema.snippet).toContain('def load_rows():');
+		expect(probe.fetch).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining('/unity-catalog/tables/main.sales.orders'),
+			expect.anything(),
+		);
+	});
+
+	it('gates inherited Databricks previews on full mode and explicit warehouse cost consent', async () => {
+		const { manager, base, probe, deps, pid } = await databricksApi();
 		expect(await expectOk(await manager('GET', base))).toMatchObject({
 			surfaces: { tables: { available: true, preview: false } },
 		});
 		expect(await expectOk(await manager('GET', `${base}/namespaces`))).toMatchObject({
 			items: [['main']],
+		});
+		const input = { namespace: ['main', 'sales'], table: 'orders', limit: 20 };
+		const approved = { ...input, allow_warehouse_cost: true };
+		await expectError(await manager('POST', `${base}/preview`, approved), 404, 'NOT_FOUND');
+		deps.dataBrowser.preview = true;
+		expect(await expectOk(await manager('GET', base))).toMatchObject({
+			surfaces: { tables: { available: true, preview: true } },
+			capabilities: { table_preview: { status: 'available' } },
+		});
+		await expectError(await manager('POST', `${base}/preview`, input), 422, 'VALIDATION_ERROR');
+		expect(probe.fetch).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining('/unity-catalog/catalogs'),
+			expect.anything(),
+		);
+		expect(await expectOk(await manager('POST', `${base}/preview`, approved))).toEqual({
+			columns: ['id'],
+			rows: [['42']],
 		});
 		await expectOk(
 			await manager('POST', `/projects/${pid}/integrations`, {

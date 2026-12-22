@@ -5862,6 +5862,7 @@ export interface components {
 			next_cursor: string | null;
 		};
 		IntegrationTableSchema: {
+			preview_unavailable_reason?: string;
 			columns: {
 				name: string;
 				type: string;
@@ -26089,6 +26090,8 @@ export interface operations {
 					table: string;
 					/** @default 20 */
 					limit?: number;
+					/** @description Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call. */
+					allow_warehouse_cost?: boolean;
 				};
 			};
 		};

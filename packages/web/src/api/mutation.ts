@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { MutationKey, MutationMeta, QueryKey } from '@tanstack/react-query';
+import type { MutationMeta, QueryKey, UseMutationOptions } from '@tanstack/react-query';
 
 /** Keys are taken per call, so they may depend on a mutation's variables. */
 export function useInvalidate(): (...keys: readonly QueryKey[]) => void {
@@ -20,11 +20,11 @@ export function useApiMutation<TData, TVariables = void>(
 	mutationFn: (variables: TVariables) => Promise<TData>,
 	invalidates?: (variables: TVariables, data: TData) => readonly QueryKey[],
 	meta?: MutationMeta,
-	mutationKey?: MutationKey,
+	options?: Pick<UseMutationOptions, 'mutationKey' | 'networkMode' | 'retry'>,
 ) {
 	const invalidate = useInvalidate();
 	return useMutation({
-		mutationKey,
+		...options,
 		mutationFn,
 		meta,
 		onSuccess: (data, variables) => {

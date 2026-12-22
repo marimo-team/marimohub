@@ -156,7 +156,13 @@ export async function searchIntegrationTables(
 
 export async function profileIntegrationTable(
 	target: IntegrationBrowseContext,
-	input: { namespace: string[]; table: string; sample_rows: number; columns?: string[] },
+	input: {
+		namespace: string[];
+		table: string;
+		sample_rows: number;
+		columns?: string[];
+		allow_warehouse_cost?: boolean;
+	},
 ) {
 	const sample = await browse.previewIntegrationTable(target, {
 		...input,

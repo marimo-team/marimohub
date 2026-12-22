@@ -4,6 +4,7 @@ import { withDeadline } from '../../../async';
 import type { BrowsePageRequest, IntegrationProbe, TestResult } from '../../../ports/integrations';
 import { basicAuthHeader } from '../sdk';
 import type { BrowseCapability } from '../sdk';
+import { warehouseId, previewDatabricks, selectRows } from './databricksPreview';
 import type { DatabricksConfig } from './databricks';
 
 const named = z.object({ name: z.string().min(1) });
@@ -13,6 +14,8 @@ const pageSchema = z.object({
 	tables: z.array(named).optional(),
 	next_page_token: z.string().optional(),
 });
+const notebookFallback =
+	'Databricks previews require a managed or external base table. Open this object in a notebook instead.';
 const tableSchema = z.object({
 	columns: z.array(
 		z.object({
@@ -24,20 +27,27 @@ const tableSchema = z.object({
 		}),
 	),
 });
-const tokenSchema = z.object({
-	access_token: z
-		.string()
-		.min(1)
-		.regex(/^[^\r\n]+$/),
+const previewTarget = z.object({
+	table_type: z.enum(['MANAGED', 'EXTERNAL']),
+	full_name: z.string(),
 });
+const tokenSchema = z.object({ access_token: z.string().min(1) });
 
 type MetadataGet = (path: string, params?: Record<string, string>) => Promise<unknown>;
+
+async function getTable(get: MetadataGet, namespace: string[], table: string) {
+	const fullName = [...namespace, table].join('.');
+	const metadata = await get(`tables/${encodeURIComponent(fullName)}`);
+	// A view can execute arbitrary SQL even when its output is limited.
+	const target = previewTarget.safeParse(metadata);
+	return { metadata, canPreview: target.success && target.data.full_name === fullName };
+}
 
 async function withMetadata<T>(
 	config: DatabricksConfig,
 	probe: IntegrationProbe,
 	signal: AbortSignal | undefined,
-	run: (get: MetadataGet) => Promise<T>,
+	run: (get: MetadataGet, token: string, signal: AbortSignal) => Promise<T>,
 	timeoutMs = 30_000,
 ): Promise<T> {
 	return withDeadline(
@@ -62,8 +72,9 @@ async function withMetadata<T>(
 				if (!response.ok) throw new UnavailableError('Databricks authentication failed.');
 				token = parseResponse(tokenSchema, await response.json()).access_token;
 			}
-			if (!token || /[\r\n]/.test(token)) throw new ValidationError('Invalid Databricks token.');
-			return run(async (path, params) => {
+			if (!/^[!-~]+$/.test(token)) throw new ValidationError('Invalid Databricks token.');
+			bounded.throwIfAborted();
+			const get: MetadataGet = async (path, params) => {
 				bounded.throwIfAborted();
 				const url = new URL(`https://${config.host}/api/2.1/unity-catalog/${path}`);
 				url.search = new URLSearchParams(params).toString();
@@ -81,7 +92,8 @@ async function withMetadata<T>(
 					);
 				}
 				return response.json();
-			});
+			};
+			return run(get, token, bounded);
 		},
 		{
 			signal,
@@ -171,7 +183,47 @@ export async function testDatabricksMetadata(
 }
 
 export const databricksBrowse: BrowseCapability<DatabricksConfig> = {
-	available: () => ({ ok: true }),
+	available: (config) => ({ ok: true, preview: !!warehouseId(config) }),
+	async previewRows(config, probe, namespace, table, request) {
+		const id = warehouseId(config);
+		if (!id)
+			throw new ValidationError(
+				'Databricks preview requires a SQL warehouse path. Use a notebook instead.',
+			);
+		if (request.allow_warehouse_cost !== true)
+			throw new ValidationError(
+				'Databricks preview may start a stopped SQL warehouse and incur charges. Obtain explicit approval before setting allow_warehouse_cost to true.',
+			);
+		if (
+			namespace.length !== 2 ||
+			[...namespace, table].some(
+				(part) => !part || part.includes('\0') || part.includes('.') || part.includes('/'),
+			)
+		)
+			throw new ValidationError('Databricks preview requires a catalog, schema and table.');
+		if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 100)
+			throw new ValidationError('Invalid Databricks preview row limit.');
+		const started = performance.now();
+		return withMetadata(config, probe, request.signal, async (get, token, signal) => {
+			const { canPreview } = await getTable(get, namespace, table);
+			signal.throwIfAborted();
+			if (!canPreview) throw new ValidationError(notebookFallback);
+			// Leave room for the warehouse timeout and cancellation before the local deadline.
+			if (performance.now() - started >= 10_000)
+				throw new UnavailableError(
+					'Databricks metadata took too long. No warehouse query was sent.',
+				);
+			return previewDatabricks(probe, {
+				host: config.host,
+				token,
+				signal,
+				warehouseId: id,
+				namespace,
+				table,
+				limit: request.limit,
+			});
+		});
+	},
 	async listNamespaces(config, probe, request) {
 		const parent = request.parent ?? [];
 		if (parent.length > 1) return { items: [], next_cursor: null };
@@ -200,15 +252,14 @@ export const databricksBrowse: BrowseCapability<DatabricksConfig> = {
 		if (namespace.length !== 2)
 			throw new ValidationError('Databricks tables need a catalog and schema.');
 		return withMetadata(config, probe, request?.signal, async (get) => {
-			const data = parseResponse(
-				tableSchema,
-				await get(`tables/${encodeURIComponent([...namespace, table].join('.'))}`),
-			);
+			const { metadata, canPreview } = await getTable(get, namespace, table);
+			const data = parseResponse(tableSchema, metadata);
 			const partitioning = data.columns
 				.filter((column) => column.partition_index !== undefined)
 				.sort((a, b) => a.partition_index! - b.partition_index!)
 				.map((column) => column.name);
 			return {
+				...(!canPreview && { preview_unavailable_reason: notebookFallback }),
 				columns: data.columns.map((column) => ({
 					name: column.name,
 					type: column.type_text,
@@ -220,26 +271,36 @@ export const databricksBrowse: BrowseCapability<DatabricksConfig> = {
 		});
 	},
 	snippet(instanceName, namespace, table) {
-		const sql = `SELECT * FROM ${[...namespace, table].map((part) => `\`${part.replaceAll('`', '``')}\``).join('.')} LIMIT 100`;
+		const sql = selectRows(namespace, table, 100);
 		return [
-			'import json',
-			'import os',
-			'from pathlib import Path',
-			'from databricks import sql',
+			'# Run load_rows() in a new cell. Each call can start compute and incur charges.',
+			'def load_rows():',
+			'    import json',
+			'    import os',
+			'    from pathlib import Path',
+			'    from databricks import sql',
 			'',
-			`connection_config = json.loads((Path(os.environ["MARIMOHUB_INTEGRATIONS_DIR"]) / "databricks" / ${JSON.stringify(`${instanceName}.json`)}).read_text())`,
-			'connection_options = {"server_hostname": connection_config["host"], "http_path": connection_config["http_path"]}',
-			'if connection_config["auth_method"] == "personal_access_token":',
-			'    connection_options["access_token"] = os.environ[connection_config["token_env"]]',
-			'else:',
-			'    from databricks.sdk.core import Config, oauth_service_principal',
-			'    oauth_config = Config(host="https://" + connection_config["host"], client_id=connection_config["client_id"], client_secret=os.environ[connection_config["client_secret_env"]])',
-			'    connection_options["credentials_provider"] = lambda: oauth_service_principal(oauth_config)',
-			'with sql.connect(**connection_options) as connection:',
-			'    with connection.cursor() as cursor:',
-			`        cursor.execute(${JSON.stringify(sql)})`,
-			'        rows = cursor.fetchall()',
-			'rows',
+			'    root = Path(os.environ["MARIMOHUB_INTEGRATIONS_DIR"])',
+			`    path = root / "databricks" / ${JSON.stringify(`${instanceName}.json`)}`,
+			'    config = json.loads(path.read_text())',
+			'    connection_options = {',
+			'        "server_hostname": config["host"],',
+			'        "http_path": config["http_path"],',
+			'    }',
+			'    if config["auth_method"] == "personal_access_token":',
+			'        connection_options["access_token"] = os.environ[config["token_env"]]',
+			'    else:',
+			'        from databricks.sdk.core import Config, oauth_service_principal',
+			'        oauth_config = Config(',
+			'            host="https://" + config["host"],',
+			'            client_id=config["client_id"],',
+			'            client_secret=os.environ[config["client_secret_env"]],',
+			'        )',
+			'        connection_options["credentials_provider"] = lambda: oauth_service_principal(oauth_config)',
+			'    with sql.connect(**connection_options) as connection:',
+			'        with connection.cursor() as cursor:',
+			`            cursor.execute(${JSON.stringify(sql)})`,
+			'            return cursor.fetchall()',
 		].join('\n');
 	},
 };

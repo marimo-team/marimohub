@@ -1531,7 +1531,7 @@ class ScopedIntegrationsStore {
 		if (!supportsBrowse) return compatibility(unsupported);
 		if (def.browse && this.browseProbe) {
 			const verdict = def.browse.available(parsed);
-			let preview = def.browse.previewRows !== undefined;
+			let preview = verdict.ok && verdict.preview !== false && def.browse.previewRows !== undefined;
 			const runtime = verdict.ok && !preview ? def.preview?.available(parsed) : undefined;
 			if (runtime?.ok) {
 				const status = this.dataPreview?.availability(runtime.programs) ?? 'missing';

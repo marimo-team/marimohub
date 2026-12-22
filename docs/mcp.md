@@ -337,9 +337,13 @@ Profiles cover at most 50 columns and are not whole-table estimates.
 Previews also enforce [configured byte limits](./configuration.md#integrations). Unsupported object formats return a reason.
 Image previews return content type and size. Images are visible on the Data page.
 
-In chat, `run_query`, `profile_table`, `preview_table`, and `preview_object` ask for consent
-before they send data to the model. `run_query` asks on every call.
-Chat can remember consent for each of the other three tools in the project.
+Chat asks before sending query results, profiles, or previews to the model.
+It can remember approval per project except for `run_query` and Databricks
+warehouse costs.
+
+Databricks `preview_table` and `profile_table` require `allow_warehouse_cost: true`.
+Get approval for each call. A query can start a stopped warehouse and incur
+charges even on timeout. See [Databricks limits](./integrations.md#databricks-sql).
 
 Chat caps pages at 100 items. Saved table previews fit in 2,000 characters, with at most 100 rows and 50 columns.
 They omit nested values and label partial results.

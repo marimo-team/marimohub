@@ -1129,6 +1129,19 @@ describe('browse request cancellation', () => {
 		expect(requestSignal?.aborted).toBe(true);
 	});
 
+	it('does not dispatch a preview if its owner unmounts before the mutation starts', async () => {
+		const fetchMock = stubFetch(async () => jsonOk({ columns: [], rows: [] }));
+		const { result, unmount } = renderHookWithClient(() => useBrowseTablePreview(PID, 'int-1'));
+		const pending = result.current.mutateAsync({
+			namespace: ['main', 'sales'],
+			table: 'orders',
+			allow_warehouse_cost: true,
+		});
+		unmount();
+		await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it('aborts an in-flight preview mutation when its owner unmounts', async () => {
 		let requestSignal: AbortSignal | undefined;
 		const fetchMock = stubFetch(async (_url, init) => {

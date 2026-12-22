@@ -148,6 +148,7 @@ export interface TableColumn {
 }
 
 export interface TableSchema {
+	preview_unavailable_reason?: string;
 	columns: TableColumn[];
 	/** Partition fields, e.g. `region` or `day(ts)`. */
 	partitioning?: string[];
@@ -172,6 +173,7 @@ export interface TablePreview {
 }
 
 export interface TablePreviewRequest {
+	allow_warehouse_cost?: boolean;
 	limit: number;
 	query_user?: string;
 	signal?: AbortSignal;

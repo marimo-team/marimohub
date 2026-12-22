@@ -1,3 +1,4 @@
+import { databricksFixture, fetchDatabricks } from '../testing/databricks';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ForbiddenError, UnavailableError, UserId } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, Project } from '@marimo-hub/core';
@@ -11,6 +12,7 @@ import {
 import { createApp } from '../shared';
 import integrationBrowseRoutes from '../routes/integrationBrowse';
 import { connectMcpClient, mcpPrincipal, mcpRequest } from '../testing/mcp';
+import { permissionBroker, permissionKey } from '../chat/permissions/broker';
 import { openToolSession } from '../chat/tools';
 import type { ResolvedApiDeps } from '../context';
 
@@ -719,7 +721,7 @@ describe('MCP data discovery', () => {
 		expect(objectBrowser.listObjects).not.toHaveBeenCalled();
 	});
 
-	async function chatTools(deps: ResolvedApiDeps, project: Project) {
+	async function chatTools(deps: ResolvedApiDeps, project: Project, canPrompt = false) {
 		const session = await openToolSession(deps, mcpPrincipal, project, mcpRequest);
 		onTestFinished(() => session.close());
 		const emit = vi.fn();
@@ -731,7 +733,7 @@ describe('MCP data discovery', () => {
 				checkpoint: vi.fn(),
 			},
 			conversationId: 'conversation',
-			canPrompt: false,
+			canPrompt,
 			signal: new AbortController().signal,
 			emit,
 		});
@@ -781,6 +783,89 @@ describe('MCP data discovery', () => {
 			/scoped to the current project/,
 		);
 	});
+
+	it.each(['preview_table', 'profile_table'])(
+		'requires fresh Databricks cost consent for %s in MCP and Chat',
+		async (name) => {
+			const { deps, project, integrations, call, browseFetch } = await setupDiscovery();
+			const warehouse = await integrations.create(
+				project.id,
+				{ ...databricksFixture(), name: 'dbx' },
+				mcpPrincipal.id,
+			);
+			const input = { integration: warehouse.id, namespace: ['main', 'sales'], table: 'orders' };
+			const approved = { ...input, allow_warehouse_cost: true };
+			expect(await call(name, input)).toMatchObject({
+				isError: true,
+				structuredContent: { code: 'VALIDATION_ERROR' },
+			});
+			await new ChatPermissionStore(deps.bucket).grant(project.id, mcpPrincipal.id, {
+				kind: 'tool',
+				scope_key: `tool:${name}`,
+				scope_label: 'read tables',
+				action: 'read tables',
+			});
+			const chat = await chatTools(deps, project);
+			expect(await chat.call(name, approved)).toMatchObject({ permission: 'unavailable' });
+			expect(chat.emit.mock.calls[0][0].data).toMatchObject({
+				can_remember: false,
+				details: expect.arrayContaining([
+					expect.objectContaining({
+						label: 'Databricks cost',
+						value: expect.stringMatching(/start.*warehouse.*charges/),
+					}),
+				]),
+			});
+			expect(browseFetch).not.toHaveBeenCalled();
+			const restricted = await connectMcpClient(deps, {
+				...mcpPrincipal,
+				credential: {
+					kind: 'personal-access-token',
+					id: 'restricted',
+					grant: { actions: ['integration.read'], projects: [project.id] },
+				},
+			});
+			expect(
+				await restricted.callTool({ name, arguments: { project: project.id, ...approved } }),
+			).toMatchObject({ isError: true, structuredContent: { code: 'FORBIDDEN' } });
+			expect(browseFetch).not.toHaveBeenCalled();
+			const interactive = await chatTools(deps, project, true);
+			async function decide(decision: 'allow' | 'deny') {
+				const index = interactive.emit.mock.calls.length;
+				const pending = interactive.call(name, approved);
+				await vi.waitFor(() =>
+					expect(interactive.emit.mock.calls[index]?.[0].data).toMatchObject({
+						status: 'open',
+						can_remember: false,
+					}),
+				);
+				const id = interactive.emit.mock.calls[index][0].id;
+				expect(
+					permissionBroker.decide(permissionKey(project.id, 'conversation', id), decision),
+				).toBe(true);
+				return pending;
+			}
+			expect(await decide('deny')).toMatchObject({ permission: 'denied' });
+			expect(browseFetch).not.toHaveBeenCalled();
+			browseFetch.mockImplementation(fetchDatabricks);
+			const expected = name === 'profile_table' ? { rows_sampled: 1 } : { rows: [['42']] };
+			expect(await decide('allow')).toMatchObject(expected);
+			expect(await decide('deny')).toMatchObject({ permission: 'denied' });
+			expect(browseFetch).toHaveBeenCalledTimes(2);
+			expect((await call(name, approved)).structuredContent).toMatchObject(expected);
+			expect(browseFetch).toHaveBeenCalledTimes(4);
+			browseFetch.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ table_type: 'VIEW', full_name: 'main.sales.orders' }),
+			});
+			expect(await call(name, approved)).toMatchObject({
+				isError: true,
+				structuredContent: { code: 'VALIDATION_ERROR' },
+			});
+			expect(browseFetch).toHaveBeenCalledTimes(5);
+		},
+	);
 
 	it('asks for consent before chat previews rows or objects, and honours a remembered grant', async () => {
 		const { deps, project, catalog, objects, previewRows, objectBrowser } = await setupDiscovery();

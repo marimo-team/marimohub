@@ -5941,6 +5941,8 @@ components:
     IntegrationTableSchema:
       type: object
       properties:
+        preview_unavailable_reason:
+          type: string
         columns:
           type: array
           items:
@@ -30483,6 +30485,11 @@ paths:
                   exclusiveMinimum: 0
                   maximum: 100
                   default: 20
+                allow_warehouse_cost:
+                  type: boolean
+                  description: Set true to accept warehouse costs. Databricks may start a stopped
+                    SQL warehouse and incur charges even on timeout. Get
+                    explicit approval for each call.
               required:
                 - namespace
                 - table

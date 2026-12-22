@@ -298,14 +298,13 @@ limits in [Configuration](./configuration.md).
 
 ### Row previews
 
-The Preview tab does not load data automatically. Select **Load preview** to
-request rows. The response is not cached, and a successful request creates an
-audit event.
+Opening **Preview** runs no query. Loading rows creates an audit event on success.
+The hub does not cache preview results.
 
-Trino and ClickHouse run bounded preview queries through their HTTP APIs. Other
-browsable integrations emit a runtime-specific preview program. The preview
-service prefers DuckDB-Wasm SQL when the runtime supports every required
-feature, then falls back to a new sandbox running a fixed Python program.
+Trino, ClickHouse, and [Databricks SQL warehouses](#databricks-sql) run bounded
+queries through their HTTP APIs. For integrations that supply a preview program,
+the hub prefers DuckDB-Wasm when it supports the required features. Otherwise
+it runs a fixed Python program in a new sandbox.
 
 The DuckDB executor is enabled by default in full data-browser mode.
 
@@ -1150,16 +1149,25 @@ access tokens also render `_URL` for `databricks-sqlalchemy`; an OAuth service
 principal cannot be expressed in a URL, so it renders `_CLIENT_ID` and
 `_CLIENT_SECRET` instead.
 
-**Test connection** checks Unity Catalog metadata access with either authentication
-method. It reads the configured catalog and schema, or requests one catalog when
-no default is set. A schema default requires a catalog for this test.
-An empty successful listing passes. The test does not start a SQL warehouse or
-check warehouse execution permissions.
+**Test connection** and browsing use Unity Catalog metadata only. The test checks
+the configured catalog and schema, or lists one catalog if no default is set.
+A default schema requires a catalog. An empty listing passes. The test does
+not check SQL permissions.
 
-The Data page lists catalogs, schemas, tables, columns, comments, and partition
-fields. **Open in notebook** creates code for the selected table and authentication
-method. Install the listed dependencies, including `databricks-sdk` for OAuth.
-Databricks row previews and Run SQL are unavailable in the hub.
+In full mode, `/sql/1.0/warehouses/<id>` enables previews of managed and
+external base tables that Unity Catalog can identify. **Accept costs and load
+preview** requests up to 20 rows. If you’re offline, reconnect and click again.
+Each request can start a stopped warehouse and incur charges, even on timeout.
+
+The API caps results at 100 rows and 16 KiB. The hub requests statement
+cancellation after 15 seconds. This does not stop the warehouse or cap bytes
+scanned or cost.
+
+For cluster paths, views, or larger queries, select **Open in Notebook**.
+The notebook defines `load_rows()` and includes connector dependencies.
+Run `rows = load_rows()` in a new cell to query the table. Each run can incur charges.
+If you copy the snippet, install the dependencies yourself, including
+`databricks-sdk` for OAuth. The hub's **Run SQL** action is unavailable.
 
 <!--@include: ./partials/integrations/databricks.md-->
 
