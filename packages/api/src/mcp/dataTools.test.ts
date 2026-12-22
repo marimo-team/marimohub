@@ -43,6 +43,29 @@ describe('MCP data tools', () => {
 		});
 	});
 
+	it('withholds in-flight org search results when a project override takes effect', async () => {
+		const { call, project, integrations, orgIntegrations, listTables } = await setupDiscovery();
+		const input = { kind: 'test_catalog', name: 'inherited', config: { token: 'fixture' } };
+		const org = await orgIntegrations.create(input, mcpPrincipal.id);
+		const search = (integration: string) =>
+			call('search_tables', { integration, q: 'orders', namespace: ['sales'] });
+		listTables.mockImplementationOnce(async () => {
+			await integrations.create(project.id, input, mcpPrincipal.id);
+			return { items: ['orders_private'], next_cursor: null };
+		});
+		for (const integration of [org.name, org.id]) {
+			const reply = await search(integration);
+			expect(reply).toMatchObject({ isError: true, structuredContent: { code: 'NOT_FOUND' } });
+			expect(JSON.stringify(reply)).not.toContain('orders_private');
+		}
+		expect(listTables).toHaveBeenCalledOnce();
+		listTables.mockResolvedValueOnce({ items: ['orders'], next_cursor: null });
+		expect(await search(org.name)).toMatchObject({
+			structuredContent: { items: [{ table: 'orders' }] },
+		});
+		expect(listTables).toHaveBeenCalledTimes(2);
+	});
+
 	it('bounds notebook discovery output', async () => {
 		const { deps, project, catalog } = await setupDiscovery();
 		const search = vi.fn(async () => ({

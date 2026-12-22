@@ -53,6 +53,9 @@ The renderer receives the session's project ID for integrations from either
 tier. Organization configuration and secret-encryption contexts remain under
 `_system/`. Org management requires `org-integration.manage`.
 
+See the [selective distribution decision](./selective_project_distribution.md) for proposed
+limits on which projects inherit organization data connections.
+
 ## Revision restore
 
 The store masks historical secret boxes before migration. The comparison

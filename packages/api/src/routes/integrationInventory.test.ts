@@ -163,6 +163,41 @@ describe('GET /integrations/inventory', () => {
 		await expectError(await request('GET', `/projects/${id}/integrations`), 403);
 	});
 
+	it('rechecks project membership and inheritance after purge and ID reuse', async () => {
+		const { projects, project, api, request, integrations, org } = await setup();
+		const inherited = await org.create(connection, ACTOR);
+		const id = await project('Reporting', 'viewer');
+		const local = await integrations.create(id, connection, ACTOR);
+		const scoped = api({ actions: ['integration.read'], projects: [id] });
+		const inventory = (pid = id) => scoped.request('GET', `${path}?project_id=${pid}`);
+		const page = await expectOk(await inventory(), operation);
+		expect(page.items.find((row) => row.id === inherited.id)?.projects).toMatchObject([
+			{ project_id: id, shadowed: true },
+		]);
+
+		await projects.deleteProject(id, ACTOR);
+		await expectError(await inventory(), 404);
+		const fresh = await project('Reporting', 'viewer');
+		await expectError(await inventory(fresh), 404);
+		const defaults = await expectOk(await request('GET', `${path}?project_id=${fresh}`), operation);
+		expect(defaults.items).toMatchObject([
+			{ id: inherited.id, projects: [{ project_id: fresh, shadowed: false }] },
+		]);
+
+		await projects.hardDeleteProject(id);
+		await projects.createProject({ name: 'Replacement', description: '' }, ACTOR, id);
+		await expectError(await inventory(), 404);
+		await projects.addMember(id, { user_id: reader }, 'viewer', ACTOR);
+		const replacement = await expectOk(await inventory(), operation);
+		expect(replacement.items).toMatchObject([
+			{
+				id: inherited.id,
+				projects: [{ project_id: id, project_name: 'Replacement', shadowed: false }],
+			},
+		]);
+		await expectError(await request('GET', `/projects/${id}/integrations/${local.id}`), 404);
+	});
+
 	it('reports partial coverage without counting an over-budget project', async () => {
 		const { project, request, org, addHeadlessDirectories } = await setup();
 		const skipped = await project('Over budget', 'viewer');

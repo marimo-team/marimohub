@@ -16,7 +16,8 @@ import { ACTOR, uid, localResourceSecurity, makeSubjectContext } from '@marimo-h
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { trackedTestBudgets } from './integrations';
 
-const codec = new AesGcmSecretCodec({ kek: '/ECMzY/eM7nlHPPNu+OM2wv0lWiFuHUScSJxNmh64N8=' });
+const testKey = { kek: '/ECMzY/eM7nlHPPNu+OM2wv0lWiFuHUScSJxNmh64N8=' };
+const codec = new AesGcmSecretCodec(testKey);
 
 function integrationsDeps(bucket: MemoryBucket, extra: Partial<IntegrationsStoreOptions> = {}) {
 	const options = { bucket, registry: defaultRegistry(), codec, ...extra };
@@ -1012,6 +1013,29 @@ describe('Integrations routes', () => {
 			items: [],
 			next_cursor: null,
 		});
+	});
+
+	it('denies stored project probes of visible org connections before credential resolution', async () => {
+		const pid = await createProject();
+		const probe = { connect: vi.fn(), fetch: vi.fn() };
+		const localCodec = new AesGcmSecretCodec(testKey);
+		const deps = integrationsDeps(bucket, { probe, codec: localCodec });
+		const inherited = await deps.orgIntegrations.create(
+			{ kind: 'postgres', name: 'warehouse', config: PG_CONFIG },
+			ACTOR,
+		);
+		const manager = createTestApi({ bucket, userId: ACTOR, deps }).request;
+		const base = `/projects/${pid}/integrations`;
+		const page = await expectOk(await manager('GET', base), 'integrations.project.list');
+		expect(page.items).toMatchObject([{ id: inherited.id, scope: 'org' }]);
+		const decrypt = vi.spyOn(localCodec, 'decrypt');
+		await expectError(
+			await manager('POST', `${base}/test`, { source: 'stored', id: inherited.id }),
+			404,
+		);
+		expect(decrypt).not.toHaveBeenCalled();
+		expect(probe.connect).not.toHaveBeenCalled();
+		expect(probe.fetch).not.toHaveBeenCalled();
 	});
 
 	it('404s everywhere when the deployment has integrations disabled', async () => {

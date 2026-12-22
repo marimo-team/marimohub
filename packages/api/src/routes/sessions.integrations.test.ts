@@ -915,6 +915,48 @@ describe('Session provisioning with integrations', () => {
 		expect(env.MY_FLAG).toBe('on');
 	});
 
+	it('keeps exported files but resolves the destination connection after a notebook move', async () => {
+		const { projects, notebooks } = createServices(bucket);
+		const target = await projects.createProject({ name: 'Target', description: '' }, ACTOR);
+		const store = makeStore();
+		const org = new OrgIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const config = { host: 'shared.internal', database: 'db', username: 'u', password: 'pw' };
+		const inherited = await org.create({ kind: 'postgres', name: 'prod', config }, ACTOR);
+		const local = await store.create(
+			pid,
+			{
+				kind: 'postgres',
+				name: 'prod',
+				config: { ...config, host: 'source.internal' },
+			},
+			ACTOR,
+		);
+		const exported = new TextEncoder().encode('retained result');
+		await notebooks.workspace.write(pid, nid, 'export.csv', exported, ACTOR);
+		const { meta } = await notebooks.getNotebook(pid, nid);
+		const { request, calls } = api(store);
+		await expectOk(
+			await request(
+				'POST',
+				`/projects/${pid}/notebooks/${nid}/move`,
+				{ destination_project_id: target.id },
+				{ 'If-Match': `"${meta.updated_at}"` },
+			),
+			'notebooks.move',
+		);
+
+		expect((await notebooks.workspace.read(target.id, nid, 'export.csv')).bytes).toEqual(exported);
+		await expectError(await request('GET', `/projects/${target.id}/integrations/${local.id}`), 404);
+		const session = await expectCreatedSession(
+			await request('POST', `/projects/${target.id}/notebooks/${nid}/sessions`),
+		);
+		expect(session.integrations).toMatchObject([{ id: inherited.id, version: 1 }]);
+		expect(Object.assign({}, ...calls.setEnvVars).MARIMOHUB_PG_PROD_URL).toContain(
+			'shared.internal',
+		);
+		expect(JSON.stringify(calls.setEnvVars)).not.toContain('source.internal');
+	});
+
 	it('a same-name project integration overrides the inherited org config', async () => {
 		const options = { bucket, registry: defaultRegistry(), codec };
 		const org = new OrgIntegrationsStore(options);
