@@ -1561,7 +1561,9 @@ Weave project members can see the rating and hub user ID for turns exported to `
 
 By default, traces include potentially sensitive messages, system instructions, and tool inputs and outputs. For metadata-only traces across all projects, set `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT=false` and restart the Node server.
 
-Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. Group `load_agent_skill` spans by `marimohub.skill.name` to count loads per skill, even with content capture off. [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0)
+Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. See the [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0).
+
+**Skill loads.** To see one row per skill in Weave’s **Top tools**, set `MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS=true` and restart the Node server. All destinations then receive `gen_ai.tool.name` values such as `load_agent_skill:analytics` instead of `load_agent_skill`. Both modes include `marimohub.skill.name` even with content capture off.
 
 A project integration overrides an organization destination of the same name, even if the project integration is disabled.
 

@@ -982,6 +982,7 @@ function createFromResolvedEnv(
 			editorSandboxSharing,
 			chatFeedback: parseBool(env, 'MARIMOHUB_CHAT_FEEDBACK', true),
 			chatTraceCaptureContent: parseBool(env, 'MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT', true),
+			chatTraceSplitSkillLoads: parseBool(env, 'MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS', false),
 			chatTraceEndpoints: parseList(env.MARIMOHUB_CHAT_TRACE_ENDPOINTS),
 			chatMcpEndpoints: parseList(env.MARIMOHUB_CHAT_MCP_ENDPOINTS),
 			allowedOrigins: parseList(env.MARIMOHUB_ALLOWED_ORIGINS),

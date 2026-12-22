@@ -1966,6 +1966,13 @@ export const CONFIG_SPEC: ConfigGroup[] = [
 						default: 'true',
 					},
 					{
+						id: 'MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS',
+						name: 'Group chat trace tool names by skill',
+						description:
+							'Append the skill name to gen_ai.tool.name for skill loads (for example, load_agent_skill:analytics).',
+						default: 'false',
+					},
+					{
 						id: 'MARIMOHUB_CHAT_MCP_ENDPOINTS',
 						name: 'Project chat MCP endpoints',
 						description:

@@ -31,28 +31,36 @@ describe('createFromEnv auth backend selection', () => {
 	const baseEnv = memoryEnv;
 
 	it.each([
-		[undefined, true],
-		['', true],
-		['false', false],
-		['true', true],
-	] as const)('sets chat trace content capture from %j', (value, expected) => {
-		const deps = createFromEnv({
-			...baseEnv,
-			MARIMOHUB_AUTH_BACKEND: 'dev',
-			MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: value,
-		});
-		expect(deps.policy.chatTraceCaptureContent).toBe(expected);
-	});
-
-	it('rejects an ambiguous chat trace content setting at startup', () => {
-		expect(() =>
-			createFromEnv({
+		[undefined, undefined, true, false],
+		['', '', true, false],
+		['false', 'true', false, true],
+		['true', 'false', true, false],
+	] as const)(
+		'sets chat trace capture from %j and skill splitting from %j',
+		(capture, split, captureContent, splitSkillLoads) => {
+			const deps = createFromEnv({
 				...baseEnv,
 				MARIMOHUB_AUTH_BACKEND: 'dev',
-				MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: 'yes',
-			}),
-		).toThrow(/MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT/);
-	});
+				MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT: capture,
+				MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS: split,
+			});
+			expect(deps.policy.chatTraceCaptureContent).toBe(captureContent);
+			expect(deps.policy.chatTraceSplitSkillLoads).toBe(splitSkillLoads);
+		},
+	);
+
+	it.each(['MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT', 'MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS'])(
+		'rejects ambiguous %s at startup',
+		(key) => {
+			expect(() =>
+				createFromEnv({
+					...baseEnv,
+					MARIMOHUB_AUTH_BACKEND: 'dev',
+					[key]: 'yes',
+				}),
+			).toThrow(key);
+		},
+	);
 
 	it.each([undefined, 'none', 'user'])('configures local Git identity %s', (value) => {
 		const deps = createFromEnv({

@@ -361,6 +361,7 @@ export interface PolicyConfig {
 	chatTraceEndpoints?: string[];
 	chatFeedback?: boolean;
 	chatTraceCaptureContent?: boolean;
+	chatTraceSplitSkillLoads?: boolean;
 	chatMcpEndpoints?: string[];
 	/**
 	 * Max concurrent non-terminal sessions a single user may hold. A cost-DoS

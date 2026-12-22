@@ -4,6 +4,7 @@ import { redactSecrets } from './toolPreview';
 import { messageText } from '@marimo-hub/core/chat';
 import type { ConversationMessage } from '@marimo-hub/core/chat';
 import { isRecord } from '@marimo-hub/core/validation';
+import { AGENT_SKILL_NAME } from '@marimo-hub/core';
 import type { ProjectId, UserId } from '@marimo-hub/core';
 import type { ApiDeps } from '../context';
 import { listTraceDestinations, queueTraceWork } from './traceDestinations';
@@ -26,6 +27,7 @@ export interface ChatTraceBatch {
 }
 
 const agentName = 'marimohub.project-chat';
+const loadSkillTool = 'load_agent_skill';
 
 function encodeContent(value: unknown): string | undefined {
 	try {
@@ -50,7 +52,7 @@ type MessagePart =
 function traceToolResult(name: string, result: unknown) {
 	if (name === 'read_repository_file' || name === 'list_repository_files')
 		return '[Repository data omitted]';
-	if (name === 'load_agent_skill') return '[Skill data omitted]';
+	if (name === loadSkillTool) return '[Skill data omitted]';
 	return result;
 }
 
@@ -96,6 +98,7 @@ export class ChatTrace {
 		cid: string,
 		private readonly captureContent: boolean,
 		private readonly submit: (batch: ChatTraceBatch) => void,
+		private readonly options: { splitSkillLoads?: boolean } = {},
 	) {
 		this.batch = {
 			traceId: crypto.randomUUID().replaceAll('-', ''),
@@ -186,8 +189,11 @@ export class ChatTrace {
 			'gen_ai.tool.name': name,
 			'gen_ai.tool.call.id': id,
 		});
-		if (name === 'load_agent_skill' && isRecord(args) && typeof args.name === 'string')
-			span.attributes['marimohub.skill.name'] = args.name;
+		const skill = name === loadSkillTool && isRecord(args) ? args.name : undefined;
+		if (typeof skill === 'string' && AGENT_SKILL_NAME.test(skill)) {
+			span.attributes['marimohub.skill.name'] = skill;
+			if (this.options.splitSkillLoads) span.attributes['gen_ai.tool.name'] = `${name}:${skill}`;
+		}
 		if (this.captureContent) span.attributes['gen_ai.tool.call.arguments'] = encodeContent(args);
 		return (outcome: 'complete' | 'error' | 'uncertain', result?: unknown) => {
 			if (this.captureContent && result !== undefined)
@@ -232,7 +238,7 @@ export async function startChatTrace(
 	try {
 		const destinations = await listTraceDestinations(deps, pid);
 		if (destinations.length === 0) return;
-		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, (batch) => {
+		const submit = (batch: ChatTraceBatch) => {
 			for (const destination of destinations) {
 				const queued = queueTraceWork(
 					deps,
@@ -268,6 +274,9 @@ export async function startChatTrace(
 				);
 				if (!queued) warn('queue_full');
 			}
+		};
+		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, submit, {
+			splitSkillLoads: deps.policy?.chatTraceSplitSkillLoads,
 		});
 	} catch {
 		warn('discovery');
