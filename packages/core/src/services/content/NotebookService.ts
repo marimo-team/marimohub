@@ -17,6 +17,7 @@ import {
 	readLocalPublication,
 	readPublicationSource,
 	prepareLocalPublication,
+	PublicationConflictError,
 	publishLocalSource,
 	publishedVersion,
 	currentPublication,
@@ -1394,7 +1395,7 @@ export class NotebookService {
 			changeFiles,
 		}: {
 			restoreVersionId?: VersionId;
-			beforeSourcePublish?: () => Promise<void>;
+			beforeSourcePublish?: () => Promise<() => Promise<void>>;
 			workspaceSizes?: ReadonlyMap<string, number>;
 			changeFiles?: (files: SupportingFiles) => void;
 		} = {},
@@ -1537,7 +1538,6 @@ export class NotebookService {
 			{ notFound: () => new NotFoundError(`Notebook ${notebookId} not found`) },
 		);
 		const now = updated.updated_at;
-		await beforeSourcePublish?.();
 
 		if (input.readme !== undefined && readmeChanged) {
 			await assertWritable?.();
@@ -1578,7 +1578,19 @@ export class NotebookService {
 			)
 				publication.starter_sha256 = await sha256Hex(code);
 			if (tree) await assertWritable?.();
-			await publishLocalSource(this.bucket, token, versionId, [publication, ...token.versions]);
+			const rollback = await beforeSourcePublish?.();
+			try {
+				await publishLocalSource(this.bucket, token, versionId, [publication, ...token.versions]);
+			} catch (error) {
+				if (!rollback) throw error;
+				if (
+					error instanceof PublicationConflictError ||
+					!(await this.browserMovePublished(token, versionId))
+				) {
+					await rollback();
+					throw error;
+				}
+			}
 
 			// Prune old versions after the new one is written. This is best-effort
 			// and non-fatal: the save has already committed the new version above,
@@ -1590,6 +1602,25 @@ export class NotebookService {
 		await this.reconcileSavedNotebook(projectId, notebookId, actor);
 
 		return updated;
+	}
+
+	private async browserMovePublished(token: LocalPublicationToken, versionId: VersionId) {
+		// Fence a delayed source CAS before undoing the destination of a mixed browser move.
+		try {
+			await publishLocalSource(this.bucket, token, token.source.current_version_id, token.versions);
+			return false;
+		} catch (error) {
+			const { source, etag } = await readPublicationSource(
+				this.bucket,
+				token.projectId,
+				token.notebookId,
+			);
+			if (etag === token.etag) throw error;
+			return (
+				source.type === 'local' &&
+				source.publication?.versions.some((v) => v.version_id === versionId)
+			);
+		}
 	}
 
 	async restoreVersion(

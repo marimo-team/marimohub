@@ -11,6 +11,7 @@ import { addBrowserFileSize, planWorkspaceDelta } from './workspaceDelta';
 import type { WorkspaceDelta } from './workspaceDelta';
 import {
 	containsRoot,
+	sameBytes,
 	verifySupportingBytes,
 	readSupportingManifest,
 	underRoot,
@@ -25,7 +26,7 @@ import {
 } from './streamFile';
 import { currentPublication } from './localPublication';
 import { ResumableUploads, uploadStatus } from './ResumableUploads';
-import { KeyedSerialQueue } from '../../concurrency';
+import { KeyedSerialQueue, mapWithConcurrency } from '../../concurrency';
 import { z } from 'zod';
 import {
 	WORKSPACE_LIMITS,
@@ -612,7 +613,7 @@ export class NotebookWorkspaceService {
 			heartbeat: () => Promise<void>,
 			changes: {
 				workspaceSizes: ReadonlyMap<string, number>;
-				beforeSourcePublish?: () => Promise<void>;
+				beforeSourcePublish?: () => Promise<() => Promise<void>>;
 				changeFiles?: (files: SupportingFiles) => void;
 			},
 		) => Promise<NotebookDetail['meta']>,
@@ -636,7 +637,8 @@ export class NotebookWorkspaceService {
 				sizes.set(path, budgetedSize(session, path, bytes.length));
 			}
 			const key = (path: string) => context.prefix + path;
-			const writeFiles = async () => {
+			let filesWritten = false;
+			const writeFiles = async (created?: string[]) => {
 				await this.deleteKeys(plan.before.map(key), lease);
 				await lease.heartbeat();
 
@@ -645,18 +647,32 @@ export class NotebookWorkspaceService {
 					concurrency: BUCKET_WRITE_CONCURRENCY,
 					run: async ({ path, bytes, createOnly }) => {
 						lease.assertHeld();
-						await this.putWorkspaceFile(context.prefix, path, bytes, createOnly);
+						try {
+							await this.putWorkspaceFile(context.prefix, path, bytes, createOnly);
+						} catch (error) {
+							// A lost create acknowledgement can leave a child blocking its parent's restore.
+							if (createOnly && created && !(error instanceof ConflictError)) {
+								const stored = await this.bucket.get(key(path));
+								if (stored?.size === bytes.length && sameBytes(await stored.bytes(), bytes))
+									created.push(key(path));
+							}
+							throw error;
+						}
+						if (createOnly) created?.push(key(path));
 					},
 				});
+				filesWritten = true;
 			};
 			// A move out of a versioned folder must land before publication removes its source.
 			const writeFirst = plan.removesVersionedFile && plan.writes.length > 0;
 			const meta = await publish(context.detail, plan.deps, lease.heartbeat, {
 				workspaceSizes: sizes,
 				changeFiles: plan.changeFiles,
-				beforeSourcePublish: writeFirst ? writeFiles : undefined,
+				beforeSourcePublish: writeFirst
+					? () => this.stageBrowserWrites(context.prefix, plan, lease, writeFiles)
+					: undefined,
 			});
-			if (!writeFirst) await writeFiles();
+			if (!filesWritten) await writeFiles();
 			await this.deleteKeys(plan.after.map(key), lease);
 			await lease.heartbeat();
 			// The old context still points at the previous version's dependencies and supporting files.
@@ -666,6 +682,50 @@ export class NotebookWorkspaceService {
 					: context;
 			return { meta, revision: (await this.browserWorkspace(latest)).manifest.revision };
 		});
+	}
+
+	private async stageBrowserWrites(
+		prefix: string,
+		plan: ReturnType<typeof planWorkspaceDelta>,
+		lease: MutationLease,
+		writeFiles: (created: string[]) => Promise<void>,
+	) {
+		const replaced = plan.writes.filter((write) => !write.createOnly).map((write) => write.path);
+		const backups = await mapWithConcurrency(
+			[...plan.before, ...replaced],
+			BUCKET_WRITE_CONCURRENCY,
+			async (path) => {
+				const original = await this.bucket.get(prefix + path);
+				if (!original) throw new ConflictError(`Workspace file ${path} changed`);
+				const bytes = await original.bytes();
+				if (bytes.length !== original.size) throw new Error('Incomplete workspace object');
+				return { original, bytes };
+			},
+		);
+		const created: string[] = [];
+		const rollback = async () => {
+			// Remove created children before restoring a file that used to occupy their parent.
+			await this.deleteKeys(created, lease);
+			await lease.heartbeat();
+			await forEachConcurrentUntilFailure({
+				items: backups,
+				concurrency: BUCKET_WRITE_CONCURRENCY,
+				run: async ({ original, bytes }) => {
+					const { key, httpMetadata, customMetadata } = original;
+					if (original.etag && (await this.bucket.head(key))?.etag === original.etag) return;
+					lease.assertHeld();
+					await this.bucket.put(key, bytes, { httpMetadata, customMetadata });
+				},
+			});
+		};
+		try {
+			await writeFiles(created);
+			await lease.heartbeat();
+			return rollback;
+		} catch (error) {
+			await rollback();
+			throw error;
+		}
 	}
 
 	async write(
