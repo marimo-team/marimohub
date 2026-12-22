@@ -1,6 +1,7 @@
 import type { ConversationKeys } from '@/api/conversations';
 import type { ChatDraft } from '@/lib/chatFiles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import {
 	chatRejection,
@@ -14,6 +15,10 @@ import {
 type Submission = { cid: string; draft: ChatDraft; previousUserMessageId?: string };
 type Recovery = 'retry' | 'restore';
 type QueuedMessage = { id: string; cid: string | null; draft: ChatDraft; recovery?: Recovery };
+
+function snapshotTime(client: QueryClient, keys: ConversationKeys, cid: string) {
+	return client.getQueryState(keys.detail(cid))?.dataUpdatedAt ?? 0;
+}
 
 /**
  * Joins the saved record and the live AI SDK session for one conversation. The
@@ -39,10 +44,6 @@ export function useProjectChatSession(
 		baseline: number;
 		model?: string;
 	} | null>(null);
-	const snapshotTime = useCallback(
-		(id: string) => client.getQueryState(keys.detail(id))?.dataUpdatedAt ?? 0,
-		[client, keys],
-	);
 	// Browser history can change cid without select(). Never dispatch another chat's draft.
 	const [queue, setQueue] = useState<QueuedMessage[]>([]);
 	const visible = useMemo(() => queue.filter((item) => item.cid === cid), [queue, cid]);
@@ -83,7 +84,7 @@ export function useProjectChatSession(
 			onFinish: (finishedCid) => {
 				// Also for a re-attached stream: the record still shows the turn as
 				// pending, so hold the live result until a newer snapshot arrives.
-				const baseline = snapshotTime(finishedCid);
+				const baseline = snapshotTime(client, keys, finishedCid);
 				setLocalTurn((turn) => ({
 					cid: finishedCid,
 					baseline,
@@ -137,7 +138,7 @@ export function useProjectChatSession(
 	const { send: sendMessage } = chat;
 	const send = useCallback(
 		async (id: string, draft: ChatDraft) => {
-			setLocalTurn({ cid: id, model: draft.model, baseline: snapshotTime(id) });
+			setLocalTurn({ cid: id, model: draft.model, baseline: snapshotTime(client, keys, id) });
 			const submission = { cid: id, draft, previousUserMessageId: lastUserMessageId };
 			sending.current = submission;
 			try {
@@ -146,7 +147,7 @@ export function useProjectChatSession(
 				if (sending.current === submission) sending.current = null;
 			}
 		},
-		[snapshotTime, sendMessage, lastUserMessageId],
+		[client, keys, sendMessage, lastUserMessageId],
 	);
 	const dispatch = useCallback(
 		(item: QueuedMessage) => {
@@ -185,7 +186,7 @@ export function useProjectChatSession(
 		removeQueued: (id: string) => setQueue((current) => current.filter((item) => item.id !== id)),
 		send,
 		resume(id: string, acknowledgeUncertain: boolean, model?: string) {
-			setLocalTurn({ cid: id, model, baseline: snapshotTime(id) });
+			setLocalTurn({ cid: id, model, baseline: snapshotTime(client, keys, id) });
 			sending.current = null;
 			return chat.resume(acknowledgeUncertain, model);
 		},
