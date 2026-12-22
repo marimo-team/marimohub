@@ -59,11 +59,20 @@ export function integrationNotebookInfo(
 	);
 }
 
-export function supportsIntegrationDataPage(kind: IntegrationKind | undefined): boolean {
+type DataPageKind = Pick<IntegrationKind, 'kind'> & Partial<IntegrationKind>;
+
+export function supportsIntegrationDataPage(kind: DataPageKind | undefined): boolean {
+	if (!kind) return false;
+	const support = kind.data_support;
+	if (support) return support.notebook || support.tables || support.objects || support.sql;
 	return (
+		!!kind.supports_sql ||
+		kind.supports_browse ||
 		supportsTableBrowse(kind) ||
 		supportsObjectBrowse(kind) ||
-		(kind !== undefined &&
-			(hasDatabaseRecipe(kind.kind) || NOTEBOOK_INFO_BUILDERS[kind.kind] !== undefined))
+		hasDatabaseRecipe(kind.kind) ||
+		Object.hasOwn(NOTEBOOK_INFO_BUILDERS, kind.kind) ||
+		(kind.category !== undefined &&
+			['database', 'catalog', 'engine', 'storage'].includes(kind.category))
 	);
 }

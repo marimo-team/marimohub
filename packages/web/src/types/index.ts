@@ -103,6 +103,8 @@ export type EditorSessionState = components['schemas']['EditorSessionState'];
 export type IntegrationKind = ClientIntegrationKind;
 /** A project integration list item (no config). */
 export type IntegrationEntry = ClientIntegrationEntry;
+export type IntegrationCapabilities = components['schemas']['IntegrationCapabilities'];
+export type IntegrationOperation = components['schemas']['IntegrationOperation'];
 /** An integration with its redacted config. */
 export type IntegrationDetail = ClientIntegrationDetail;
 /** Outcome of the integration "Test" probe. */

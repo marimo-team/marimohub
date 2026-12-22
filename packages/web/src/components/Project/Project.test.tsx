@@ -15,17 +15,25 @@ import {
 
 afterEach(() => localStorage.removeItem('notebook-view'));
 
-it('shows the data link from capabilities without loading integrations', async () => {
-	const calls = makeFetch({
-		capabilities: makeCapabilities({ data_browser: { available: true } }),
-	});
-	await renderProject();
-	expect(await screen.findByRole('link', { name: 'Browse data' })).toHaveAttribute(
-		'href',
-		`/projects/${PID}/data`,
-	);
-	expect(calls.some(({ url }) => url.includes('/integrations'))).toBe(false);
-});
+it.each([
+	['editor', true, true],
+	['viewer', true, true],
+	['viewer', false, false],
+	['app-user', true, false],
+] as const)(
+	'gates Browse data for %s when available=%s without loading integrations',
+	async (role, available, visible) => {
+		const calls = makeFetch({
+			role,
+			capabilities: makeCapabilities({ data_browser: { available } }),
+		});
+		await renderProject();
+		const link = screen.queryByRole('link', { name: 'Browse data' });
+		if (visible) expect(link).toHaveAttribute('href', `/projects/${PID}/data`);
+		else expect(link).toBeNull();
+		expect(calls.some(({ url }) => url.includes('/integrations'))).toBe(false);
+	},
+);
 
 describe('notebook filters', () => {
 	it.each(['draft', 'archived', 'deleted'] as const)(

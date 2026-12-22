@@ -1003,6 +1003,10 @@ function completionSchema(tables: QueryTable[], integrationName: string): Record
 	return schema;
 }
 
+function rowCountLabel(count: number) {
+	return `${count.toLocaleString()} ${count === 1 ? 'row' : 'rows'}`;
+}
+
 export function QueryExecutionResults({
 	executions,
 	activeIndex,
@@ -1031,7 +1035,7 @@ export function QueryExecutionResults({
 							role="tab"
 							id={`${tabSetId}-tab-${index}`}
 							aria-controls={`${tabSetId}-panel`}
-							aria-label={`Statement ${index + 1}, ${item.result.rows.length.toLocaleString()} ${item.result.rows.length === 1 ? 'row' : 'rows'}`}
+							aria-label={`Statement ${index + 1}, ${rowCountLabel(item.result.rows.length)}`}
 							aria-selected={index === selectedIndex}
 							tabIndex={index === selectedIndex ? 0 : -1}
 							title={item.sql.replaceAll(/\s+/g, ' ').trim()}
@@ -1064,8 +1068,7 @@ export function QueryExecutionResults({
 						>
 							Statement {index + 1}
 							<span className="ml-1 text-muted-foreground">
-								({item.result.rows.length.toLocaleString()}{' '}
-								{item.result.rows.length === 1 ? 'row' : 'rows'})
+								({rowCountLabel(item.result.rows.length)})
 							</span>
 						</button>
 					))}
@@ -1105,7 +1108,7 @@ function QueryResultTable({ result }: { result: QueryResult }) {
 	return (
 		<div>
 			<div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-				<span>{result.rows.length.toLocaleString()} rows</span>
+				<span>{rowCountLabel(result.rows.length)}</span>
 				<span>{result.execution_ms.toLocaleString()} ms</span>
 				{result.truncated ? (
 					<span className="font-medium text-amber-600">Result truncated</span>

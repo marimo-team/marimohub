@@ -65,6 +65,7 @@ interface ObjectBrowserProps {
 	writeAvailable?: boolean;
 	projectId: string;
 	integration: IntegrationEntry;
+	notebookAvailable: boolean;
 	previewAvailable: boolean;
 	downloadAvailable: boolean;
 	searchAvailable: boolean;
@@ -86,6 +87,7 @@ function useObjectBrowserState({
 	writeAvailable,
 	projectId,
 	integration,
+	notebookAvailable,
 	previewAvailable,
 	downloadAvailable,
 	searchAvailable,
@@ -257,6 +259,7 @@ function useObjectBrowserState({
 	const crumbs = prefixParts(prefix);
 	return {
 		refreshAfterUpload,
+		notebookAvailable,
 		writeAvailable,
 		activeSearchQuery,
 		bucket,
@@ -792,6 +795,7 @@ function renderObjectBrowser(state: ReturnType<typeof useObjectBrowserState>) {
 						bucket={bucket}
 						objectKey={key}
 						versionId={versionId}
+						notebookAvailable={state.notebookAvailable}
 						previewAvailable={previewAvailable}
 						downloadAvailable={downloadAvailable}
 						versionsAvailable={versionsAvailable}
@@ -847,6 +851,7 @@ function ObjectDetail({
 	bucket,
 	objectKey,
 	versionId,
+	notebookAvailable,
 	previewAvailable,
 	downloadAvailable,
 	versionsAvailable,
@@ -858,6 +863,7 @@ function ObjectDetail({
 	bucket: string;
 	objectKey: string;
 	versionId?: string;
+	notebookAvailable: boolean;
 	previewAvailable: boolean;
 	downloadAvailable: boolean;
 	versionsAvailable: boolean;
@@ -918,7 +924,9 @@ function ObjectDetail({
 					{uri && <CopyPill label="Copy URI" value={uri} />}
 					{sqlFile && <CopyPill label="Copy SQL" value={sqlFile.sql} />}
 					<CopyPill label="Copy key" value={objectKey} />
-					{detail.data.snippet && <CopyPill label="Copy snippet" value={detail.data.snippet} />}
+					{notebookAvailable && detail.data.snippet && (
+						<CopyPill label="Copy snippet" value={detail.data.snippet} />
+					)}
 				</div>
 				<div
 					className={cn(
@@ -926,7 +934,7 @@ function ObjectDetail({
 						sqlFile && 'max-[480px]:grid max-[480px]:grid-cols-2',
 					)}
 				>
-					{detail.data.snippet && (
+					{notebookAvailable && detail.data.snippet && (
 						<OpenInNotebookButton
 							className="max-[480px]:col-span-full"
 							projectId={projectId}
