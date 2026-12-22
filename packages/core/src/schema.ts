@@ -929,6 +929,12 @@ export const IntegrationAdmissionsSchema = z
 		z.object({
 			id: IntegrationIdSchema,
 			staged_etag: z.string(),
+			skill_edit: z
+				.object({
+					names: z.array(z.string()),
+					expires_at: z.number().int(),
+				})
+				.optional(),
 		}),
 	)
 	.max(MAX_INTEGRATIONS_PER_SCOPE);

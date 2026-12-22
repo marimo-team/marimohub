@@ -244,6 +244,7 @@ Its physical path is `workspace/` by default or `workspace-generations/{workspac
 when notebook metadata selects a generation.
 
 - Saves update this directory in place. Version pruning applies only to `versions/{vid}/` (§4.7).
+- When a browser save removes tracked files and writes ordinary files, it backs up overwritten or blocking files under `workspace-generations/{attempted-version-id}/`. The generation stays outside the active workspace. Confirmed saves and rollbacks discard it. If publication remains uncertain or the process stops, an operator can compare the attempted version with `source.json` before recovering files from this backup.
 - A local workspace contains the entrypoint and `pyproject.toml`. Imported folders retain their files. With `MARIMOHUB_PERSIST_WORKSPACE=workspace`, teardown also captures runtime files for the next session (§8).
 - For local notebooks, each `source.json` publication entry can store `supporting.roots` and the SHA-256 of the sorted `versions/{vid}/workspace-manifest.json`. The manifest lists paths, sizes and SHA-256 digests for files under `versions/{vid}/workspace/`. An empty manifest represents an empty tree. Source CAS publishes these files with the entrypoint and dependencies. Workspace reads and copy-only launches ignore mutable files under the tracked roots. Version pruning reclaims the whole tree.
 - Sandbox mounts expose only the active directory. Notebook metadata and version history remain outside the mount.
@@ -1008,6 +1009,12 @@ hidden head, reserves one of the 500 slots against live heads and outstanding
 reservations, claims the name, and publishes using the staged head's ETag. Later creates fence
 and remove stages older than one minute, including abandoned stages that never
 obtained a reservation.
+
+Edits that publish active skills reserve their names in the same admissions
+record against the integration's current ETag. These reservations consume no
+additional integration slots. A changed ETag retires a reservation. If an edit
+stalls for a minute, the next writer advances the head by CAS before reusing
+its skill names, so the stalled writer must recheck for conflicts.
 
 Two concurrent configuration edits both create history records. The head points
 to the larger committed version number. When a writer skips over staged

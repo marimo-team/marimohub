@@ -8671,6 +8671,20 @@ components:
             type: string
           staged_etag:
             type: string
+          skill_edit:
+            type: object
+            properties:
+              names:
+                type: array
+                items:
+                  type: string
+              expires_at:
+                type: integer
+                minimum: -9007199254740991
+                maximum: 9007199254740991
+            required:
+              - names
+              - expires_at
         required:
           - id
           - staged_etag

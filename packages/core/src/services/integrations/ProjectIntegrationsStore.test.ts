@@ -216,6 +216,97 @@ describe('ProjectIntegrationsStore', () => {
 		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject({ skills });
 	});
 
+	it.each(['copy', 'edit', 'enable'] as const)(
+		'fences competing skill changes while waiting to publish a skill change (%s)',
+		async (first) => {
+			const replica = () =>
+				new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+			const source = createProjectId();
+			const config = { skills: [{ name: 'report', content: 'Instructions' }] };
+			const from = await replica().create(
+				source,
+				{ kind: 'agent_context', name: 'team', config },
+				ACTOR,
+			);
+			const local = await replica().create(
+				pid,
+				{
+					kind: 'agent_context',
+					name: 'local',
+					config: first === 'enable' ? config : {},
+				},
+				ACTOR,
+			);
+			if (first === 'enable') await replica().update(pid, local.id, { enabled: false }, ACTOR);
+			const paused = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const pause = async () => {
+				paused.resolve();
+				await resume.promise;
+			};
+			const copy = (beforePublish?: () => Promise<void>) =>
+				replica().copy(source, from.id, pid, {}, ACTOR, beforePublish);
+			const edit = (beforePublish?: () => Promise<void>) =>
+				replica().update(
+					pid,
+					local.id,
+					first === 'enable' ? { enabled: true } : { config },
+					ACTOR,
+					undefined,
+					beforePublish ? { beforePublish } : undefined,
+				);
+			const pending = first === 'copy' ? copy(pause) : edit(pause);
+			await paused.promise;
+			try {
+				await expect(first === 'copy' ? edit() : copy()).rejects.toThrow(/skill name conflict/);
+			} finally {
+				resume.resolve();
+				await pending;
+			}
+			await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject(config);
+		},
+	);
+
+	it('fences an expired edit before a copy can reuse the skill name', async () => {
+		let now = Date.now();
+		const replica = () =>
+			new ProjectIntegrationsStore({
+				bucket,
+				registry: defaultRegistry(),
+				codec,
+				now: () => new Date(now).toISOString(),
+			});
+		const source = createProjectId();
+		const config = { skills: [{ name: 'report', content: 'Instructions' }] };
+		const from = await replica().create(
+			source,
+			{ kind: 'agent_context', name: 'team', config },
+			ACTOR,
+		);
+		const local = await replica().create(
+			pid,
+			{ kind: 'agent_context', name: 'local', config: {} },
+			ACTOR,
+		);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const late = replica().update(pid, local.id, { config }, ACTOR, undefined, {
+			async beforePublish() {
+				paused.resolve();
+				await resume.promise;
+			},
+		});
+		await paused.promise;
+		try {
+			now += 120_000;
+			await replica().copy(source, from.id, pid, {}, ACTOR);
+		} finally {
+			resume.resolve();
+		}
+		await expect(late).rejects.toThrow(/skill name conflict/);
+		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject(config);
+	});
+
 	it.each(['stage', 'reservation', 'name claim'] as const)(
 		'fences an expired %s before a paused creator resumes',
 		async (step) => {
