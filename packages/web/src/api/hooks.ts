@@ -779,7 +779,7 @@ interface CursorPage<T> {
 	next_cursor: string | null;
 }
 
-async function listAllCursorPages<T>(
+export async function listAllCursorPages<T>(
 	loadPage: (cursor: string | undefined) => Promise<CursorPage<T>>,
 	repeatedCursorMessage: string,
 ): Promise<T[]> {
@@ -1049,7 +1049,7 @@ export function useDeleteIntegration(scope: IntegrationsScope) {
 }
 
 /** Copies an integration; the server re-encrypts inline values and preserves references. */
-export function useCopyIntegration(projectId: string) {
+export function useCopyIntegration(projectId: string, opts?: { suppressErrorToast?: boolean }) {
 	return useApiMutation(
 		(body: { source_project_id: string; source_integration_id: string; name?: string }) =>
 			apiData(
@@ -1059,6 +1059,7 @@ export function useCopyIntegration(projectId: string) {
 				}),
 			),
 		() => [projectKeys.integrations(projectId)],
+		opts,
 	);
 }
 
