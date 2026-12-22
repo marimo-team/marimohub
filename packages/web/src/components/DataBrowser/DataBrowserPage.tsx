@@ -1,4 +1,5 @@
 import { connectionAccess, connectionOperations, operationHint } from './connectionAccess';
+import { GoogleSheetsBrowser } from './GoogleSheetsBrowser';
 import { TableSearch } from './TableSearch';
 import { S3FilePicker } from './S3FilePicker';
 import { formatBytes } from '@/lib/formatBytes';
@@ -535,7 +536,7 @@ export default function DataBrowserPage() {
 						className={cn(
 							'min-h-0 min-w-0',
 							selectedSurface === 'tables' &&
-								selection &&
+								(selection || selected?.kind === 'google_sheets') &&
 								'overflow-y-auto rounded-xl border bg-card p-4',
 						)}
 					>
@@ -580,7 +581,8 @@ function ConnectionList({
 	openSql?: OpenSql;
 }) {
 	const { iid, pid, query, selected, selectedObjectCapability, selectedSurface, selection } = state;
-	const showTableTree = state.hasTableMetadata && selectedSurface !== 'objects';
+	const showTableTree =
+		selected?.kind !== 'google_sheets' && state.hasTableMetadata && selectedSurface !== 'objects';
 	return (
 		<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh] max-md:p-1.5">
 			{showTableTree && selected && (
@@ -669,6 +671,22 @@ function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql
 				versionsAvailable={selectedObjectCapability.versions}
 				rootKind={selectedObjectCapability.root_kind}
 				uriScheme={selectedObjectCapability.uri_scheme}
+			/>
+		);
+	}
+	if (selected.kind === 'google_sheets' && selectedTableCapability?.available) {
+		return (
+			<GoogleSheetsBrowser
+				key={JSON.stringify([pid, selected.id, state.revision])}
+				projectId={pid}
+				integration={selected}
+				tab={selection?.table}
+				onSelect={state.selectTable}
+				notebookAvailable={notebookAvailable}
+				previewAvailable={selectedTableCapability.preview}
+				requirements={
+					selectedCapability.data?.surfaces.notebook_requirements ?? selectedKind.requirements
+				}
 			/>
 		);
 	}

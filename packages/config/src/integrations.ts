@@ -17,7 +17,10 @@ import type { ApiDeps } from '@marimo-hub/api';
 import { DEFAULT_S3_OBJECT_BROWSER_LIMITS, S3ObjectBrowser } from '@marimo-hub/object-browser-s3';
 import { GcsObjectBrowser } from '@marimo-hub/object-browser-gcs';
 import { AzureBlobObjectBrowser } from '@marimo-hub/object-browser-azure';
-import { BigQueryDatabaseBrowser } from '@marimo-hub/database-browser-bigquery';
+import {
+	BigQueryDatabaseBrowser,
+	GoogleSheetsBrowser,
+} from '@marimo-hub/database-browser-bigquery';
 import {
 	DEFAULT_POSTGRES_RUNTIME_LIMITS,
 	PostgresDatabaseBrowser,
@@ -132,22 +135,28 @@ export function makeIntegrations(
 	// and an explicit setting fails fast in makeBrowseProbe.
 	const probe = makeProbe(policy);
 	const browseProbe = makeBrowseProbe(env, policy, dataBrowser);
-	const bigqueryBrowser = probe
-		? new BigQueryDatabaseBrowser({
+	const googleOptions = probe
+		? ({
 				probe: browseProbe ?? probe,
 				testProbe: probe,
 				mode: dataBrowser === 'full' ? 'full' : 'metadata',
 				metadataTimeoutMs: browseDeadlines?.metadataTimeoutMs,
 				previewTimeoutMs: browseDeadlines?.previewTimeoutMs,
 				previewMaxBytes: browseLimits?.previewMaxBytes,
-			})
+			} as const)
 		: undefined;
+	const googleBrowsers = googleOptions
+		? {
+				bigquery: new BigQueryDatabaseBrowser(googleOptions),
+				google_sheets: new GoogleSheetsBrowser(googleOptions),
+			}
+		: {};
 	const databaseBrowsers =
 		dataBrowser === 'off'
 			? undefined
 			: {
 					...(postgresFeatures.enabled && postgresRuntime ? { postgres: postgresRuntime } : {}),
-					...(bigqueryBrowser ? { bigquery: bigqueryBrowser } : {}),
+					...googleBrowsers,
 				};
 	const postgresQueryGate = postgresDataAccessGate(postgresFeatures);
 	const ambientQueryGate = ambientS3QueryGate(env);
@@ -173,7 +182,7 @@ export function makeIntegrations(
 		...(objectBrowsers ? { objectBrowsers } : {}),
 		databaseTesters: {
 			...(postgresRuntime ? { postgres: postgresRuntime } : {}),
-			...(bigqueryBrowser ? { bigquery: bigqueryBrowser } : {}),
+			...googleBrowsers,
 		},
 		...(databaseBrowsers ? { databaseBrowsers } : {}),
 		metrics,

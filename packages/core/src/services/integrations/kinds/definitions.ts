@@ -9,6 +9,7 @@ export { customEnv } from './customEnv';
 export { databricks } from './databricks';
 export { ducklake } from './ducklake';
 export { duckdbHttp } from './duckdbHttp';
+export { googleSheets } from './googleSheets';
 export {
 	icebergBigQuery,
 	icebergDynamoDb,

@@ -319,7 +319,13 @@ async function cachedBrowse<K extends keyof BrowseResults>(
 			values[operation] = await load();
 			return { expiresAt, values };
 		},
-		{ force: fresh },
+		{
+			force: fresh,
+			cacheIf: ({ values }) => {
+				const result = values[operation];
+				return !result || !('cacheable' in result) || result.cacheable !== false;
+			},
+		},
 	);
 	const result = loaded.values[operation];
 	if (result === undefined) throw new Error('Mismatched browse cache operation');
@@ -473,7 +479,7 @@ interface BrowsePage {
 }
 const OBJECT_METADATA_TTL_MS = 15_000;
 
-async function browseCatalogMetadata<K extends keyof BrowseResults>(
+async function browseCatalogMetadata<K extends 'namespaces' | 'tables' | 'schema'>(
 	context: IntegrationBrowseContext,
 	options: BrowseCacheOptions<K> & {
 		load: (integrations: ProjectIntegrationsService) => Promise<BrowseResults[K]>;
@@ -483,13 +489,25 @@ async function browseCatalogMetadata<K extends keyof BrowseResults>(
 	const stateToken =
 		context.authorizedCatalog?.stateToken ?? (await authorizeCatalogBrowse(context));
 	// Coalesced catalog loads must survive cancellation of an individual caller.
-	return browseEndpoint({
+	const result = await browseEndpoint({
 		...context,
 		...options,
 		stateToken,
 		budget: context.authorizedCatalog?.budget,
 		load: () => options.load(integrations),
 	});
+	if (result.cacheable !== false) return result;
+	// Recheck each caller after the shared read. Search checks once after traversal.
+	if (!context.authorizedCatalog) {
+		const current = await authorizeCatalogBrowse({
+			...context,
+			deps: withRequestMemo(context.deps),
+		});
+		if (stateToken !== current) throw new ConflictError('The connection changed. Try again.');
+	}
+	const data = { ...result };
+	delete data.cacheable;
+	return data;
 }
 
 async function catalogAccess(

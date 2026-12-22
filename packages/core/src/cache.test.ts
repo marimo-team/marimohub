@@ -152,6 +152,18 @@ describe('BoundedLruMap', () => {
 });
 
 describe('LazyMap', () => {
+	it('shares a pending load but retires the old value when the result cannot be cached', async () => {
+		const map = new LazyMap<string, string>({ maxSize: 2 });
+		map.set('key', 'old');
+		const load = vi.fn(async () => 'private');
+		const first = map.getOrLoad('key', load, { force: true, cacheIf: () => false });
+		expect(await Promise.all([first, map.reload('key', { load })])).toEqual(['private', 'private']);
+		expect(load).toHaveBeenCalledOnce();
+		expect(map.getIfPresent('key')).toBeUndefined();
+		expect(await map.getOrLoad('key', load)).toBe('private');
+		expect(load).toHaveBeenCalledTimes(2);
+	});
+
 	it.each([0, -1, 1.5, Number.NaN, Infinity])('rejects an invalid max size: %s', (maxSize) => {
 		expect(() => new LazyMap(async () => 'value', { maxSize })).toThrow(RangeError);
 	});

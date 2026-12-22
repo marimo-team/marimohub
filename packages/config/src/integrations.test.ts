@@ -179,6 +179,37 @@ describe('makeIntegrations', () => {
 		},
 	);
 
+	it.each(['metadata', 'full'])(
+		'wires Google Sheets through the guarded browser in %s mode',
+		async (mode) => {
+			const { integrations } = makeIntegrations(
+				{
+					MARIMOHUB_DATA_BROWSER: mode,
+					MARIMOHUB_SECRETS_KEK: 'sBN3HR4/RHc81JkWZ794UoUuUnPEHvt7zvkBjjbTWk0=',
+				},
+				new MemoryBucket(),
+			);
+			const pid = createProjectId();
+			const created = await integrations!.create(
+				pid,
+				{
+					kind: 'google_sheets',
+					name: 'forecast',
+					config: { spreadsheet_id: 'forecast', credentials_json: 'invalid-fixture' },
+				},
+				ACTOR,
+			);
+			expect(created.config.credentials_json).toEqual({ $secret: { kind: 'managed', set: true } });
+			expect(await integrations!.browseCapability(pid, created.id)).toMatchObject({
+				surfaces: { tables: { available: true, preview: mode === 'full' } },
+			});
+			expect(await integrations!.test(pid, { source: 'stored', id: created.id })).toMatchObject({
+				ok: false,
+				details: expect.stringContaining('Google Sheets service-account'),
+			});
+		},
+	);
+
 	it('keeps ambient BigQuery notebook configuration valid while explaining hub limitations', async () => {
 		const { integrations } = makeIntegrations({}, new MemoryBucket());
 		const pid = createProjectId();

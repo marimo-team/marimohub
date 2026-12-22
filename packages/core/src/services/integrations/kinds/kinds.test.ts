@@ -10,8 +10,10 @@ import type {
 } from '../../../ports/integrations';
 import { bundleIntegrations as bundleWorkloadIntegrations, INTEGRATIONS_DIR } from '../bundle';
 import { parseAuthoringWithPlaceholders, SECRET_MARK } from '../secretFields';
+import { envSegment } from '../sdk';
 import type { IntegrationDefinition, RenderInput } from '../sdk';
 import { athena } from './awsQueryEngines';
+import { googleSheets } from './googleSheets';
 import { bigquery } from './bigquery';
 import { customEnv } from './customEnv';
 import { isIpAddressHost, isValidS3Bucket } from './common';
@@ -2930,6 +2932,7 @@ const CONNECTION_KINDS = [
 	'clickhouse',
 	'snowflake',
 	'bigquery',
+	'google_sheets',
 	'redshift',
 	'motherduck',
 	'databricks',
@@ -3078,6 +3081,54 @@ describe('connection kinds (golden)', () => {
 		expect(keyPair.files?.find(({ path }) => path === 'snowflake/prod-key.pem')?.content).toBe(
 			'PEM',
 		);
+	});
+
+	it('google_sheets requires an ID and an explicit secret, and only mounts the key in a file', () => {
+		const config = FIXTURES.google_sheets;
+		for (const spreadsheet_id of [
+			'',
+			'../other',
+			'https://docs.google.com/spreadsheets/d/id/edit',
+			'id?fields=*',
+		]) {
+			expect(googleSheets.configSchema.safeParse({ ...config, spreadsheet_id }).success).toBe(
+				false,
+			);
+		}
+		expect(googleSheets.configSchema.safeParse({ spreadsheet_id: 'id' }).success).toBe(false);
+		const out = renderFixture(googleSheets);
+		expect(out.env).toMatchObject({
+			MARIMOHUB_GOOGLE_SHEETS_PROD_SPREADSHEET_ID: 'example-sheet-ID',
+			MARIMOHUB_GOOGLE_SHEETS_PROD_CREDENTIALS_PATH: `${INTEGRATIONS_DIR}/google_sheets/credentials/prod-sa.json`,
+		});
+		expect(JSON.stringify(out.env)).not.toContain('example-key');
+		expect(
+			out.files?.find((file) => file.path === 'google_sheets/credentials/prod-sa.json')?.content,
+		).toContain('example-key');
+		const snippet = googleSheets.databaseBrowse?.snippet('prod', ['tabs'], "John's tab");
+		expect(snippet).toContain("'John''s tab'!A1:Z101");
+		expect(snippet).toContain('spreadsheets.readonly');
+		expect(snippet).toContain('FORMATTED_VALUE');
+		expect(snippet).not.toContain('example-key');
+	});
+
+	it('google_sheets: keeps credentials separate from similarly named descriptors', () => {
+		const instances = ['sales', 'sales-sa'].map((name) => ({
+			id: createIntegrationId(),
+			name,
+			kind: 'google_sheets',
+			version: 1,
+			output: renderFixture(googleSheets, { credentials_json: `${name}-key` }, name),
+		}));
+		const { files, vars } = bundleIntegrations(instances, createSessionId());
+		for (const { name } of instances) {
+			const path = vars[`MARIMOHUB_GOOGLE_SHEETS_${envSegment(name)}_CREDENTIALS_PATH`];
+			expect(files.find((file) => file.path === path)?.content).toBe(`${name}-key`);
+			const descriptor = files.find(
+				(file) => file.path === `${INTEGRATIONS_DIR}/google_sheets/${name}.json`,
+			);
+			expect(JSON.parse(descriptor!.content)).toMatchObject({ credentials_path: path });
+		}
 	});
 
 	it('bigquery: the service-account key is referenced by path, never inlined', () => {
