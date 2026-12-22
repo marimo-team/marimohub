@@ -12,7 +12,7 @@ import {
 import { ChatTurnStoppedError, ConversationService } from './ConversationService';
 import type { CompleteTurn, TurnContext } from './ConversationService';
 import { CHAT_LIMITS, messageText } from './schema';
-import type { ConversationMessagePart, ConversationPermission } from './schema';
+import type { ChatRepository, ConversationMessagePart, ConversationPermission } from './schema';
 
 const pid = ProjectId.parse('proj-0000000000000000');
 const alice = UserId.parse('alice');
@@ -1138,4 +1138,88 @@ it('keeps pins private across reload and never restores a removed selection on r
 	await expect(service.setRepository(pid, alice, id, pin, false)).rejects.toBeInstanceOf(
 		ValidationError,
 	);
+});
+
+describe('saved repository selections', () => {
+	const repository = 'https://github.com/team/analytics';
+	const legacy = { repository: 'team/analytics', ref: 'main' };
+	const whole = { repository, ref: 'a'.repeat(40), paths: [] };
+	const scoped: ChatRepository = {
+		repository,
+		ref: 'b'.repeat(40),
+		paths: [
+			{ type: 'directory', path: 'src' },
+			{ type: 'file', path: 'README' },
+		],
+	};
+
+	it('preserves absent, empty and scoped paths through a pause and reload', async () => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const { id } = await service.create(pid, alice);
+		const pins = [whole, scoped];
+		for (const pin of pins) await service.setRepository(pid, alice, id, pin, false);
+		const repositories = [legacy, ...pins];
+		await service.send(
+			pid,
+			alice,
+			id,
+			'Task',
+			async (_, turn) => {
+				await turn.checkpoint({ type: 'paused', reason: 'tool_limit' });
+				return [text('Paused')];
+			},
+			{ selections: { repositories } },
+		);
+		const saved = await bucket.get(paths.conversation(pid, alice, id));
+		expect(await saved!.json()).toMatchObject({
+			repositories: pins,
+			continuation: { selections: { repositories } },
+		});
+		const replica = new ConversationService(bucket);
+		await replica.resume(pid, alice, id, async (_, turn) => {
+			expect(turn.selections?.repositories).toStrictEqual(repositories);
+			return [text('Done')];
+		});
+		expect((await replica.get(pid, alice, id)).repositories).toEqual(pins);
+	});
+
+	it.each([
+		{ ref: legacy.ref },
+		{ repository },
+		{ ...legacy, paths: [] },
+		{ ...whole, ref: 'main' },
+		{ ...whole, repository: 'https://token@github.com/team/analytics' },
+		{ ...whole, paths: null },
+		{ ...whole, paths: {} },
+		{ ...whole, paths: [{ type: 'file', path: '../private' }] },
+		{ ...whole, paths: [{ type: 'file', path: 'src/run', page: 1 }] },
+		{
+			...whole,
+			paths: Array(CHAT_LIMITS.repositoryPaths + 1).fill({ type: 'file', path: 'src/run' }),
+		},
+	])('refuses to resume a malformed stored selection (%#)', async (item) => {
+		const bucket = new MemoryBucket();
+		const service = new ConversationService(bucket);
+		const chat = await service.create(pid, alice);
+		const key = paths.conversation(pid, alice, chat.id);
+		const stored = JSON.stringify({
+			...chat,
+			repositories: [whole],
+			continuation: {
+				status: 'paused',
+				task: 'Read',
+				observations: [],
+				unresolved_calls: [],
+				selections: { repositories: [legacy, item] },
+			},
+		});
+		await bucket.put(key, stored);
+		const complete = vi.fn<CompleteTurn>();
+		await expect(service.resume(pid, alice, chat.id, complete)).rejects.toMatchObject({
+			reason: 'schema_mismatch',
+		});
+		expect(complete).not.toHaveBeenCalled();
+		expect(await (await bucket.get(key))!.text()).toBe(stored);
+	});
 });

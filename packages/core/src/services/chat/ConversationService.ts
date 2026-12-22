@@ -31,11 +31,13 @@ import {
 	StoredConversationSchema,
 	conversationRecordLength,
 	conversationTextLength,
+	isPinnedRepository,
 	messageText,
 	summarizeConversation,
 } from './schema';
 import type {
 	ChatRepository,
+	ChatRepositorySelection,
 	ChatRating,
 	ChatSkillPin,
 	FeedbackTarget,
@@ -112,9 +114,7 @@ const FAILED_MESSAGE =
 	'The response stopped before it finished. Review tool activity and continue the saved task.';
 
 interface ResumeOptions {
-	authorizeRepositories?: (
-		pins: NonNullable<ConversationSelections['repositories']>,
-	) => Promise<void>;
+	authorizeRepositories?: (pins: readonly ChatRepositorySelection[]) => Promise<void>;
 	selections?: ConversationSelections;
 	acknowledgeUncertain?: boolean;
 	readOnlyToolNames?: ReadonlySet<string>;
@@ -725,7 +725,7 @@ export class ConversationService {
 			(options.resume
 				? savedSelections?.repositories?.filter(
 						(pin) =>
-							!('paths' in pin) ||
+							!isPinnedRepository(pin) ||
 							previous.repositories?.some((current) => sameRepositoryPin(current, pin)),
 					)
 				: previous.repositories);

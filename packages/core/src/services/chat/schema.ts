@@ -222,6 +222,21 @@ export const ChatRepositorySchema = z.strictObject({
 });
 export type ChatRepository = z.infer<typeof ChatRepositorySchema>;
 
+// An omitted paths field is a legacy reference. Defaulting it to [] would grant whole-tree scope.
+const SavedRepositorySchema = z
+	.strictObject({
+		repository: z.string(),
+		ref: z.string(),
+		paths: ChatRepositorySchema.shape.paths.optional(),
+	})
+	.refine((item) => item.paths === undefined || ChatRepositorySchema.safeParse(item).success);
+
+export type ChatRepositorySelection = z.infer<typeof SavedRepositorySchema>;
+
+export function isPinnedRepository(item: ChatRepositorySelection): item is ChatRepository {
+	return item.paths !== undefined;
+}
+
 export const MAX_EXCLUDED_MCP_SERVERS = 2 * MAX_INTEGRATIONS_PER_SCOPE;
 export const McpServerIdSchema = z.string().regex(IntegrationId.regex);
 export const ConversationSchema = z.object({
@@ -287,12 +302,7 @@ export const ConversationSelectionsSchema = z.object({
 		)
 		.readonly()
 		.optional(),
-	repositories: z
-		.array(
-			z.union([ChatRepositorySchema, z.strictObject({ repository: z.string(), ref: z.string() })]),
-		)
-		.readonly()
-		.optional(),
+	repositories: z.array(SavedRepositorySchema).readonly().optional(),
 });
 export type ConversationSelections = z.infer<typeof ConversationSelectionsSchema>;
 
