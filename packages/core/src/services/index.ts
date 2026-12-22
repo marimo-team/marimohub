@@ -154,6 +154,7 @@ export type {
 	StoredProjectAlertDestination,
 	UpdateProjectAlertDestinationInput,
 } from './notifications/ProjectAlertStore';
+export { IntegrationInventoryService } from './integrations/IntegrationInventoryService';
 export { AesGcmSecretCodec } from './secrets/AesGcmSecretCodec';
 export type { AesGcmSecretCodecOptions } from './secrets/AesGcmSecretCodec';
 export {

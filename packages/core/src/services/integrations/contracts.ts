@@ -1,3 +1,4 @@
+import type { PromiseMemo } from '../../cache';
 import type { IntegrationSkill } from './agentSkill';
 import type { traceDestination } from './kinds/chatTraces';
 import type { z } from 'zod';
@@ -59,6 +60,10 @@ export interface IntegrationTestOptions {
 }
 
 export interface IntegrationListOptions {
+	/** Share the inherited summaries across projects within one inventory request. */
+	readMemo?: PromiseMemo;
+	/** Charge the full scope before fetching any heads, including missing or staged ones. */
+	reserveHeads?: (count: number) => void;
 	/** Per-scope directory budget (1–500), including staged, deleted and headless instances.
 	 * Exceeding it throws ResourceExhaustedError before reading instance heads. */
 	maxHeads?: number;

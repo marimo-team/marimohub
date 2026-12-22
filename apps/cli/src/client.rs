@@ -903,6 +903,17 @@ pub fn execute(
         .or(generated_key.as_deref());
     let headers = request_headers(operation, matches, if_match.as_deref(), idempotency_key);
 
+    let partial_inventory = |envelope: &Value| {
+        operation.id == "integrations.inventory.list"
+            && envelope
+                .pointer("/data/coverage/partial")
+                .and_then(Value::as_bool)
+                == Some(true)
+    };
+    let warn_partial = || {
+        eprintln!("warning: partial coverage of the connection inventory. Use --project-id to scan a single project.");
+    };
+
     if operation.paginated && matches.get_flag("all") {
         if runtime.raw_envelope {
             return Err(Error::Usage(
@@ -912,11 +923,13 @@ pub fn execute(
         let mut cursor: Option<String> = None;
         let mut seen_cursors = HashSet::new();
         let mut items = Vec::new();
+        let mut partial = false;
         let progress = pagination_spinner();
         loop {
             let url = build_url(runtime, operation, matches, cursor.as_deref())?;
             let response = send(&agent, runtime, operation, &url, &headers, body.as_deref())?;
             let envelope = ensure_success(&response)?;
+            partial |= partial_inventory(&envelope);
             let data = envelope
                 .get("data")
                 .ok_or_else(|| Error::Http("response envelope has no data".into()))?;
@@ -939,6 +952,9 @@ pub fn execute(
             }
         }
         progress.finish_and_clear();
+        if partial {
+            warn_partial();
+        }
         return write_json(&Value::Array(items), runtime.output);
     }
 
@@ -950,6 +966,9 @@ pub fn execute(
         return normalize_stdout_result(writer.write_all(&response.body).map_err(Error::from));
     }
     let envelope = ensure_success(&response)?;
+    if partial_inventory(&envelope) {
+        warn_partial();
+    }
     let value = if runtime.raw_envelope {
         &envelope
     } else {

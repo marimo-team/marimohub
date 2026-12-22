@@ -46,6 +46,26 @@ Disabling or deleting an integration removes its contributions from subsequent l
 A disabled project integration also blocks an organization integration with the same name.
 Deleting that project integration restores inheritance from the organization.
 
+## Connection inventory
+
+`GET /api/v1/integrations/inventory` lists summaries without resolving secrets
+or contacting providers. Each page rechecks `integration.read` and token scope.
+Tokens can list connections without `project.read`.
+
+Organization connections appear once. Each entry in `projects` marks whether a
+local connection overrides it (`shadowed: true`). Local connections remain
+separate even when names match. Use `project_id` for navigation. The display
+name `project_name` is limited to 256 UTF-8 bytes including a trailing `…` when shortened.
+
+Pass `next_cursor` as `cursor` for the next page. Each request scans up to 128
+candidate projects and lists up to 32 authorized projects. The scan has five
+seconds and 1,000 integration head reads across all scopes, with a limit of
+500 directories per scope. The organization scope counts once.
+
+If `coverage.partial` is true, some projects could not be fully scanned.
+Only completed projects contribute to `items`, `total` and `facets.kinds`.
+Counts span all pages of the current scan. Use `?project_id=<id>` to narrow it.
+
 ## Browse data
 
 `MARIMOHUB_DATA_BROWSER=metadata` is the default: the Data page and browse API

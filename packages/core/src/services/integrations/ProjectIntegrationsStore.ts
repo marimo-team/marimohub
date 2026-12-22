@@ -5,7 +5,7 @@ import { hasInheritedSettings } from '../../ports/integrations';
 import { resolveAgentContext } from './agentContext';
 import type { AgentContextSource } from './agentContext';
 import { changedConfigPaths } from './reconciliation';
-import { BoundedLruMap } from '../../cache';
+import { BoundedLruMap, PromiseMemo } from '../../cache';
 import {
 	PreconditionFailedError,
 	ForbiddenError,
@@ -230,6 +230,8 @@ function projectScope(projectId: ProjectId): IntegrationScope {
 		where: 'in this project',
 	};
 }
+
+const orgSummaryReads = PromiseMemo.namespace<IntegrationEntry[] | ResourceExhaustedError>();
 
 const ORG_SCOPE: IntegrationScope = {
 	integration: paths.orgIntegration,
@@ -485,18 +487,12 @@ class ScopedIntegrationsStore {
 		};
 	}
 
-	async list(scope: IntegrationScope): Promise<IntegrationEntry[]> {
-		const heads = await this.listHeads(scope);
-		const entries = await this.toEntries(scope, heads);
-		return entries.sort((a, b) => a.name.localeCompare(b.name));
-	}
-
-	/** List projections, plus the non-secret `ambient_env` switch for kinds that have one. */
-	toEntries(
+	async summaries(
 		scope: IntegrationScope,
-		heads: IntegrationRecord[],
-		signal?: AbortSignal,
+		options?: IntegrationListOptions,
 	): Promise<IntegrationEntry[]> {
+		const heads = await this.listHeads(scope, options);
+		const signal = options?.signal;
 		return mapWithConcurrency(heads, BUCKET_SCAN_CONCURRENCY, async (head) => {
 			signal?.throwIfAborted();
 			const ambientEnv = await this.ambientEnvOf(scope, head);
@@ -2177,6 +2173,7 @@ class ScopedIntegrationsStore {
 			}
 		}
 
+		options?.reserveHeads?.(instanceDirs.length);
 		const heads = await mapWithConcurrency(instanceDirs, BUCKET_SCAN_CONCURRENCY, async (dir) => {
 			options?.signal?.throwIfAborted();
 			const body = await this.bucket.get(`${dir}integration.json`);
@@ -2699,15 +2696,8 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 
 	async list(projectId: ProjectId, options?: IntegrationListOptions): Promise<IntegrationEntry[]> {
 		const scope = projectScope(projectId);
-		const [project, org] = await Promise.all([
-			this.store.listHeads(scope, options),
-			this.store.listHeads(ORG_SCOPE, options),
-		]);
-		const projectNames = new Set(project.map((h) => h.name));
-		const [projectEntries, orgEntries] = await Promise.all([
-			this.store.toEntries(scope, project, options?.signal),
-			this.store.toEntries(ORG_SCOPE, org, options?.signal),
-		]);
+		const [projectEntries, orgEntries] = await this.projectAndOrgSummaries(scope, options);
+		const projectNames = new Set(projectEntries.map((entry) => entry.name));
 		return [
 			...projectEntries,
 			...orgEntries.map((entry) => ({
@@ -2718,6 +2708,27 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 			(a, b) =>
 				a.name.localeCompare(b.name) || (a.scope === b.scope ? 0 : a.scope === 'org' ? 1 : -1),
 		);
+	}
+
+	private async projectAndOrgSummaries(scope: IntegrationScope, options?: IntegrationListOptions) {
+		if (!options?.readMemo) {
+			return Promise.all([
+				this.store.summaries(scope, options),
+				this.store.summaries(ORG_SCOPE, options),
+			]);
+		}
+
+		// PromiseMemo retries rejected reads. An exhausted org budget applies to the whole scan.
+		const org = await orgSummaryReads(options.readMemo).read([this, options.maxHeads], async () => {
+			try {
+				return await this.store.summaries(ORG_SCOPE, options);
+			} catch (error) {
+				if (error instanceof ResourceExhaustedError) return error;
+				throw error;
+			}
+		});
+		if (org instanceof ResourceExhaustedError) throw org;
+		return [await this.store.summaries(scope, options), org] as const;
 	}
 
 	get(projectId: ProjectId, id: IntegrationId): Promise<IntegrationDetail> {
@@ -3106,8 +3117,9 @@ export class OrgIntegrationsStore implements OrgIntegrationsService {
 		return this.store.secretSources();
 	}
 
-	list(): Promise<IntegrationEntry[]> {
-		return this.store.list(ORG_SCOPE);
+	async list(): Promise<IntegrationEntry[]> {
+		const entries = await this.store.summaries(ORG_SCOPE);
+		return entries.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
 	get(id: IntegrationId): Promise<IntegrationDetail> {
