@@ -1,11 +1,16 @@
 import {
-	ConflictError,
+	BUCKET_SCAN_CONCURRENCY,
+	mapWithConcurrency,
+	NotFoundError,
 	ResourceExhaustedError,
 	UnavailableError,
 	ValidationError,
 	withDeadline,
 } from '@marimo-hub/core';
+import type { SearchResponse } from '@marimo-hub/core/search';
 import { z } from 'zod';
+import { assertProjectActionOn, authorizeNotebookMeta } from '../shared';
+import { searchWorkspace } from '../search/operations';
 import * as browse from './browse';
 import type { IntegrationBrowseContext } from './browse';
 import { boundedData, DATA_MAX_BYTES, dataBytes } from './bounds';
@@ -140,29 +145,97 @@ export async function searchIntegrationTables(
 		else throw error;
 	}
 	// Recheck outside the traversal deadline so a timeout cannot release revoked data.
-	if (stateToken !== undefined) {
-		const current = await withDeadline(
-			(signal) => browse.authorizeCatalogBrowse({ ...target, signal }),
-			{
-				timeoutMs: 1000,
-				signal: target.signal,
-				timeoutError: () => new UnavailableError('Could not confirm table search access.'),
-			},
-		);
-		if (current !== stateToken) throw new ConflictError('The connection changed. Search again.');
+	const finalToken = stateToken;
+	if (finalToken !== undefined) {
+		await withDeadline((signal) => browse.confirmCatalogAccess({ ...target, signal }, finalToken), {
+			timeoutMs: 1000,
+			signal: target.signal,
+			timeoutError: () => new UnavailableError('Could not confirm table search access.'),
+		});
 	}
 	return boundedData(output());
 }
 
+export async function findNotebooksUsingTable(
+	target: IntegrationBrowseContext,
+	input: { namespace: string[]; table: string; limit: number },
+) {
+	if (!target.deps.search) throw new NotFoundError('Search is not enabled');
+	const stateToken = await browse.authorizeCatalogBrowse(target);
+	await browse.getIntegrationTableSchema(
+		{ ...target, authorizedCatalog: { stateToken, budget: 'browse' } },
+		input,
+	);
+	target.signal?.throwIfAborted();
+	const data = await searchWorkspace(
+		target.deps,
+		target.user,
+		{ project_id: target.pid, q: input.table, kinds: ['code'], limit: input.limit },
+		target.signal,
+	);
+	const result = boundedReferences(data);
+	const metadata = await mapWithConcurrency(
+		result.items,
+		BUCKET_SCAN_CONCURRENCY,
+		async (hit) => {
+			if (hit.project_id !== target.pid || hit.resource.type !== 'notebook') return null;
+			return target.deps.services.notebooks
+				.getNotebookMeta(target.pid, hit.resource.notebook_id, { consistency: 'validated' })
+				.catch(skipMissingNotebook);
+		},
+		{ signal: target.signal },
+	);
+
+	// Clearance can change while notebook metadata is loading.
+	const { deps, project } = await browse.confirmCatalogAccess(target, stateToken);
+	if (result.items.length > 0)
+		await assertProjectActionOn(project, target.user, 'project.read', deps);
+	const visible = await mapWithConcurrency(
+		metadata,
+		BUCKET_SCAN_CONCURRENCY,
+		async (meta) => {
+			if (!meta) return false;
+			return authorizeNotebookMeta(deps, project, meta, target.user, 'project.read')
+				.then(() => true)
+				.catch(skipMissingNotebook);
+		},
+		{ signal: target.signal },
+	);
+	target.signal?.throwIfAborted();
+	result.items = result.items.filter((_, i) => visible[i]);
+	result.partial ||= result.items.length < data.items.length;
+	return boundedData(result);
+}
+
+function skipMissingNotebook(error: unknown) {
+	if (error instanceof NotFoundError) return null;
+	throw error;
+}
+
+function boundedReferences(data: SearchResponse) {
+	const result = {
+		...data,
+		items: [] as typeof data.items,
+		integration_binding: 'unverified' as const,
+	};
+	let bytes = dataBytes(result);
+	for (const hit of data.items) {
+		bytes += dataBytes(hit) + (result.items.length > 0 ? 1 : 0);
+		if (bytes > DATA_MAX_BYTES) break;
+		result.items.push(hit);
+	}
+	return result;
+}
+
+const PROFILE_COLUMN_LIMIT = 50;
+export const TableProfileBody = browse.TablePreviewBody.omit({ limit: true }).extend({
+	sample_rows: browse.PreviewRowLimit,
+	columns: z.array(z.string()).min(1).max(PROFILE_COLUMN_LIMIT).optional(),
+});
+
 export async function profileIntegrationTable(
 	target: IntegrationBrowseContext,
-	input: {
-		namespace: string[];
-		table: string;
-		sample_rows: number;
-		columns?: string[];
-		allow_warehouse_cost?: boolean;
-	},
+	input: z.infer<typeof TableProfileBody>,
 ) {
 	const sample = await browse.previewIntegrationTable(target, {
 		...input,
@@ -175,7 +248,7 @@ export async function profileIntegrationTable(
 	const indices = sample.columns
 		.map((name, index) => ({ name, index }))
 		.filter(({ name }) => !input.columns || input.columns.includes(name));
-	const columns = indices.slice(0, 50).map(({ name, index }) => {
+	const columns = indices.slice(0, PROFILE_COLUMN_LIMIT).map(({ name, index }) => {
 		let nulls = 0;
 		let unsupported = 0;
 		const distinct = new Set<string>();

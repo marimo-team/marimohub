@@ -156,7 +156,7 @@ describe('bounded table discovery failures', () => {
 			.mockResolvedValueOnce({ items: ['orders'], next_cursor: 'next' })
 			.mockImplementationOnce(() => {
 				secondPage.resolve();
-				vi.spyOn(browse, 'authorizeCatalogBrowse').mockImplementationOnce(
+				vi.spyOn(browse, 'confirmCatalogAccess').mockImplementationOnce(
 					() => new Promise(() => {}),
 				);
 				return new Promise(() => {});

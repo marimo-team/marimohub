@@ -199,6 +199,10 @@ function withTimeout(signal: AbortSignal, timeout: number): AbortSignal {
 	return controller.signal;
 }
 
+// Node can collect the original Request's signal through AbortSignal.any's weak
+// references. Keep it alive for as long as fetch holds the timed signal.
+const sourceSignals = new WeakMap<AbortSignal, AbortSignal>();
+
 const timeoutMiddleware: Middleware = {
 	onRequest({ request }) {
 		const requestedTimeout = (request as RequestWithTimeout).timeout;
@@ -208,9 +212,11 @@ const timeoutMiddleware: Middleware = {
 			requestedTimeout > 0
 				? requestedTimeout
 				: DEFAULT_TIMEOUT_MS;
-		return new Request(request, {
+		const timed = new Request(request, {
 			signal: withTimeout(request.signal, timeout),
 		});
+		sourceSignals.set(timed.signal, request.signal);
+		return timed;
 	},
 };
 

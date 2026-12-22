@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { UserId } from '../../../ids';
+import { DataPreviewService } from './DataPreviewService';
 import type { IntegrationId, SessionId } from '../../../ids';
 import type { ExecResult } from '../../../ports/sandbox';
 import { fakeComputeFrom, makeFakeSandbox } from '../../../testing/fakes';
@@ -30,6 +32,48 @@ const options = {
 };
 
 describe('SandboxDataPreview', () => {
+	it.each(['credentials', 'startup', 'prepare', 'execute'])(
+		'cancels during %s and releases admission after cleanup',
+		async (phase) => {
+			const { instance, calls } = makeFakeSandbox();
+			const user = UserId.parse('preview-user');
+			const started = Promise.withResolvers<void>();
+			const stall = () => {
+				started.resolve();
+				return new Promise<never>(() => {});
+			};
+			instance.ready = phase === 'startup' ? stall : async () => {};
+			if (phase === 'prepare') instance.writeFiles = stall;
+			instance.exec = vi.fn(stall);
+			const sandbox = new SandboxDataPreview(fakeComputeFrom(instance), options);
+			const service = new DataPreviewService({
+				sandbox,
+				maxConcurrent: 1,
+				maxConcurrentPerUser: 1,
+			});
+			const controller = new AbortController();
+			const python = phase === 'credentials' ? { ...program, credentialVars: stall } : program;
+			const pending = service.preview(user, { python }, controller.signal);
+			await started.promise;
+			controller.abort();
+			await expect(pending).rejects.toBe(controller.signal.reason);
+			expect(calls.destroy).toBe(phase === 'credentials' ? 0 : 1);
+			expect(instance.exec).toHaveBeenCalledTimes(phase === 'execute' ? 1 : 0);
+
+			instance.ready = async () => {};
+			instance.writeFiles = async () => {};
+			instance.exec = async () => ({
+				success: true,
+				stdout: '{"columns":["id"],"rows":[[1]]}',
+				stderr: '',
+			});
+			await expect(service.preview(user, { python: program })).resolves.toMatchObject({
+				rows: [[1]],
+			});
+			await service.close();
+		},
+	);
+
 	it('is available immediately without allocating a sandbox', async () => {
 		const { instance, calls } = makeFakeSandbox();
 		const create = vi.fn(() => instance);

@@ -741,6 +741,59 @@ describe('DuckDBWasmDataPreview', () => {
 		expect(serialized).not.toContain('private_table');
 	});
 
+	it.each(['factory', 'initialize', 'execute', 'health check'])(
+		'recycles a runtime cancelled during %s and frees its slot',
+		async (phase) => {
+			const started = Promise.withResolvers<void>();
+			const stall = () => {
+				started.resolve();
+				return new Promise<never>(() => {});
+			};
+			const pendingFactory = Promise.withResolvers<DuckDBWasmRuntime>();
+			const instance = runtime();
+			const replacement = runtime();
+			const factory = vi.fn(async () => replacement);
+			const preview = new DuckDBWasmDataPreview(factory, options);
+			const program = { setup: [], query: { text: 'SELECT 1' } };
+			if (phase === 'initialize' || phase === 'factory') {
+				const warm = runtime({
+					execute: async () => {
+						throw new Error('Recycle');
+					},
+				});
+				factory.mockResolvedValueOnce(warm).mockImplementationOnce(async () => {
+					if (phase === 'initialize') return instance;
+					started.resolve();
+					return pendingFactory.promise;
+				});
+				instance.initialize = vi.fn(stall);
+				await preview.check();
+				await expect(preview.preview(program)).rejects.toThrow('could not preview');
+			} else {
+				factory.mockResolvedValueOnce(instance);
+				await preview.check();
+				if (phase === 'execute') instance.execute = vi.fn(stall);
+				else instance.ping = stall;
+			}
+			const controller = new AbortController();
+			const pending = preview.preview(program, controller.signal);
+			await started.promise;
+			controller.abort();
+			await expect(pending).rejects.toBe(controller.signal.reason);
+			if (phase === 'factory') {
+				pendingFactory.resolve(instance);
+				await vi.waitFor(() => expect(instance.close).toHaveBeenCalledOnce());
+				expect(instance.initialize).not.toHaveBeenCalled();
+			}
+			expect(instance.close).toHaveBeenCalledOnce();
+			if (phase === 'execute')
+				expect(vi.mocked(instance.execute).mock.calls[0][1]?.aborted).toBe(true);
+			await expect(preview.preview(program)).resolves.toMatchObject({ rows: [[1]] });
+			expect(replacement.execute).toHaveBeenCalledOnce();
+			await preview.close();
+		},
+	);
+
 	it('aborts active work and closes its runtime during shutdown', async () => {
 		let finish: ((value: { columns: string[]; rows: number[][] }) => void) | undefined;
 		let signal: AbortSignal | undefined;

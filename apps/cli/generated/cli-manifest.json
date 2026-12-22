@@ -1644,6 +1644,62 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integrations.project.browse.notebooks",
+			"command": ["integrations", "project", "browse", "notebooks"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/notebooks",
+			"summary": "Find possible table references in indexed notebook code (editor or above)",
+			"description": "Searches accessible notebooks in this project by table name without reading rows. Matches may refer to other connections or namespaces.",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "limit",
+					"cli_name": "limit",
+					"in": "query",
+					"required": false,
+					"value_type": "integer",
+					"repeatable": false
+				},
+				{
+					"name": "namespace",
+					"cli_name": "namespace",
+					"in": "query",
+					"required": true,
+					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "table",
+					"cli_name": "table",
+					"in": "query",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.project.browse.object-buckets",
 			"command": ["integrations", "project", "browse", "object-buckets"],
 			"method": "GET",
@@ -2095,6 +2151,78 @@
 						"name": "version_id",
 						"cli_name": "version-id",
 						"required": false,
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "integrations.project.browse.profile",
+			"command": ["integrations", "project", "browse", "profile"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/profile",
+			"summary": "Profile a bounded preview sample in full mode (editor or above)",
+			"description": "Counts apply only to the sampled rows. Distinct counts exclude nulls and unsupported values such as nested objects and arrays.",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "allow_warehouse_cost",
+						"cli_name": "allow-warehouse-cost",
+						"required": false,
+						"description": "Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call.",
+						"value_type": "boolean",
+						"repeatable": false
+					},
+					{
+						"name": "columns",
+						"cli_name": "columns",
+						"required": false,
+						"value_type": "string",
+						"repeatable": true
+					},
+					{
+						"name": "namespace",
+						"cli_name": "namespace",
+						"required": true,
+						"value_type": "string",
+						"repeatable": true
+					},
+					{
+						"name": "sample_rows",
+						"cli_name": "sample-rows",
+						"required": false,
+						"value_type": "integer",
+						"repeatable": false
+					},
+					{
+						"name": "table",
+						"cli_name": "table",
+						"required": true,
 						"value_type": "string",
 						"repeatable": false
 					}

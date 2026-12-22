@@ -67,7 +67,7 @@ describe('MCP data tools', () => {
 			},
 		});
 		expect(search).toHaveBeenCalledOnce();
-		expect(reply).toMatchObject({ isError: true, structuredContent: { code: 'VALIDATION_ERROR' } });
+		expect(reply.structuredContent).toMatchObject({ items: [], partial: true, coverage: [] });
 	});
 
 	it('profiles bounded samples without returning cell values', async () => {

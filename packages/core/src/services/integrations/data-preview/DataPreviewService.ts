@@ -72,9 +72,16 @@ export class DataPreviewService extends DrainableService {
 		}
 	}
 
-	async preview(userId: UserId, programs: PreviewPrograms): Promise<TablePreview> {
+	async preview(
+		userId: UserId,
+		programs: PreviewPrograms,
+		signal?: AbortSignal,
+	): Promise<TablePreview> {
+		signal?.throwIfAborted();
 		if (this.closed) throw new UnavailableError('The data-preview service is closed.');
-		return this.track(this.admission.run(userId, () => this.executeAvailableProgram(programs)));
+		return this.track(
+			this.admission.run(userId, () => this.executeAvailableProgram(programs, signal)),
+		);
 	}
 
 	close(): Promise<void> {
@@ -87,14 +94,17 @@ export class DataPreviewService extends DrainableService {
 		await Promise.allSettled([duckdbClosing, this.options.sandbox?.close()]);
 	}
 
-	private async executeAvailableProgram(programs: PreviewPrograms): Promise<TablePreview> {
+	private async executeAvailableProgram(
+		programs: PreviewPrograms,
+		signal?: AbortSignal,
+	): Promise<TablePreview> {
 		if (programs.duckdbWasm && this.options.duckdbWasm?.supports(programs.duckdbWasm)) {
 			this.metrics.increment('data_preview.selected', 1, { executor: 'duckdb_wasm' });
-			return this.options.duckdbWasm.preview(programs.duckdbWasm);
+			return this.options.duckdbWasm.preview(programs.duckdbWasm, signal);
 		}
 		if (programs.python && this.options.sandbox?.available()) {
 			this.metrics.increment('data_preview.selected', 1, { executor: 'sandbox' });
-			return this.options.sandbox.preview(programs.python);
+			return this.options.sandbox.preview(programs.python, signal);
 		}
 		throw new ValidationError('This integration does not support row preview on this deployment.');
 	}

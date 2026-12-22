@@ -101,6 +101,18 @@ export const sparkEntry: IntegrationEntry = {
 
 const SNIPPET = 'from pyiceberg.catalog import load_catalog\n\ncatalog = load_catalog("lake")';
 
+export const ordersUrl = `/projects/${PID}/data/${IID}?ns=main%1Fsales&table=orders`;
+export const databricks = {
+	kind: {
+		...objectKind,
+		kind: 'databricks',
+		title: 'Databricks SQL',
+		browse_surfaces: ['tables' as const],
+	},
+	entry: { ...lakeEntry, kind: 'databricks' },
+	capability: { metadata: true, preview: true },
+};
+
 function ok(data: unknown) {
 	return Response.json({ success: true, data });
 }
@@ -140,6 +152,9 @@ function makeFetch({
 	namespacesDown = false,
 	catalogResponse,
 	tableSearchResponse,
+	profileResponse,
+	previewResponse,
+	codeSearch = false,
 	integrationsGate,
 	kindsResponse,
 	connectionResponse,
@@ -195,7 +210,10 @@ function makeFetch({
 	integrationsGate?: () => Promise<void> | undefined;
 	kindsResponse?: () => Response | undefined;
 	connectionResponse?: () => Response | undefined;
-	catalogResponse?: (url: URL) => Response | undefined;
+	catalogResponse?: (url: URL) => Response | Promise<Response> | undefined;
+	profileResponse?: () => Response | Promise<Response>;
+	previewResponse?: () => Response;
+	codeSearch?: boolean;
 	tableSearchResponse?: (url: URL, signal?: AbortSignal | null) => Response | Promise<Response>;
 	notebookRequirements?: (url: URL) => string[] | undefined | Promise<string[]>;
 	kind?: IntegrationKind;
@@ -254,14 +272,22 @@ function makeFetch({
 			if (objectFailures.preview) return failed(objectFailures.preview);
 			return ok(objectPreview);
 		}
+		if (method === 'POST' && url.endsWith('/browse/profile'))
+			return profileResponse?.() ?? failed('Unexpected profile');
 		if (method === 'POST' && url.endsWith('/browse/preview')) {
-			return ok({ columns: ['id', 'status'], rows: [[1, 'paid']] });
+			return previewResponse?.() ?? ok({ columns: ['id', 'status'], rows: [[1, 'paid']] });
 		}
 		if (method !== 'GET') throw new Error(`unexpected ${method} ${url}`);
 		const target = new URL(url, 'http://test');
 		if (url.includes('/api/v1/capabilities')) {
 			return ok({
-				data_browser: { available, preview: false, query: queryEnabled, ai_query: aiQueryEnabled },
+				search: { available: codeSearch, kinds: codeSearch ? ['code'] : [], semantic: false },
+				data_browser: {
+					available,
+					preview: capability.preview,
+					query: queryEnabled,
+					ai_query: aiQueryEnabled,
+				},
 			});
 		}
 		if (url.includes('/api/v1/integrations/kinds')) {
@@ -341,6 +367,8 @@ function makeFetch({
 				? ok({ items: [['sales']], next_cursor: null })
 				: ok({ items: [], next_cursor: null });
 		}
+		if (target.pathname.endsWith('/browse/notebooks'))
+			return catalogResponse?.(target) ?? failed('Unexpected notebook search');
 		if (target.pathname.endsWith('/browse/tables/search')) {
 			return tableSearchResponse?.(target, init?.signal) ?? failed('Unexpected search');
 		}

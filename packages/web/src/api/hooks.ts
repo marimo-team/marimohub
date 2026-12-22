@@ -1,6 +1,8 @@
+import type { TableSelection } from '@/lib/integrationBrowse';
 import { NAMESPACE_JOINER } from '@/lib/integrationBrowse';
 import { DEPLOYMENT_SKILL_OWNER, isSkillList } from '@/lib/agentSkills';
 import { asRecord } from '@marimo-hub/core/validation';
+import type { TableRequest } from './tableSearch';
 import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
 import { retrySessionAdmission } from './sessionRetry';
@@ -1213,10 +1215,11 @@ export async function refreshBrowseQueries(queryClient: QueryClient): Promise<vo
 	const freshRound: typeof active = [];
 	const overflow: typeof active = [];
 	for (const query of active) {
-		// Capability lookups never carry `fresh` (that route is uncached
-		// server-side), so charging them would waste budget slots on requests
-		// that spend nothing — they just ride the plain round below.
-		if (browseKeys.isCapability(query.queryKey)) {
+		// Neither operation spends the fresh metadata budget. Drop snippets
+		// immediately, even if the new visibility check stalls or fails.
+		const notebooks = browseKeys.isTableNotebooks(query.queryKey);
+		if (notebooks || browseKeys.isCapability(query.queryKey)) {
+			if (notebooks) query.reset();
 			overflow.push(query);
 			continue;
 		}
@@ -1407,22 +1410,37 @@ function useAbortableBrowseMutation<TInput, TData>(
 	);
 }
 
-export function useBrowseTablePreview(projectId: string, integrationId: string) {
+export type TableSampleInput = TableSelection & { allow_warehouse_cost?: boolean };
+
+export function useTableSample<TInput, TData>(
+	identityKey: string,
+	load: (input: TInput, signal: AbortSignal) => Promise<TData>,
+	checkAccess?: TableRequest,
+) {
 	return useAbortableBrowseMutation(
-		(
-			input: { namespace: string[]; table: string; limit?: number; allow_warehouse_cost?: boolean },
-			signal,
-		) =>
+		checkAccess ? (input: TInput, signal) => checkAccess(signal, load(input, signal)) : load,
+		identityKey,
+		// A paused mutation could start billable compute on reconnect.
+		'always',
+	);
+}
+
+export function useBrowseTablePreview(
+	projectId: string,
+	integrationId: string,
+	checkAccess?: TableRequest,
+) {
+	return useTableSample(
+		`${projectId}\0${integrationId}`,
+		(body: TableSampleInput & { limit?: number }, signal) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/integrations/{iid}/browse/preview', {
 					params: { path: browsePath(projectId, integrationId) },
-					body: input,
+					body,
 					signal,
 				}),
 			),
-		`${projectId}\0${integrationId}`,
-		// Fail offline immediately. Replaying a paused preview can start billable compute.
-		'always',
+		checkAccess,
 	);
 }
 

@@ -1,7 +1,8 @@
 import { capabilityAction, integrationCapabilities } from './capabilities';
-import { deploymentState } from '../requestMemo';
+import { deploymentState, withRequestMemo } from '../requestMemo';
 import {
 	BoundedLruMap,
+	ConflictError,
 	ForbiddenError,
 	LazyMap,
 	MAX_DATA_QUERY_SQL_BYTES,
@@ -58,6 +59,13 @@ const NamespacePart = z
 		error: 'Namespace parts must not contain U+001F.',
 	});
 export const NamespaceParts = z.array(NamespacePart).min(1);
+export const TablePreviewBody = z.object({
+	namespace: NamespaceParts,
+	table: z.string().min(1),
+	limit: PreviewRowLimit,
+	allow_warehouse_cost: WarehouseCostConsent,
+});
+
 export const NamespaceValue = z
 	.string()
 	.min(1)
@@ -484,16 +492,41 @@ async function browseCatalogMetadata<K extends keyof BrowseResults>(
 	});
 }
 
-/** Asserts `integration.use` and catalog browsability; returns the cache state token. */
-export async function authorizeCatalogBrowse({
-	deps,
-	user,
-	pid,
-	iid,
-}: IntegrationBrowseContext): Promise<string> {
-	const { integrations } = requireDataBrowser(deps);
-	await assertProjectRole(deps.services.projects, pid, user, 'integration.use', deps);
-	return assertBrowsable(integrations, pid, iid);
+async function catalogAccess(
+	{ deps, user, pid, iid, signal }: IntegrationBrowseContext,
+	options: { preview?: boolean } = {},
+) {
+	signal?.throwIfAborted();
+	const { integrations, preview } = requireDataBrowser(deps);
+	const project = await assertProjectRole(
+		deps.services.projects,
+		pid,
+		user,
+		'integration.use',
+		deps,
+	);
+	if (options.preview && !preview)
+		throw new NotFoundError('Row preview is not enabled on this deployment');
+	const stateToken = await assertBrowsable(integrations, pid, iid, options);
+	signal?.throwIfAborted();
+	return { integrations, project, stateToken };
+}
+
+export async function authorizeCatalogBrowse(context: IntegrationBrowseContext): Promise<string> {
+	return (await catalogAccess(context)).stateToken;
+}
+
+export async function confirmCatalogAccess(
+	context: IntegrationBrowseContext,
+	stateToken: string,
+	options: { preview?: boolean } = {},
+) {
+	// Sampling and search can outlive the clearance resolved at dispatch.
+	const deps = withRequestMemo(context.deps);
+	const current = await catalogAccess({ ...context, deps }, options);
+	if (stateToken !== current.stateToken)
+		throw new ConflictError('The connection changed. Try again.');
+	return { deps, project: current.project };
 }
 
 async function authorizedObjectBrowse({ deps, user, pid, iid, signal }: IntegrationBrowseContext) {
@@ -564,21 +597,13 @@ export async function getIntegrationTableSchema(
 }
 
 export async function previewIntegrationTable(
-	{ deps, user, pid, iid, signal, request }: IntegrationBrowseContext,
-	input: { namespace: string[]; table: string; limit: number; allow_warehouse_cost?: boolean },
+	context: IntegrationBrowseContext,
+	input: z.infer<typeof TablePreviewBody>,
 ) {
+	const { deps, user, pid, iid, signal, request } = context;
 	const { namespace, table, limit } = input;
-	const { integrations, preview } = requireDataBrowser(deps);
-	const project = await assertProjectRole(
-		deps.services.projects,
-		pid,
-		user,
-		'integration.use',
-		deps,
-	);
+	const { integrations, project, stateToken } = await catalogAccess(context, { preview: true });
 	const wif = federationFor(project, deps.wif);
-	if (!preview) throw new NotFoundError('Row preview is not enabled on this deployment');
-	await assertBrowsable(integrations, pid, iid, { preview: true });
 	assertIntegrationBudget(deps, 'browse', user.id);
 	const sessionId = createSessionId();
 	const data = await integrations.browseTablePreview(
@@ -608,6 +633,7 @@ export async function previewIntegrationTable(
 			row_limit: limit,
 		}),
 	);
+	await confirmCatalogAccess(context, stateToken, { preview: true });
 	return data;
 }
 

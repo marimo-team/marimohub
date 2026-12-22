@@ -537,6 +537,24 @@ describe('Data browser routes', () => {
 		);
 	});
 
+	it('requires fresh Databricks warehouse consent for every profile', async () => {
+		const { manager, base, probe, deps } = await databricksApi();
+		const profile = `${base}/profile`;
+		const input = { namespace: ['main', 'sales'], table: 'orders' };
+		const approved = { ...input, allow_warehouse_cost: true };
+		await expectError(await manager('POST', profile, approved), 404);
+		deps.dataBrowser.preview = true;
+		await expectError(await manager('POST', profile, input), 422);
+		expect(probe.fetch).not.toHaveBeenCalled();
+		expect(await expectOk(await manager('POST', profile, approved))).toMatchObject({
+			rows_sampled: 1,
+			columns: [{ name: 'id', distinct_count: 1 }],
+		});
+		probe.fetch.mockClear();
+		await expectError(await manager('POST', profile, input), 422);
+		expect(probe.fetch).not.toHaveBeenCalled();
+	});
+
 	it('gates inherited Databricks previews on full mode and explicit warehouse cost consent', async () => {
 		const { manager, base, probe, deps, pid } = await databricksApi();
 		expect(await expectOk(await manager('GET', base))).toMatchObject({

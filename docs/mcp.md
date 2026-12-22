@@ -293,7 +293,7 @@ They run the same authorization checks and row, byte, and time limits as the RES
 | `run_query`                    | Run bounded read-only SQL.                                                                 |
 | `search_tables`                | Search table names and report incomplete coverage.                                         |
 | `profile_table`                | Count nulls and distinct primitive values in a sample.                                     |
-| `find_notebooks_using_table`   | Find indexed code candidates. Integration bindings remain unverified.                      |
+| `find_notebooks_using_table`   | Find possible references by table name in accessible project notebooks.                    |
 | `list_object_buckets`          | List accessible buckets or containers.                                                     |
 | `list_objects`                 | List objects and prefixes at one directory level.                                          |
 | `get_object_metadata`          | Read metadata, tags, and an available loading snippet.                                     |
@@ -333,7 +333,13 @@ Table search stops at 1,000 entries, 32 browse calls, or 6.5 seconds. It returns
 If coverage is incomplete, narrow the namespace.
 Table search allows 64 uncached pages per user per minute, separate from the browse budget.
 Cached pages do not count.
-Profiles cover at most 50 columns and are not whole-table estimates.
+
+`profile_table` requires full mode. Pass `columns` to select up to 50 names.
+Counts apply only to the preview sample. `find_notebooks_using_table` also works
+in metadata mode when notebook code search is enabled. Check `partial` and
+`coverage` for [possible references](./integrations.md#table-details). The 16 KiB
+limit can omit matches even when index coverage is complete.
+
 Previews also enforce [configured byte limits](./configuration.md#integrations). Unsupported object formats return a reason.
 Image previews return content type and size. Images are visible on the Data page.
 
