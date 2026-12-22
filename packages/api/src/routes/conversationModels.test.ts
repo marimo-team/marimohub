@@ -1,6 +1,6 @@
 import { MockLanguageModelV3 } from 'ai/test';
 import { expect, it, vi } from 'vitest';
-import { createInitializedBucket, createTestApi, expectOk } from '../testing';
+import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { chatAi, textStream } from '../testing/chat';
 import { defaultRegistry, OrgIntegrationsStore, ProjectIntegrationsStore } from '@marimo-hub/core';
 import { ACTOR } from '@marimo-hub/core/testing';
@@ -15,16 +15,15 @@ async function fixture(overrides: Partial<ApiDeps> = {}) {
 		modelId: 'fast',
 		doStream: async () => textStream('Fast answer'),
 	});
-	const languageModelFor = vi.fn(() => alternate);
+	const languageModelFor = vi.fn((id: string) => (id === 'fast' ? alternate : primary));
 	const bucket = await createInitializedBucket();
 	const options = { bucket, registry: defaultRegistry() };
 	const { request, deps } = createTestApi({
 		bucket,
 		deps: {
 			integrations: new ProjectIntegrationsStore(options),
-			...chatAi(primary, {
+			...chatAi(languageModelFor, {
 				allowedModels: ['fast', 'fast'],
-				languageModelFor,
 				maxTokens: 512,
 			}),
 			...overrides,
@@ -110,7 +109,7 @@ it('traces the actual stream model and falls back on an unlisted resume request'
 		'conversations.resume',
 	);
 	expect(conversation.model).toBe('configured-model');
-	expect(languageModelFor).toHaveBeenCalledExactlyOnceWith('fast');
+	expect(languageModelFor.mock.calls).toEqual([['fast'], ['configured-model']]);
 	for (const task of tasks) await task();
 	const calls = send.mock.calls.flatMap(([, batch]) =>
 		batch.children.filter((span) => span.operation === 'chat'),
@@ -132,8 +131,17 @@ it('keeps chat default-only without alternatives even on an unrestricted noteboo
 	ai.allowedModels = undefined;
 	expect((await list()).models).toBeUndefined();
 	expect((await send('fast')).model).toBeUndefined();
-	expect(languageModelFor).not.toHaveBeenCalled();
+	expect(languageModelFor).toHaveBeenCalledExactlyOnceWith('configured-model');
 	expect(primary.doStreamCalls).toHaveLength(1);
+});
+
+it('keeps chat unavailable when the proxy has no inference resolver or runtime', async () => {
+	const { ai, request, cid } = await fixture();
+	ai.languageModelFor = undefined;
+	await expectError(
+		await request('POST', `${cid}/messages`, { content: 'hello', model: 'fast' }),
+		404,
+	);
 });
 
 it('does not advertise or override models for custom runtimes', async () => {
@@ -175,6 +183,6 @@ it('falls back on an explicit off-list message even when the saved model is stil
 	const { send, primary, languageModelFor } = await fixture();
 	await send('fast');
 	expect((await send('unauthorized')).model).toBe('configured-model');
-	expect(languageModelFor).toHaveBeenCalledExactlyOnceWith('fast');
+	expect(languageModelFor.mock.calls).toEqual([['fast'], ['configured-model']]);
 	expect(primary.doStreamCalls).toHaveLength(1);
 });

@@ -108,10 +108,13 @@ describe('project_conversations MCP tool', () => {
 
 	it('lists model choices and applies overrides on send and resume', async () => {
 		const api = createTestApi({
-			deps: chatAi(chatModel(textStream('Default reply')), {
-				allowedModels: ['fast', 'fast'],
-				languageModelFor: () => chatModel(textStream('Fast reply', 'length')),
-			}),
+			deps: chatAi(
+				(id) =>
+					chatModel(
+						id === 'fast' ? textStream('Fast reply', 'length') : textStream('Default reply'),
+					),
+				{ allowedModels: ['fast', 'fast'] },
+			),
 		});
 		const project = await expectOk(
 			await api.request('POST', '/projects', { name: 'Sales', description: '' }),

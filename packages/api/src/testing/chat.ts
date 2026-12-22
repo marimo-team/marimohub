@@ -76,7 +76,7 @@ export function chatModel(...responses: LanguageModelV3StreamResult[]): MockLang
 
 /** Managed-AI deps with chat on, backed by the given model. */
 export function chatAi(
-	model: MockLanguageModelV3,
+	model: MockLanguageModelV3 | ((id: string) => MockLanguageModelV3),
 	overrides: Partial<NonNullable<ApiDeps['ai']>> = {},
 ): Pick<ApiDeps, 'ai'> {
 	return {
@@ -85,7 +85,7 @@ export function chatAi(
 			upstreamApiKey: 'provider-secret',
 			model: 'configured-model',
 			signingSecret: 'signing-secret',
-			languageModel: model,
+			languageModelFor: typeof model === 'function' ? model : () => model,
 			chat: { ...DEFAULT_CHAT_CONFIG, saveThrottleMs: 20 },
 			...overrides,
 		},

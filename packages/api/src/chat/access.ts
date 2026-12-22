@@ -20,7 +20,7 @@ export interface ConversationOperationContext {
 }
 
 export function chatAvailable(deps: Pick<ApiDeps, 'ai'>): boolean {
-	return Boolean(deps.ai?.chat && (deps.ai.chatRuntime || deps.ai.languageModel));
+	return Boolean(deps.ai?.chat && (deps.ai.chatRuntime || deps.ai.languageModelFor));
 }
 
 export function requireChat(deps: Pick<ApiDeps, 'ai'>): void {
