@@ -90,6 +90,7 @@ const AdminLayout = lazyRoute(async () => {
 const SearchPage = lazyRoute(() => import('@/components/Search/SearchPage'));
 const ChatPage = lazyRoute(() => import('@/components/Chat/ChatPage'));
 const AuditLogPage = lazyRoute(() => import('@/components/AuditLog/AuditLogPage'));
+const ConnectionsPage = lazyRoute(() => import('@/components/Connections/ConnectionsPage'));
 const DataBrowserPage = lazyRoute(() => import('@/components/DataBrowser/DataBrowserPage'));
 const AdminUsersPage = lazyRoute(() => import('@/components/Admin/AdminUsersPage'));
 const AdminSettingsPage = lazyRoute(() => import('@/components/Admin/AdminSettingsPage'));
@@ -240,6 +241,10 @@ function StandardLayout({ initialRoutes }: { initialRoutes: InitialRoutes }) {
 						<Route path={SEARCH_ROUTE} element={<SearchPage />} />
 						<Route path={PROJECT_SEARCH_ROUTE} element={<SearchPage />} />
 						<Route path="/apps" element={<AppsPage />} />
+						<Route
+							path="/connections"
+							element={user?.app_only ? <Navigate replace to="/apps" /> : <ConnectionsPage />}
+						/>
 						<Route
 							path="/projects"
 							element={

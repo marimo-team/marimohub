@@ -66,6 +66,7 @@ describe('QueryExecutionResults', () => {
 	it('preserves every statement result and switches the displayed table', async () => {
 		const user = setupUser();
 		render(<ResultsHarness />);
+		expect(screen.getByText('1 row')).toBeInTheDocument();
 
 		const firstTab = screen.getByRole('tab', { name: 'Statement 1, 1 row' });
 		const secondTab = screen.getByRole('tab', { name: 'Statement 2, 2 rows' });

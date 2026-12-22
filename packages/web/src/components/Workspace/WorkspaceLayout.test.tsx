@@ -294,10 +294,13 @@ describe('Workspace navigation', () => {
 			const { requests } = setup({ role });
 			await waitFor(() => expect(requests).toContain('/api/v1/projects/alpha'));
 			await screen.findByRole('button', { name: /Alpha/ });
-			expect(screen.queryByRole('link', { name: 'Data' })).not.toBeInTheDocument();
-			if (role === 'viewer')
+			if (role === 'viewer') {
 				expect(await screen.findByRole('link', { name: 'Jobs' })).toBeVisible();
-			else {
+				expect(screen.getByRole('link', { name: 'Data' })).toHaveAttribute(
+					'href',
+					'/projects/alpha/data',
+				);
+			} else {
 				expect(screen.queryByRole('navigation', { name: 'Project' })).not.toBeInTheDocument();
 				expect(
 					screen.queryByRole('navigation', { name: 'Project settings' }),

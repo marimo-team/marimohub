@@ -75,26 +75,35 @@ requires integrations and an integration probe that is not `off`. The default
 yields silently when integrations or the probe are off; an explicit `metadata`
 or `full` setting fails at startup instead.
 
-Editors and higher roles can use the Data page at `/projects/{pid}/data`.
-They do not need a notebook session. Project chat and the
-[MCP data discovery tools](./mcp.md#discover-data) offer the same browsing.
-The URL stores the selected integration, surface, item, and search scope.
-A shared link restores the same view.
+Choose **Data** in the project sidebar or **Browse data** on the project page.
+Select a connection to open `/projects/{pid}/data/{iid}`. Use **Integration settings**
+to return to **Integrations**, where you can also configure connections when
+browsing is off.
 
-For catalog integrations, the Data page lists namespaces, tables, and schemas.
-The schema view shows columns, partition fields, and available snapshot
-statistics. S3 and GCS use buckets, prefixes, and objects. Azure Blob uses
-containers, prefixes, and blobs.
+Viewers can read connection summaries. Editors and higher roles can browse
+without a notebook session. Disabled connections and shared connections
+overridden by the project show only a summary.
 
-For a selected table or object, **Open in Notebook** creates a notebook with
-the load code. Add the integration’s listed packages before running it.
+- **Connect** to databases such as Snowflake without selecting a table.
+  [Copy a connection function or start a notebook](#using-an-integration-in-a-notebook).
+  For a selected table or object, **Open in Notebook** includes the load code.
+  Install the listed packages before running it.
+- **Browse** catalog namespaces, tables, columns, partition fields, and snapshot
+  statistics. Choose **Browse objects** for S3 and GCS buckets or Azure Blob
+  containers.
+- **Preview** a selected table or object on request in full mode.
+- **SQL** lets managers and administrators [query eligible connections](#run-sql).
+  For Remote DuckDB (`duckdb_http`) and DuckLake, choose **Open SQL editor**
+  without selecting a table.
 
-Some databases also let you [start a notebook or copy a connection function](#using-an-integration-in-a-notebook)
-without selecting a table.
+Shared links restore the connection, view, item, and search scope allowed by
+the recipient’s permissions. Opening a link never runs SQL. Project chat and the
+[MCP data discovery tools](./mcp.md#discover-data) also support browsing.
 
-Catalog browsing is read-only. Object stores can opt into [uploads](./data-browser.md). Iceberg REST and ClickHouse use HTTP GET requests. Trino
-submits hub-generated `SHOW`, `DESCRIBE`, and bounded `SELECT` statements. All
-requests use the egress policy from `MARIMOHUB_INTEGRATIONS_PROBE`.
+Catalog browsing is read-only. Object stores can opt into [uploads](./data-browser.md).
+Iceberg REST and ClickHouse use HTTP GET requests. Trino submits hub-generated
+`SHOW`, `DESCRIBE`, and bounded `SELECT` statements. All requests use the
+egress policy from `MARIMOHUB_INTEGRATIONS_PROBE`.
 
 ### Check connection capabilities
 
@@ -1161,8 +1170,9 @@ endpoint and, for most of them, path-style addressing.
 
 #### Query an S3 file
 
-S3 opens in **Objects**. With Run SQL enabled, managers and administrators can
-choose **Open in SQL** or **Copy SQL** on a current CSV, TSV or Parquet file.
+Choose **Objects** on the S3 connection page. With Run SQL enabled, managers and
+administrators can choose **Open in SQL** or **Copy SQL** on a current CSV, TSV
+or Parquet file.
 In **Query**, choose **Browse S3 files** or type an exact path without listing
 access. Double apostrophes in paths. Wildcards and historical versions are unsupported.
 
@@ -1606,7 +1616,7 @@ your edits in the draft. Saving applies all edits to the integration together.
 ### Restore one skill
 
 Project managers can restore project skills. Super admins manage inherited
-skills in **Org integrations**.
+skills in **Org defaults**.
 
 1. Save or discard draft edits, then open **History** from the skill list or
    an individual skill.
@@ -1736,10 +1746,34 @@ Managed markers keep unchanged inline values. References include their complete
 backend and locator. See [Integration secret sources](./integration-secrets.md)
 for retention and testing rules.
 
+## All connections
+
+Select **All connections** in the header to filter summaries by project, kind,
+source, or status. For a partial [inventory](#connection-inventory), use the
+project filter to scan one project directly. If the list fails to load, select
+**Retry project list**.
+
+Each organization default appears once. Its status varies by project.
+
+- **Inherited** — the project uses the default.
+- **Project override** — an enabled project connection with the same name takes precedence.
+- **Blocked by disabled override** — a disabled project connection with the same name blocks inheritance.
+- **Disabled at source** — the connection itself is disabled.
+
+Viewers see summaries only. Editors and managers can select **Open Data** for
+enabled connections that support [data browsing](#browse-data). For inherited
+connections, choose a project when several qualify or the scan is partial.
+The chooser lists only confirmed projects.
+
+If you manage both projects, select **Copy** on a project connection and choose
+a destination. The suggested name tracks source renames until you edit it.
+Check the name, then select **Confirm copy**.
+**The copy starts enabled**, even if the source is disabled.
+
 ## Organization-wide integrations
 
 [Super admins](./auth.md#super-admins-marimohub_super_admins) manage integrations for all
-projects under **Org integrations** in the user menu or through `/api/v1/org/integrations`.
+projects under **Org defaults** in the user menu or through `/api/v1/org/integrations`.
 
 The project integration list marks inherited entries with an **org** badge. Project managers
 can select **View** only for inherited **Agent context** and **MCP server** entries that

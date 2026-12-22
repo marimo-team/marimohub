@@ -23,7 +23,13 @@ import {
 } from '@tanstack/react-query';
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { useLayoutEffect, useRef } from 'react';
-import { apiClient, apiData, apiDataWithResponse, apiErrorFromResponse } from './client';
+import {
+	apiClient,
+	apiData,
+	apiDataWithResponse,
+	apiErrorFromResponse,
+	ApiRequestError,
+} from './client';
 import { useApiMutation, useInvalidate } from './mutation';
 import { isApiErrorCode, isNotFoundError, notebookPath, workspaceArchivePath } from './request';
 import { sanitizeFilename, triggerDownload } from '../lib/download';
@@ -46,6 +52,7 @@ import type { AuditLogFilters } from './queryKeys';
 import type {
 	AssignableProjectRole,
 	AdminUser,
+	IntegrationBrowseCapability,
 	IntegrationEntry,
 	JobRun,
 	JobCreateBody,
@@ -780,7 +787,7 @@ interface CursorPage<T> {
 	next_cursor: string | null;
 }
 
-async function listAllCursorPages<T>(
+export async function listAllCursorPages<T>(
 	loadPage: (cursor: string | undefined) => Promise<CursorPage<T>>,
 	repeatedCursorMessage: string,
 ): Promise<T[]> {
@@ -1050,7 +1057,7 @@ export function useDeleteIntegration(scope: IntegrationsScope) {
 }
 
 /** Copies an integration; the server re-encrypts inline values and preserves references. */
-export function useCopyIntegration(projectId: string) {
+export function useCopyIntegration(projectId: string, opts?: { suppressErrorToast?: boolean }) {
 	return useApiMutation(
 		(body: { source_project_id: string; source_integration_id: string; name?: string }) =>
 			apiData(
@@ -1060,6 +1067,7 @@ export function useCopyIntegration(projectId: string) {
 				}),
 			),
 		() => [projectKeys.integrations(projectId)],
+		opts,
 	);
 }
 
@@ -1237,17 +1245,30 @@ export async function refreshBrowseQueries(queryClient: QueryClient): Promise<vo
 }
 
 export function useBrowseCapabilityQuery(projectId: string, integrationId: string, enabled = true) {
-	return useQuery({
+	return useQuery<IntegrationBrowseCapability | null>({
 		queryKey: browseKeys.capability(projectId, integrationId),
 		enabled,
 		staleTime: BROWSE_LIST_STALE_MS,
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse', {
-					params: { path: browsePath(projectId, integrationId) },
-					signal,
-				}),
-			),
+		queryFn: async ({ client, queryKey, signal }) => {
+			try {
+				return await apiData(
+					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse', {
+						params: { path: browsePath(projectId, integrationId) },
+						signal,
+					}),
+				);
+			} catch (error) {
+				// A later transient error must not restore the last successful access check.
+				if (
+					!signal.aborted &&
+					error instanceof ApiRequestError &&
+					[401, 403, 404, 410].includes(error.status ?? 0)
+				) {
+					client.setQueryData(queryKey, null);
+				}
+				throw error;
+			}
+		},
 	});
 }
 

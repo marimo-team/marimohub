@@ -91,6 +91,50 @@ describe('App routes', () => {
 		else expect(screen.getByRole('link', { name: 'Apps' })).toHaveAttribute('href', '/apps');
 	});
 
+	it.each([true, false])('gates /connections for app_only=%s', async (appOnly) => {
+		installMatchMedia(false);
+		const inventory = vi.fn(() =>
+			jsonOk({
+				items: [],
+				next_cursor: null,
+				total: 0,
+				coverage: { partial: false, projects_scanned: 0 },
+			}),
+		);
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: RequestInfo | URL) => {
+				const path = String(input).split('?')[0];
+				if (path === '/api/v1/me')
+					return jsonOk({
+						id: 'member',
+						email: 'member@example.com',
+						app_only: appOnly,
+						groups: [],
+					});
+				if (path === '/api/v1/capabilities') return jsonOk({ integrations: { available: true } });
+				if (path === '/api/v1/integrations/inventory') return inventory();
+				if (path === '/api/v1/integrations/kinds') return jsonOk([]);
+				if (path === '/api/v1/projects' || path === '/api/v1/apps')
+					return jsonOk({ items: [], next_cursor: null });
+				if (path === '/api/v1/version') return jsonOk({ version: 'test' });
+				throw new Error(`unexpected fetch: ${path}`);
+			}),
+		);
+		window.history.replaceState({}, '', '/connections');
+		renderApp();
+		if (appOnly) {
+			expect(await screen.findByRole('heading', { name: 'Apps' })).toBeVisible();
+			expect(inventory).not.toHaveBeenCalled();
+		} else {
+			expect(await screen.findByText('No connections found.')).toBeVisible();
+			expect(screen.getByRole('link', { name: 'All connections' })).toHaveAttribute(
+				'aria-current',
+				'page',
+			);
+		}
+	});
+
 	it.each([
 		'/admin/audit-logs',
 		'/admin/users',

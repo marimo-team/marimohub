@@ -22,6 +22,7 @@ describe('DataBrowserPage object navigation', () => {
 			kind: objectKind,
 			entry: { ...lakeEntry, kind: 's3' },
 		});
+		await setupUser().click(await screen.findByRole('button', { name: 'Browse objects' }));
 		expect(await screen.findByText('events.jsonl')).toBeInTheDocument();
 		expect(screen.getByText('daily/')).toBeInTheDocument();
 		expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('/browse/namespaces'))).toBe(

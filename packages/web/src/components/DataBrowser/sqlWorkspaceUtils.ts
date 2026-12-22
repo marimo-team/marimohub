@@ -26,7 +26,7 @@ export function sqlWorkspaceKey(userId: string, projectId: string, integrationId
 
 export function defaultSql(dialect: QueryDialect): string {
 	const { name } = sqlDialectSettings(dialect);
-	return `-- Select a table or write a ${name} query\nSELECT 1 AS ready;`;
+	return `-- Run this example or write a ${name} query\nSELECT 1 AS ready;`;
 }
 
 export function completionSchemaSummary(counts: {

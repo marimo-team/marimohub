@@ -12,6 +12,24 @@ import { TestWorldControls } from './DataBrowserPage.testWorldControls';
 export const PID = 'p_1';
 export const IID = 'intg_lake';
 
+export function notebookPost(fetchImpl: ReturnType<typeof setup>) {
+	return fetchImpl.mock.calls.find(
+		([url, init]) => String(url).endsWith('/notebooks') && init?.method === 'POST',
+	);
+}
+
+export async function createdNotebook(fetchImpl: ReturnType<typeof setup>) {
+	await waitFor(() =>
+		expect(screen.getByTestId('location')).toHaveTextContent(`/projects/${PID}/notebooks/nb_1`),
+	);
+	const post = notebookPost(fetchImpl);
+	const body = asRecord(JSON.parse(String(post?.[1]?.body)));
+	if (typeof body?.title !== 'string' || typeof body.code !== 'string') {
+		throw new TypeError('Expected a notebook title and seed code');
+	}
+	return { title: body.title, code: body.code };
+}
+
 export async function waitForSqlEditor() {
 	await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled(), {
 		timeout: 5000,
@@ -120,6 +138,8 @@ function makeFetch({
 	role = 'editor',
 	namespacesDown = false,
 	catalogResponse,
+	kindsResponse,
+	connectionResponse,
 	notebookRequirements,
 	kind = icebergKind,
 	entry = lakeEntry,
@@ -166,8 +186,10 @@ function makeFetch({
 	querySchemaFailure?: string;
 	objectsAvailable?: boolean;
 	aiQueryEnabled?: boolean;
-	role?: 'editor' | 'manager' | 'admin';
+	role?: 'viewer' | 'editor' | 'manager' | 'admin' | (() => 'viewer' | 'editor' | 'manager');
 	namespacesDown?: boolean;
+	kindsResponse?: () => Response | undefined;
+	connectionResponse?: () => Response | undefined;
 	catalogResponse?: (url: URL) => Response | undefined;
 	notebookRequirements?: (url: URL) => string[] | undefined | Promise<string[]>;
 	kind?: IntegrationKind;
@@ -235,7 +257,7 @@ function makeFetch({
 			});
 		}
 		if (url.includes('/api/v1/integrations/kinds')) {
-			return ok([kind]);
+			return kindsResponse?.() ?? ok([kind]);
 		}
 		if (url.includes(`/api/v1/projects/${PID}/integrations/${IID}/browse/objects/buckets`)) {
 			if (objectFailures.buckets) return failed(objectFailures.buckets);
@@ -364,6 +386,8 @@ function makeFetch({
 		if (
 			entries.some((item) => url.includes(`/api/v1/projects/${PID}/integrations/${item.id}/browse`))
 		) {
+			const override = connectionResponse?.();
+			if (override) return override;
 			if (objectFailures.capability) return failed(objectFailures.capability);
 			const surface = kind.browse_surfaces.includes('objects')
 				? {
@@ -399,7 +423,12 @@ function makeFetch({
 			return ok({ items: entries, next_cursor: null });
 		}
 		if (url.includes(`/api/v1/projects/${PID}`)) {
-			return ok({ id: PID, name: 'Demo', description: 'd', your_role: role });
+			return ok({
+				id: PID,
+				name: 'Demo',
+				description: 'd',
+				your_role: typeof role === 'function' ? role() : role,
+			});
 		}
 		throw new Error(`unexpected fetch: ${method} ${url}`);
 	});
