@@ -489,6 +489,17 @@ function expectMetadataOnly(batch: ChatTraceBatch) {
 	}
 }
 
+function tracedSkillNames(batch: ChatTraceBatch) {
+	return batch.children
+		.filter((span) => span.name === 'load_agent_skill')
+		.map(({ attributes }) => {
+			const skill = attributes['marimohub.skill.name'];
+			if (typeof skill !== 'string') throw new Error('Expected a skill name');
+			expect(attributes['gen_ai.tool.name']).toBe(`load_agent_skill:${skill}`);
+			return skill;
+		});
+}
+
 const testSkill = { name: 'analytics', content: 'Private skill instructions' };
 
 async function tracedSkillFixture(model: MockLanguageModelV3, captureContent = false) {
@@ -497,42 +508,27 @@ async function tracedSkillFixture(model: MockLanguageModelV3, captureContent = f
 		{ kind: 'agent_context', name: 'context', config: { skills: [testSkill] } },
 		ACTOR,
 	);
-	async function skillLoads() {
+	async function loadedSkillNames() {
 		const batch = await exportBatch();
 		expect(JSON.stringify(batch)).not.toContain(testSkill.content);
 		if (!captureContent) expectMetadataOnly(batch);
-		return batch.children.filter((span) => span.name === 'load_agent_skill');
+		return tracedSkillNames(batch);
 	}
-	return { input, skillLoads };
+	return { input, loadedSkillNames };
 }
 
-it.each([
-	{ split: undefined, capture: false, expected: 'load_agent_skill' },
-	{ split: undefined, capture: true, expected: 'load_agent_skill' },
-	{ split: true, capture: false, expected: 'load_agent_skill:analytics' },
-	{ split: true, capture: true, expected: 'load_agent_skill:analytics' },
-])('exports $expected with captureContent=$capture', async ({ split, capture, expected }) => {
-	const model = chatModel(
-		toolCallStream('load_agent_skill', { name: testSkill.name }),
-		textStream('Done'),
-	);
-	const { input, skillLoads } = await tracedSkillFixture(model, capture);
-	input.deps.policy.chatTraceSplitSkillLoads = split;
-	await executeTurn(input);
-
-	const loads = await skillLoads();
-	expect(loads).toHaveLength(1);
-	expect(loads[0].attributes).toMatchObject({
-		'gen_ai.tool.name': expected,
-		'marimohub.skill.name': testSkill.name,
-		'marimohub.tool.outcome': 'complete',
-	});
-	if (capture) {
-		expect(loads[0].attributes['gen_ai.tool.call.result']).toBe(
-			JSON.stringify('[Skill data omitted]'),
+it.each([true, false])(
+	'traces the configured skill name with captureContent=%s',
+	async (captureContent) => {
+		const model = chatModel(
+			toolCallStream('load_agent_skill', { name: testSkill.name }),
+			textStream('Done'),
 		);
-	}
-});
+		const { input, loadedSkillNames } = await tracedSkillFixture(model, captureContent);
+		await executeTurn(input);
+		expect(await loadedSkillNames()).toEqual([testSkill.name]);
+	},
+);
 
 it.each([
 	{ name: 'missing' },
@@ -547,11 +543,10 @@ it.each([
 		toolCallStream('load_agent_skill', args),
 		textStream('Cannot load that skill'),
 	);
-	const { input, skillLoads } = await tracedSkillFixture(model);
-	input.deps.policy.chatTraceSplitSkillLoads = true;
+	const { input, loadedSkillNames } = await tracedSkillFixture(model);
 
 	const result = await executeTurn(input);
-	expect(await skillLoads()).toEqual([]);
+	expect(await loadedSkillNames()).toEqual([]);
 	expect(model.doStreamCalls).toHaveLength(2);
 	expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain(testSkill.content);
 	expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('error');
@@ -570,14 +565,14 @@ it('withholds skill contents after another replica suspends a previously active 
 			return toolCallStream('load_agent_skill', { name: testSkill.name });
 		},
 	});
-	const { input, skillLoads } = await tracedSkillFixture(model);
+	const { input, loadedSkillNames } = await tracedSkillFixture(model);
 	const replica = new IdentityService(input.deps.bucket);
 	await replica.upsert(principal);
 	expect(await input.deps.services.identities.isSuspended(ACTOR)).toBe(false);
 	suspend = () => replica.setSuspension(ACTOR, true);
 
 	await expect(executeTurn(input)).rejects.toThrow('suspended');
-	expect(await skillLoads()).toEqual([]);
+	expect(await loadedSkillNames()).toEqual([]);
 	expect(JSON.stringify(model.doStreamCalls)).not.toContain(testSkill.content);
 });
 
@@ -595,7 +590,7 @@ it.each([
 			return toolCallStream(tool, args);
 		},
 	});
-	const { input, skillLoads } = await tracedSkillFixture(model);
+	const { input, loadedSkillNames } = await tracedSkillFixture(model);
 	const tokens = input.deps.services.tokens;
 	const issued = await tokens.create({ name: 'chat' }, ACTOR);
 	const caller = await tokens.verify(issued.token);
@@ -603,7 +598,7 @@ it.each([
 	revoke = () => tokens.revoke(ACTOR, issued.record.id);
 
 	await expect(executeTurn({ ...input, principal: caller })).rejects.toThrow('revoked');
-	expect(await skillLoads()).toEqual([]);
+	expect(await loadedSkillNames()).toEqual([]);
 	const reply = model.doStreamCalls[1].prompt.filter((message) => message.role === 'tool');
 	expect(JSON.stringify(reply)).toContain('revoked');
 	expect(JSON.stringify(reply)).not.toContain(result);
@@ -633,10 +628,10 @@ it('counts skill loading against the tool budget and pauses without uncertain mu
 			toolCallStream('load_agent_skill', { name: testSkill.name }),
 		),
 	);
-	const { input, skillLoads } = await tracedSkillFixture(model);
+	const { input, loadedSkillNames } = await tracedSkillFixture(model);
 
 	const result = await executeTurn(input);
-	expect((await skillLoads()).map((span) => span.attributes['marimohub.skill.name'])).toEqual(
+	expect(await loadedSkillNames()).toEqual(
 		Array(CHAT_LIMITS.toolCallsPerTurn).fill(testSkill.name),
 	);
 	expect(model.doStreamCalls).toHaveLength(CHAT_LIMITS.toolCallsPerTurn + 1);
@@ -681,11 +676,12 @@ function traceQueue(
 }
 
 async function tracedTurnFixture(model: MockLanguageModelV3, captureContent?: boolean) {
-	const { org, input } = await contextFixture(model);
+	const { org, input, integrations } = await contextFixture(model);
 	await org.create(traceIntegration(), ACTOR);
 	const { deps, tasks, send } = traceQueue(input.deps, [collectorUrl], captureContent);
 	return {
 		org,
+		integrations,
 		input: { ...input, deps },
 		exportBatch: async () => {
 			expect(tasks).toHaveLength(1);
@@ -1095,7 +1091,7 @@ it('loads only requested reference text during inference', async () => {
 		toolCallStream('load_agent_skill', { name: 'guide', path }),
 		textStream('Done'),
 	);
-	const { input, integrations } = await contextFixture(model);
+	const { input, integrations, exportBatch } = await tracedTurnFixture(model, false);
 	const files = [
 		{ path, base64: btoa('private reference body') },
 		{ path: 'references/other', base64: btoa('other reference body') },
@@ -1115,6 +1111,13 @@ it('loads only requested reference text during inference', async () => {
 	expect(second).toContain('private reference body');
 	expect(second).not.toContain('other reference body');
 	expect(second).not.toContain('skill body');
+
+	const batch = await exportBatch();
+	expectMetadataOnly(batch);
+	expect(tracedSkillNames(batch)).toEqual(['guide']);
+	const trace = JSON.stringify(batch);
+	expect(trace).not.toContain(path);
+	expect(trace).not.toContain('private reference body');
 });
 
 it('keeps pinned files, selected skills and references out of previews and content-enabled traces', async () => {
@@ -1124,7 +1127,6 @@ it('keeps pinned files, selected skills and references out of previews and conte
 		textStream('Done'),
 	);
 	const { input, org, exportBatch } = await tracedTurnFixture(model, true);
-	input.deps.policy.chatTraceSplitSkillLoads = true;
 	await org.create(
 		{
 			kind: 'agent_context',
@@ -1167,12 +1169,7 @@ it('keeps pinned files, selected skills and references out of previews and conte
 		expect(JSON.stringify({ conversation, chunks })).not.toContain(body);
 	}
 	const batch = await exportBatch();
-	const reference = batch.children.find((span) => span.name === 'load_agent_skill');
-	expect(reference?.attributes).toMatchObject({
-		'gen_ai.tool.name': 'load_agent_skill:guide',
-		'marimohub.skill.name': 'guide',
-		'gen_ai.tool.call.result': JSON.stringify('[Skill data omitted]'),
-	});
+	expect(tracedSkillNames(batch)).toEqual(['guide']);
 	const trace = JSON.stringify(batch);
 	expect(trace).toContain('Repository data omitted');
 	for (const body of bodies) expect(trace).not.toContain(body);

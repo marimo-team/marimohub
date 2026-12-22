@@ -528,7 +528,6 @@ Server-wide settings; no backend selector.
 | `MARIMOHUB_CHAT_TRACE_ENDPOINTS` | Comma-separated list of exact HTTPS URLs permitted for project chat OTLP traces on the Node server. Empty disables export. | — | — | `https://trace.wandb.ai/agents/otel/v1/traces` |
 | `MARIMOHUB_CHAT_FEEDBACK` | Enable chat ratings and Weave feedback forwarding. | — | `true` | — |
 | `MARIMOHUB_CHAT_TRACE_CAPTURE_CONTENT` | Include messages, system instructions, and tool inputs and outputs in project chat traces. Set to false for metadata only. | — | `true` | — |
-| `MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS` | Append the skill name to gen_ai.tool.name for skill loads (for example, load_agent_skill:analytics). | — | `false` | — |
 | `MARIMOHUB_CHAT_MCP_ENDPOINTS` | Comma-separated list of exact HTTPS endpoint URLs permitted for external MCP server integrations. Empty disables external connections. | — | — | `https://wandb.example.com/mcp,https://publish.example.com/mcp` |
 | `MARIMOHUB_ALLOWED_ORIGINS` | Comma-separated extra Origins allowed for state-changing requests (CSRF; same-origin is always allowed). | — | — | `https://app.example.com` |
 | `MARIMOHUB_DEFAULT_ROLE` | Fallback role for signed-in non-members (app-user \| viewer \| editor \| manager \| none). `none` grants no default access. Project defaults and explicit memberships take precedence. See [default access](./auth.md#default-access-for-non-members). | — | `editor` | `editor` |

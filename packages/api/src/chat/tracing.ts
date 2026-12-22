@@ -98,7 +98,6 @@ export class ChatTrace {
 		cid: string,
 		private readonly captureContent: boolean,
 		private readonly submit: (batch: ChatTraceBatch) => void,
-		private readonly options: { splitSkillLoads?: boolean } = {},
 	) {
 		this.batch = {
 			traceId: crypto.randomUUID().replaceAll('-', ''),
@@ -192,7 +191,7 @@ export class ChatTrace {
 		const skill = name === loadSkillTool && isRecord(args) ? args.name : undefined;
 		if (typeof skill === 'string' && AGENT_SKILL_NAME.test(skill)) {
 			span.attributes['marimohub.skill.name'] = skill;
-			if (this.options.splitSkillLoads) span.attributes['gen_ai.tool.name'] = `${name}:${skill}`;
+			span.attributes['gen_ai.tool.name'] = `${name}:${skill}`;
 		}
 		if (this.captureContent) span.attributes['gen_ai.tool.call.arguments'] = encodeContent(args);
 		return (outcome: 'complete' | 'error' | 'uncertain', result?: unknown) => {
@@ -238,7 +237,7 @@ export async function startChatTrace(
 	try {
 		const destinations = await listTraceDestinations(deps, pid);
 		if (destinations.length === 0) return;
-		const submit = (batch: ChatTraceBatch) => {
+		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, (batch) => {
 			for (const destination of destinations) {
 				const queued = queueTraceWork(
 					deps,
@@ -274,9 +273,6 @@ export async function startChatTrace(
 				);
 				if (!queued) warn('queue_full');
 			}
-		};
-		return new ChatTrace(cid, deps.policy?.chatTraceCaptureContent ?? true, submit, {
-			splitSkillLoads: deps.policy?.chatTraceSplitSkillLoads,
 		});
 	} catch {
 		warn('discovery');

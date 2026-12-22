@@ -1563,7 +1563,7 @@ By default, traces include potentially sensitive messages, system instructions, 
 
 Metadata includes timing, models, token counts, tool names, call IDs, and outcomes. See the [GenAI conventions v0.1.0](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0).
 
-**Skill loads.** To see one row per skill in Weave’s **Top tools**, set `MARIMOHUB_CHAT_TRACE_SPLIT_SKILL_LOADS=true` and restart the Node server. All destinations then receive `gen_ai.tool.name` values such as `load_agent_skill:analytics` instead of `load_agent_skill`. Both modes include `marimohub.skill.name` even with content capture off.
+Weave’s **Top tools** groups loads by skill. Even with content capture off, all destinations receive `gen_ai.tool.name` (for example, `load_agent_skill:analytics`) and `marimohub.skill.name` (`analytics`).
 
 A project integration overrides an organization destination of the same name, even if the project integration is disabled.
 
