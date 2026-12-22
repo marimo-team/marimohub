@@ -2,8 +2,6 @@
 
 <span style="display:inline-block;width:12px;height:12px;border-radius:9999px;background:#F5A800;vertical-align:-1px"></span> `otlp_logs` · other · config schema v1 · connection test supported
 
-::: details OpenTelemetry logs configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -35,5 +33,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `auth.headers` | object[] | Yes |  | HTTP headers sent with every export request, such as an API key or tenant ID |
 | `auth.headers[].name` | string | Yes |  | HTTP header name |
 | `auth.headers[].value` 🔒 | string | Yes |  | Header value, stored as a secret |
-
-:::

@@ -114,19 +114,19 @@ provider uses its own credential.
 
 ## Shared instructions and skills
 
-Create an [Agent context integration](./integrations.md#agent-context) at org scope for all
+Create an [Agent context integration](./integrations/agent-context.md) at org scope for all
 projects, or at project scope for one project. Changes apply to new sandbox sessions
-and the next chat turn. You can [import skills](./integrations.md#import-skills) from local
-folders or Claude Code plugins, or [restore one skill](./integrations.md#restore-one-skill)
+and the next chat turn. You can [import skills](./integrations/agent-context.md#import-skills) from local
+folders or Claude Code plugins, or [restore one skill](./integrations/agent-context.md#restore-one-skill)
 from its history. For skills that need scripts or references, see
 [Chat skills](./ai.md#chat-skills).
 
-| Field                  | Limit                            | Content                                                              |
-| ---------------------- | -------------------------------- | -------------------------------------------------------------------- |
-| `instructions`         | 32 KiB                           | Markdown for project chat, Claude Code, and OpenCode                 |
-| `skills`               | 16 skills, 64 KiB per `SKILL.md` | Instructions and [supporting files](./integrations.md#import-skills) |
-| `opencode_json`        | 16 KiB                           | OpenCode configuration as a JSON object string                       |
-| `claude_settings_json` | 16 KiB                           | Claude Code settings as a JSON object string                         |
+| Field                  | Limit                            | Content                                                                            |
+| ---------------------- | -------------------------------- | ---------------------------------------------------------------------------------- |
+| `instructions`         | 32 KiB                           | Markdown for project chat, Claude Code, and OpenCode                               |
+| `skills`               | 16 skills, 64 KiB per `SKILL.md` | Instructions and [supporting files](./integrations/agent-context.md#import-skills) |
+| `opencode_json`        | 16 KiB                           | OpenCode configuration as a JSON object string                                     |
+| `claude_settings_json` | 16 KiB                           | Claude Code settings as a JSON object string                                       |
 
 All fields are optional. Text limits count UTF-8 bytes, including YAML frontmatter.
 Use 1–64 lowercase ASCII letters, digits, or hyphens for skill names. Keep names

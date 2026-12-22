@@ -43,7 +43,9 @@ the hub provides the web app, API, version history, access control, and kernel
 lifecycle.
 
 Explore the [Feature gallery](./feature-gallery.md) for a visual tour of notebooks,
-apps, collaboration, and automation.
+apps, collaboration, and automation. Use the
+[integration guides](./integrations.md#integration-guides) to connect notebooks
+to databases, warehouses and object storage.
 
 <div class="home-wizard">
 

@@ -4,8 +4,6 @@
 
 **Notebook packages:** `pyiceberg[pyarrow,bigquery,gcsfs,s3fs,adlfs,hf]>=0.11`
 
-::: details Iceberg BigQuery Metastore Catalog configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -23,5 +21,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `credentials.credentials_json` 🔒 | string | Yes |  |  |
-
-:::

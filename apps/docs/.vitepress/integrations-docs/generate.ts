@@ -3,7 +3,7 @@ import * as simpleIcons from 'simple-icons';
 /**
  * Renders one body-only markdown partial per integration kind from the
  * committed `internal/schemas/integrations.yml`. The partials are included
- * into `docs/integrations.md` and drift-guarded by `generate.test.ts`, so the
+ * in `docs/integrations/<kind>.md` and drift-guarded by `generate.test.ts`, so the
  * config reference cannot go stale against the zod schemas.
  */
 
@@ -81,15 +81,13 @@ function renderPartial(kind: string, item: KindPathItem, schema: JsonSchema): st
 		lines.push('', `**Notebook packages:** ${item['x-requirements'].map(code).join(', ')}`);
 	}
 
-	// Collapsed: ten kinds' tables on one page would swamp the prose.
-	lines.push('', `::: details ${item.summary} configuration reference`);
 	if (hasSecret(schema)) {
 		lines.push(
 			'',
 			'Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.',
 		);
 	}
-	lines.push('', renderObject(schema, '').trimEnd(), '', ':::');
+	lines.push('', renderObject(schema, '').trimEnd());
 	return `${lines
 		.join('\n')
 		.replaceAll(/\n{3,}/g, '\n\n')

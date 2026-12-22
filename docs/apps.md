@@ -56,7 +56,7 @@ Reuse `app_visit_id` when retrying admission. Use the returned `app_assignment` 
 marimo-studio adds custom views to a notebook. You can edit a view beside the
 notebook and serve the default view through **Run as app**.
 
-1. Enable the [Studio integration](./integrations.md#marimo-studio-experimental) and start a new editor.
+1. Enable the [Studio integration](./integrations/marimo-studio.md) and start a new editor.
 2. Run the notebook cells, create an HTML view named `dashboard`, and make it the default.
 3. Save the notebook and its views.
    - **Local notebooks** — Hub automatically [versions the Studio view folder](./persistence.md#studio-views). Readers can access hidden files in that folder. Keep credentials in [integration secrets](./integration-secrets.md).

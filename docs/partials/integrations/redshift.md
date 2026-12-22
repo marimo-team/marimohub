@@ -4,8 +4,6 @@
 
 **Notebook packages:** `sqlalchemy-redshift>=0.14`, `redshift-connector>=2.1`
 
-::: details Amazon Redshift configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -16,5 +14,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `username` | string | Yes |  |  |
 | `password` 🔒 | string | Yes |  | Password for the database user |
 | `ssl_mode` | `verify-ca`, `verify-full` |  | `verify-ca` |  |
-
-:::

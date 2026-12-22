@@ -2,8 +2,6 @@
 
 <span style="display:inline-block;width:12px;height:12px;border-radius:9999px;background:#F5A800;vertical-align:-1px"></span> `otlp_traces` · other · config schema v1
 
-::: details OpenTelemetry traces configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -28,5 +26,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `destination.headers[].name` | string | Yes |  | HTTP header name |
 | `destination.headers[].value` 🔒 | string | Yes |  | Header value, stored as a secret |
 | `destination.resource_attributes` | map&lt;string, string&gt; |  |  | Resource attributes attached to each trace |
-
-:::

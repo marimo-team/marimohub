@@ -90,7 +90,7 @@ Browser login does not grant notebook access to Azure resources. Configure noteb
 
 ### Private Python packages with Azure Artifacts
 
-Use the [Azure Artifacts integration](../integrations.md#azure-artifacts) with a
+Use the [Azure Artifacts integration](../integrations/azure-artifacts.md) with a
 personal access token that has Packaging read permission on the feed. The hub
 injects the index and credentials for uv before each session or job installs
 dependencies. No keyring helper is needed in the sandbox image.
@@ -120,7 +120,7 @@ Without `MARIMOHUB_AI_BACKEND`, managed AI stays disabled even when the upstream
 
 ### Data and secrets
 
-- Add [Azure Blob Storage](../integrations.md#azure-blob-storage), [Microsoft SQL Server](../integrations.md#microsoft-sql-server), or [Databricks SQL](../integrations.md#databricks-sql) integrations for notebook data.
+- Add [Azure Blob Storage](../integrations/azure-blob.md), [Microsoft SQL Server](../integrations/sqlserver.md), or [Databricks SQL](../integrations/databricks.md) integrations for notebook data.
 - Store deployment secrets in Key Vault and inject them through your deployment tooling.
 - On AKS, a secret synchronization controller can populate [Kubernetes secret references](../integration-secrets.md#kubernetes-secrets).
 

@@ -4,8 +4,6 @@
 
 **Notebook packages:** `databricks-sql-connector>=3.4`, `databricks-sqlalchemy>=1.0`, `databricks-sdk>=0.18`
 
-::: details Databricks SQL configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -28,5 +26,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | --- | --- | --- | --- | --- |
 | `auth.client_id` | string | Yes |  |  |
 | `auth.client_secret` 🔒 | string | Yes |  |  |
-
-:::

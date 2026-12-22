@@ -4,8 +4,6 @@
 
 **Notebook packages:** `adlfs>=2024.7`, `azure-storage-blob>=12.22`, `azure-identity>=1.17`
 
-::: details Azure Blob Storage configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -42,5 +40,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `auth.tenant_id` | string | Yes |  |  |
 | `auth.client_id` | string | Yes |  |  |
 | `auth.client_secret` 🔒 | string | Yes |  |  |
-
-:::

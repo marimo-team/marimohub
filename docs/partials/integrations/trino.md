@@ -4,8 +4,6 @@
 
 **Notebook packages:** `trino[sqlalchemy,kerberos,gssapi]>=0.330`
 
-::: details Trino configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -91,5 +89,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `tls.ca_bundle` | string | Yes |  |  |
-
-:::

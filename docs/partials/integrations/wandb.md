@@ -4,8 +4,6 @@
 
 **Notebook packages:** `wandb>=0.18`
 
-::: details Weights & Biases configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -15,5 +13,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `entity` | string |  |  | Default team or user |
 | `project` | string |  |  |  |
 | `mode` | `online`, `offline` |  | `online` | `offline` records runs to disk without contacting the server |
-
-:::

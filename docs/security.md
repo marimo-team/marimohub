@@ -340,10 +340,10 @@ Without it, sessions can run, but Hub logs a warning once per sandbox and skips 
 Project managers control project integrations. Super admins control organization integrations.
 These features require explicit integration configuration:
 
-- [Startup scripts](./integrations.md#startup-script) run with the sandbox user's permissions and injected credentials.
+- [Startup scripts](./integrations/startup-script.md) run with the sandbox user's permissions and injected credentials.
   Script text is ordinary configuration. Store secrets in an Environment variables integration.
 - [Agent context](./surfaces.md#shared-instructions-and-skills) supplies instructions, skills, and settings that can enable commands, hooks, plugins, and MCP servers in the sandbox.
-- [HTML head](./integrations.md#html-head) fragments can execute scripts in app viewers' browsers.
+- [HTML head](./integrations/html-head.md) fragments can execute scripts in app viewers' browsers.
   Viewers can read the fragments. Do not include secrets.
 - [Object uploads](./data-browser.md) require `allow_write: true`, write-capable integration credentials, and both `integration.use` and `integration.write` authorization.
   `allow_write` defaults to `false`. Ambient server credentials cannot write.

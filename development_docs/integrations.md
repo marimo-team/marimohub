@@ -78,7 +78,9 @@ omitting a credential. See [Compare and restore revisions](../docs/integrations.
 
 1. Define the kind under `packages/core/src/services/integrations/kinds/` and export it from `definitions.ts`.
 2. Add a sample to `kinds/sampleConfigs.ts` and tests for the kind's behavior.
-3. Document the kind in `docs/integrations.md` and run `pnpm schemas:generate`.
+3. Add a guide in `docs/integrations/<kind>.md` with hyphens in place of underscores.
+   Include the generated `../partials/integrations/<kind>.md` using the original kind ID.
+   Link the guide from `docs/integrations.md` and the VitePress sidebar, then run `pnpm schemas:generate`.
 
 The registry loads every exported definition. Routes, forms, schemas, and field references come from that registry.
 
@@ -145,7 +147,7 @@ Render script contents through `files` and list their relative paths in `startup
 Each path must reference a file from the same integration. The bundler rejects invalid paths, duplicate execution, and file collisions.
 It sorts integrations by name and preserves script order within each integration.
 
-The shared launch planner applies the [startup script execution contract](../docs/integrations.md#startup-script).
+The shared launch planner applies the [startup script execution contract](../docs/integrations/startup-script.md).
 It uses the existing setup deadline and failure reporting. A failure prevents launch and destroys the sandbox.
 Only the current bundle selects scripts, so stale snapshot files cannot activate disabled hooks.
 Use `workspaceLoadMode: 'copy-only'` for scripts that need local filesystem semantics, as the `startup_script` kind does.
@@ -191,7 +193,7 @@ Editors omit this override so saves cannot persist generated paths into notebook
 Snapshot restores rebuild configuration from current contributions, leaving retained assets unreferenced when disabled.
 Without an active HTML head contribution, restores set the override to the literal string `None`.
 Marimo treats this as unset; an empty string does not clear the override correctly.
-See [Custom CSS](../docs/integrations.md#custom-css) and [HTML head](../docs/integrations.md#html-head) for configuration precedence, scope, and user examples.
+See [Custom CSS](../docs/integrations/custom-css.md) and [HTML head](../docs/integrations/html-head.md) for configuration precedence, scope, and user examples.
 
 ## Workspace requirements
 
@@ -553,7 +555,7 @@ pnpm build
 ## Logging runtime
 
 The `otlp_logs` kind renders typed `logging` destinations and no `runtimePackages`.
-[Remote logging](../docs/integrations.md#remote-logging) documents configuration, delivery limits, and process startup cost.
+[Remote logging](../docs/integrations/otlp-logs.md) documents configuration, delivery limits, and process startup cost.
 
 `SandboxProvisioner` writes the bootstrap and destination configuration to the fixed directory `/tmp/marimohub-logging`.
 Each launch overwrites the previous credentials there. Credentials stay outside the integration manifest.

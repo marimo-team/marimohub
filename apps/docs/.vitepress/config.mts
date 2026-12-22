@@ -30,6 +30,18 @@ export default defineConfig({
 	cleanUrls: true,
 	lastUpdated: true,
 	sitemap: { hostname: SITE },
+	transformPageData({ relativePath, title, description, frontmatter }, { siteConfig }) {
+		if (relativePath !== 'integrations.md' && !relativePath.startsWith('integrations/')) return;
+		const url = new URL(relativePath.replace(/\.md$/, ''), SITE).href;
+		// VitePress updates frontmatter head tags on client-side navigation.
+		frontmatter.head = [
+			...(frontmatter.head ?? []),
+			['link', { rel: 'canonical', href: url }],
+			['meta', { property: 'og:url', content: url }],
+			['meta', { property: 'og:title', content: `${title} | ${siteConfig.site.title}` }],
+			['meta', { property: 'og:description', content: description }],
+		];
+	},
 	// A successful VitePress render can still reference omitted hydration chunks.
 	buildEnd: ({ outDir, site }) => assertBuiltAssets(outDir, site.base),
 
@@ -195,7 +207,102 @@ export default defineConfig({
 					{ text: 'Notebook jobs', link: '/jobs' },
 					{ text: 'Managed AI', link: '/ai' },
 					{ text: 'Environment & cloud access', link: '/environment-and-access' },
-					{ text: 'Integrations', link: '/integrations' },
+					{
+						text: 'Integrations',
+						link: '/integrations',
+						collapsed: true,
+						items: [
+							{
+								text: 'Databases and warehouses',
+								collapsed: true,
+								items: [
+									{ text: 'PostgreSQL', link: '/integrations/postgres' },
+									{ text: 'MySQL', link: '/integrations/mysql' },
+									{ text: 'Microsoft SQL Server', link: '/integrations/sqlserver' },
+									{ text: 'MongoDB', link: '/integrations/mongodb' },
+									{ text: 'ClickHouse', link: '/integrations/clickhouse' },
+									{ text: 'Snowflake', link: '/integrations/snowflake' },
+									{ text: 'Google BigQuery', link: '/integrations/bigquery' },
+									{ text: 'Amazon Redshift', link: '/integrations/redshift' },
+									{ text: 'MotherDuck', link: '/integrations/motherduck' },
+									{ text: 'Google Sheets', link: '/integrations/google-sheets' },
+								],
+							},
+							{
+								text: 'SQL and compute',
+								collapsed: true,
+								items: [
+									{ text: 'Databricks SQL', link: '/integrations/databricks' },
+									{ text: 'Amazon Athena', link: '/integrations/athena' },
+									{ text: 'Trino', link: '/integrations/trino' },
+									{ text: 'PySpark (Spark Connect)', link: '/integrations/pyspark' },
+									{ text: 'Remote DuckDB', link: '/integrations/duckdb-http' },
+									{ text: 'DuckLake', link: '/integrations/ducklake' },
+								],
+							},
+							{
+								text: 'Object storage',
+								collapsed: true,
+								items: [
+									{ text: 'Amazon S3', link: '/integrations/s3' },
+									{ text: 'Google Cloud Storage', link: '/integrations/gcs' },
+									{ text: 'Azure Blob Storage', link: '/integrations/azure-blob' },
+								],
+							},
+							{
+								text: 'Apache Iceberg',
+								collapsed: true,
+								items: [
+									{ text: 'Iceberg REST', link: '/integrations/iceberg-rest' },
+									{ text: 'Iceberg SQL', link: '/integrations/iceberg-sql' },
+									{ text: 'Iceberg Hive', link: '/integrations/iceberg-hive' },
+									{ text: 'Iceberg AWS Glue', link: '/integrations/iceberg-glue' },
+									{ text: 'Iceberg DynamoDB', link: '/integrations/iceberg-dynamodb' },
+									{ text: 'Iceberg BigQuery Metastore', link: '/integrations/iceberg-bigquery' },
+								],
+							},
+							{
+								text: 'Python packages',
+								collapsed: true,
+								items: [
+									{ text: 'Python package index', link: '/integrations/python-package-index' },
+									{ text: 'JFrog Artifactory', link: '/integrations/jfrog-artifactory' },
+									{ text: 'Azure Artifacts', link: '/integrations/azure-artifacts' },
+									{ text: 'GitLab Package Registry', link: '/integrations/gitlab-packages' },
+									{ text: 'AWS CodeArtifact', link: '/integrations/aws-codeartifact' },
+								],
+							},
+							{
+								text: 'Machine learning and agents',
+								collapsed: true,
+								items: [
+									{ text: 'Hugging Face', link: '/integrations/huggingface' },
+									{ text: 'Weights & Biases', link: '/integrations/wandb' },
+									{ text: 'MCP server', link: '/integrations/mcp-server' },
+									{ text: 'Agent context', link: '/integrations/agent-context' },
+								],
+							},
+							{
+								text: 'Runtime and appearance',
+								collapsed: true,
+								items: [
+									{ text: 'Environment variables', link: '/integrations/custom-env' },
+									{ text: 'Startup script', link: '/integrations/startup-script' },
+									{ text: 'Custom CSS', link: '/integrations/custom-css' },
+									{ text: 'HTML head', link: '/integrations/html-head' },
+									{ text: 'marimo Studio', link: '/integrations/marimo-studio' },
+								],
+							},
+							{
+								text: 'Observability',
+								collapsed: true,
+								items: [
+									{ text: 'OpenTelemetry logs', link: '/integrations/otlp-logs' },
+									{ text: 'OpenTelemetry traces', link: '/integrations/otlp-traces' },
+								],
+							},
+						],
+					},
 					{ text: 'Object uploads', link: '/data-browser' },
 					{ text: 'Notifications', link: '/notifications' },
 					{ text: 'Support', link: '/support' },

@@ -2,8 +2,6 @@
 
 <span style="display:inline-block;width:12px;height:12px;border-radius:9999px;background:#FFF000;vertical-align:-1px"></span> `duckdb_http` · database · config schema v1
 
-::: details Remote DuckDB Database configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -24,5 +22,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | --- | --- | --- | --- | --- |
 | `auth.username` | string | Yes |  |  |
 | `auth.password` 🔒 | string | Yes |  |  |
-
-:::

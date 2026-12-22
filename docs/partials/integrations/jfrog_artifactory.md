@@ -2,8 +2,6 @@
 
 <span style="display:inline-block;width:12px;height:12px;border-radius:9999px;background:#41BF47;vertical-align:-1px"></span> `jfrog_artifactory` · package_registry · config schema v1 · connection test supported
 
-::: details JFrog Artifactory configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -25,5 +23,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | --- | --- | --- | --- | --- |
 | `auth.username` | string | Yes |  |  |
 | `auth.password` 🔒 | string | Yes |  | Password or access token |
-
-:::

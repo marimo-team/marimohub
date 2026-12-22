@@ -2,8 +2,6 @@
 
 <span style="display:inline-block;width:12px;height:12px;border-radius:9999px;background:#3776AB;vertical-align:-1px"></span> `python_package_index` · package_registry · config schema v1 · connection test supported
 
-::: details Python package index configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -18,5 +16,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | --- | --- | --- | --- | --- |
 | `auth.username` | string | Yes |  |  |
 | `auth.password` 🔒 | string | Yes |  | Password or access token |
-
-:::

@@ -202,7 +202,7 @@ edit files, push or publish.
 
 Choose **+ (Add context) → MCP servers** to search by server or tool name.
 Open a server to see its tools. If the list is empty, check the
-[endpoint and allowed tool names](./integrations.md#mcp-server).
+[endpoint and allowed tool names](./integrations/mcp-server.md).
 
 <figure class="doc-screenshot doc-screenshot--narrow">
   <a href="/screenshots/chat-mcp-tools.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: MCP server tools in Chat (new tab)">
@@ -216,7 +216,7 @@ including on resumed tasks. Exclusions stay with this conversation even if a
 manager disables and re-enables the server. Select **Include in this chat** to
 restore discovery. Chat skips unavailable servers and shows a warning.
 
-Managers can use **Add server** to create a project [integration](./integrations.md#mcp-server)
+Managers can use **Add server** to create a project [integration](./integrations/mcp-server.md)
 or **Edit server** to change a shared project or organization integration.
 Both actions preserve the draft.
 
@@ -290,7 +290,7 @@ bundled files and shared settings. It does not require opting in to assistant ed
 
 #### Manage skills
 
-Managers can also choose **New skill**, [**Import skills**](./integrations.md#import-skills)
+Managers can also choose **New skill**, [**Import skills**](./integrations/agent-context.md#import-skills)
 or **Manage skills** in the picker. To edit a project skill, open it and select
 **Edit**. Changes apply to the next chat turn and new sandboxes.
 
@@ -355,7 +355,7 @@ no permission.
 
 #### Review an assistant edit
 
-As a project manager, [enable updates](./integrations.md#chat-updates) for the
+As a project manager, [enable updates](./integrations/agent-context.md#chat-updates) for the
 integration that owns the skill. Then ask Chat for a specific change, such as
 “Update the revenue-reports skill to use fiscal quarters and label the currency.”
 Org and deployment skills are read-only in Chat.

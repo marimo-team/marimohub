@@ -2,8 +2,6 @@
 
 <span style="display:inline-block;width:12px;height:12px;border-radius:9999px;background:#64748B;vertical-align:-1px"></span> `custom_env` · other · config schema v1
 
-::: details Environment variables configuration reference
-
 Fields marked 🔒 use an encrypted value or an external reference. API responses never contain the resolved value.
 
 | Field | Type | Required | Default | Description |
@@ -16,5 +14,3 @@ Fields marked 🔒 use an encrypted value or an external reference. API response
 | `secret_bundles[].name` | string | Yes |  | Stable name used to retain this bundle across edits |
 | `secret_bundles[].value` 🔒 | string | Yes |  | A JSON object containing environment variable values |
 | `secret_bundles[].prefix` | string |  |  |  |
-
-:::
