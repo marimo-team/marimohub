@@ -51,8 +51,25 @@ and it prevents duplicate names in the bundle.
 
 The renderer receives the session's project ID for integrations from either
 tier. Organization configuration and secret-encryption contexts remain under
-`_system/`. The `/api/v1/org/integrations` routes call `assertSuperAdmin`, which
-uses `MARIMOHUB_SUPER_ADMINS`.
+`_system/`. Org management requires `org-integration.manage`.
+
+## Revision restore
+
+The store masks historical secret boxes before migration. The comparison
+ETag binds the scope, integration, revision, schema and redacted settings
+to the current head. Restore checks that ETag and passes the reviewed head
+timestamp to the owning store's conditional update. Only current credentials
+can be retained.
+
+`integrationVersions.ts` rechecks management access with a fresh request memo
+before returning a comparison and at each publication attempt. The publication
+guard checks active skill names before the final access check. Each integration
+has its own head, so concurrent restores cannot safely claim a new skill name.
+The comparison flags additions on enabled integrations with `requires_skill_edit`.
+
+For new authentication methods, check `usesRuntimeCredentials` and `canClear`
+in `revision.ts`. Test both a destination change and any fallback triggered by
+omitting a credential. See [Compare and restore revisions](../docs/integrations.md#compare-and-restore-revisions).
 
 ## Adding a kind
 

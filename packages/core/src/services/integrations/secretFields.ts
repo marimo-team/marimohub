@@ -76,7 +76,7 @@ function isManagedStoredSecret(value: unknown): value is ManagedStoredSecretValu
 	);
 }
 
-function isStoredSecret(value: unknown): value is StoredSecretValue {
+export function isStoredSecret(value: unknown): value is StoredSecretValue {
 	return isManagedStoredSecret(value) || isReferenceSecret(value);
 }
 
@@ -109,7 +109,7 @@ export function secretPaths(jsonSchema: Record<string, unknown>): SecretPath[] {
 	return found;
 }
 
-function expandPath(value: unknown, path: SecretPath): (string | number)[][] {
+export function expandPath(value: unknown, path: SecretPath): (string | number)[][] {
 	let concrete: { holder: unknown; path: (string | number)[] }[] = [{ holder: value, path: [] }];
 	for (const segment of path) {
 		const next: typeof concrete = [];
@@ -136,7 +136,7 @@ export function hasKeepMarker(config: Record<string, unknown>, paths: SecretPath
 	);
 }
 
-function getAt(value: unknown, path: (string | number)[]): unknown {
+export function getAt(value: unknown, path: (string | number)[]): unknown {
 	let cur = value;
 	for (const seg of path) {
 		if (typeof seg === 'number' && Array.isArray(cur)) cur = cur[seg];
@@ -146,7 +146,7 @@ function getAt(value: unknown, path: (string | number)[]): unknown {
 	return cur;
 }
 
-function setAt(value: unknown, path: (string | number)[], next: unknown): void {
+export function setAt(value: unknown, path: (string | number)[], next: unknown): void {
 	const parent = getAt(value, path.slice(0, -1));
 	const key = path.at(-1);
 	if (typeof key === 'number' && Array.isArray(parent)) parent[key] = next;

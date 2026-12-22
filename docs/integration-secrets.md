@@ -29,8 +29,7 @@ MARIMOHUB_SECRETS_KEK="$(openssl rand -base64 32)"
 You can set `MARIMOHUB_SECRETS_KEK_ID` to label new envelopes. Keep the KEK
 outside the deployment bucket.
 
-The API and storage formats call an inline encrypted value `managed`. API reads
-return this marker instead of the value:
+The API calls an inline encrypted value `managed`. Current settings return this marker:
 
 ```json
 { "$secret": { "kind": "managed", "set": true } }
@@ -43,11 +42,10 @@ CAUTION: Keep a backup of the KEK. If you lose it, the hub cannot decrypt existi
 
 ### Retention and deletion
 
-Each save creates an immutable integration version. Replacing an inline value
-adds new ciphertext and leaves the old version unchanged.
-
-Old ciphertext remains until you delete the integration and its version
-history. The API does not support separate deletion of one secret field.
+Replacing or clearing a credential leaves earlier revisions intact. Old
+ciphertext remains until you delete the integration and its entire history.
+[Restoring settings](./integrations.md#compare-and-restore-revisions) creates
+a new revision without decrypting old values or resolving old references.
 
 ## External secret references
 
@@ -66,7 +64,8 @@ The authoring shape is:
 }
 ```
 
-API reads return the backend and locator. They never return the resolved value.
+Current settings show the backend and locator. Revision comparisons hide both.
+Neither response includes the resolved value.
 
 | Operation           | Reference behavior                                |
 | ------------------- | ------------------------------------------------- |

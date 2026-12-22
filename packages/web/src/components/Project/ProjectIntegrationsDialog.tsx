@@ -830,7 +830,7 @@ function IntegrationConfirmation({
 			isOpen
 			onClose={onClose}
 			title={`${action} integration`}
-			description={`${action} "${entry.name}"? ${
+			description={`${action} "${entry.name}"? ${deleting ? 'Deletion permanently removes all revision history. ' : ''}${
 				scope === 'org'
 					? 'Same-name project overrides are unaffected.'
 					: 'Disabling this integration blocks inheritance. Deleting it restores inheritance if an enabled org default has the same name.'

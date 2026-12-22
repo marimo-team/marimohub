@@ -780,7 +780,7 @@ export function useIntegrationKindsQuery(enabled = true) {
 
 export type IntegrationsScope = { pid: string } | 'org';
 
-function integrationsListKey(scope: IntegrationsScope) {
+export function integrationsListKey(scope: IntegrationsScope) {
 	return scope === 'org' ? integrationKeys.org() : projectKeys.integrations(scope.pid);
 }
 
@@ -899,15 +899,27 @@ export function useIntegrationDetailQuery(scope: IntegrationsScope, integrationI
 }
 
 export function useSkillHistory(scope: IntegrationsScope, iid: string) {
+	return useIntegrationVersions(scope, iid, 'skills');
+}
+
+export function useIntegrationVersions(
+	scope: IntegrationsScope,
+	iid: string,
+	mode: 'skills' | 'settings',
+) {
+	const skills = mode === 'skills';
 	return useInfiniteQuery({
-		queryKey: [...integrationsListKey(scope), 'skill-history', iid],
+		queryKey: [...integrationsListKey(scope), skills ? 'skill-history' : 'history', iid],
 		initialPageParam: undefined as string | undefined,
 		gcTime: 0,
 		refetchOnMount: 'always',
 		retry: false,
-		refetchOnWindowFocus: false,
+		refetchOnWindowFocus: !skills,
 		queryFn: ({ pageParam, signal }) => {
-			const query = { include_skills: 'true' as const, cursor: pageParam };
+			const query = {
+				cursor: pageParam,
+				...(skills ? { include_skills: 'true' as const } : { limit: 20 }),
+			};
 			return apiData(
 				scope === 'org'
 					? apiClient.GET('/api/v1/org/integrations/{iid}/versions', {
@@ -1002,23 +1014,32 @@ export function useCreateIntegration(
 	);
 }
 
-function useIntegrationSettled(scope: IntegrationsScope) {
-	const invalidate = useInvalidate();
-	return (_data: unknown, error: Error | null, { id }: { id: string }) => {
-		// Reopening after a conflict must load the current version.
-		if (!error || isApiErrorCode(error, 'PRECONDITION_FAILED'))
-			invalidate(...integrationsInvalidations(scope, id));
-	};
+export function useIntegrationMutation<T, V extends { id: string }>(
+	scope: IntegrationsScope,
+	mutationFn: (variables: V) => Promise<T>,
+	meta?: { suppressErrorToast?: boolean },
+) {
+	const client = useQueryClient();
+	return useMutation({
+		mutationFn,
+		meta,
+		gcTime: 0,
+		onSettled: (_data, error, { id }) => {
+			// Reopening after a conflict must load the current version.
+			if (error && !isApiErrorCode(error, 'PRECONDITION_FAILED')) return;
+			for (const queryKey of integrationsInvalidations(scope, id))
+				void client.invalidateQueries({ queryKey });
+		},
+	});
 }
 
 export function useUpdateIntegration(
 	scope: IntegrationsScope,
 	opts?: { suppressErrorToast?: boolean },
 ) {
-	return useMutation({
-		meta: opts,
-		onSettled: useIntegrationSettled(scope),
-		mutationFn: ({
+	return useIntegrationMutation(
+		scope,
+		({
 			id,
 			etag,
 			...body
@@ -1044,24 +1065,22 @@ export function useUpdateIntegration(
 							body,
 						}),
 			),
-	});
+		opts,
+	);
 }
 
 export function useDeleteIntegration(scope: IntegrationsScope) {
-	return useMutation({
-		onSettled: useIntegrationSettled(scope),
-		mutationFn: ({ id, updated_at }: IntegrationEntry) => {
-			const header = { 'if-match': JSON.stringify(updated_at) };
-			return apiData(
-				scope === 'org'
-					? apiClient.DELETE('/api/v1/org/integrations/{iid}', {
-							params: { path: { iid: id }, header },
-						})
-					: apiClient.DELETE('/api/v1/projects/{pid}/integrations/{iid}', {
-							params: { path: { pid: scope.pid, iid: id }, header },
-						}),
-			);
-		},
+	return useIntegrationMutation(scope, ({ id, updated_at }: IntegrationEntry) => {
+		const header = { 'if-match': JSON.stringify(updated_at) };
+		return apiData(
+			scope === 'org'
+				? apiClient.DELETE('/api/v1/org/integrations/{iid}', {
+						params: { path: { iid: id }, header },
+					})
+				: apiClient.DELETE('/api/v1/projects/{pid}/integrations/{iid}', {
+						params: { path: { pid: scope.pid, iid: id }, header },
+					}),
+		);
 	});
 }
 

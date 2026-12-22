@@ -1,3 +1,4 @@
+import { IntegrationHistory } from './IntegrationHistory';
 import { OrgIntegrationImpact, useOrgImpact } from './OrgIntegrationImpact';
 import { inspectSkill } from '@/components/Skills/frontmatter';
 import { draftWarnings } from '@marimo-hub/core/chat/skill-draft';
@@ -255,6 +256,61 @@ function useIntegrationRequests({ scope, skillMode, entry, etag, kind, stale }: 
 	return { probe, test, resetProbe, persist, conflict, message, checkAccess, handleSaveError };
 }
 
+function useDraftValidation(
+	{ kind, initialConfig, entry, skillMode }: EditorFormProps,
+	{
+		name,
+		config,
+		hints,
+		skills,
+		ownership,
+	}: {
+		name: string;
+		config: Record<string, unknown>;
+		hints: UiHints;
+		skills?: Skill[];
+		ownership: ReturnType<typeof useSkillOwners>['data'];
+	},
+) {
+	const schema = kind.json_schema as JsonSchemaNode;
+	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
+	const form = useRef<HTMLFormElement>(null);
+	const validateDraft = (requireName: boolean, peers?: typeof ownership) => {
+		const nextErrors = {
+			...validateValue(
+				schema,
+				skills ? { ...config, skills: undefined } : config,
+				'',
+				true,
+				kind.secret_sources,
+			),
+			...validateCodeFields(schema, config, hints),
+			...(skills && skillErrors(skills, peers?.taken)),
+		};
+		if (requireName && !INTEGRATION_NAME_RE.test(name.trim())) {
+			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
+		}
+		if (requireName && peers?.shadowsInherited)
+			nextErrors.__name = 'Choose a different name to keep the inherited integration active.';
+		return nextErrors;
+	};
+	const errors = validationMode ? validateDraft(validationMode === 'save', ownership) : {};
+
+	const prepareConfig = ({ requireName = false } = {}) => {
+		const mode = requireName ? 'save' : 'test';
+		if (Object.keys(validateDraft(requireName)).length > 0) {
+			flushSync(() => setValidationMode(mode));
+			form.current?.querySelector<HTMLButtonElement>('[role="alert"] button')?.focus();
+			return;
+		}
+		setValidationMode(mode);
+		if (skillMode && entry) return { ...initialConfig, skills };
+		return asRecord(pruneForSubmit(schema, config));
+	};
+
+	return { form, errors, prepareConfig };
+}
+
 function EditorForm(props: EditorFormProps) {
 	const {
 		scope,
@@ -298,11 +354,10 @@ function EditorForm(props: EditorFormProps) {
 		hasSkills && (owners.isFetching || !owners.isFetchedAfterMount || owners.isError);
 	const ownership = owners.isFetchedAfterMount && owners.isSuccess ? owners.data : undefined;
 	const taken = ownership?.taken;
+	const [history, setHistory] = useState(false);
 	const [localSaving, setLocalSaving] = useState(false);
 	const isPending = skillMode?.saving ?? localSaving;
 	const setSaving = skillMode?.setSaving ?? setLocalSaving;
-	const [validationMode, setValidationMode] = useState<'save' | 'test' | null>(null);
-	const form = useRef<HTMLFormElement>(null);
 	const openSkill = useRef<(index: number) => void>(null);
 	const [baseline] = useState(() => JSON.stringify({ name: initialName, config: initialConfig }));
 	const dirty = JSON.stringify({ name, config }) !== baseline;
@@ -316,6 +371,7 @@ function EditorForm(props: EditorFormProps) {
 		(item) => item.scope === 'org' && item.id !== entryId && item.name === draftName,
 	);
 	const impactBlocked = !!impact && (impact.blocked || stale || !!nameConflict);
+	const restoreBlocked = conflict || stale || impactBlocked;
 	const saveDisabled =
 		(draft &&
 			(!reviewed || !instructions?.body.trim() || !!instructions.warning || hasCredentials)) ||
@@ -323,38 +379,13 @@ function EditorForm(props: EditorFormProps) {
 		impactBlocked ||
 		checking ||
 		(!!skillMode && (!dirty || (!editing && !hasSkills)));
-	const validateDraft = (requireName: boolean, peers?: typeof ownership) => {
-		const nextErrors = {
-			...validateValue(
-				schema,
-				skills ? { ...config, skills: undefined } : config,
-				'',
-				true,
-				kind.secret_sources,
-			),
-			...validateCodeFields(schema, config, hints),
-			...(skills && skillErrors(skills, peers?.taken)),
-		};
-		if (requireName && !INTEGRATION_NAME_RE.test(name.trim())) {
-			nextErrors.__name = 'Lowercase letters, digits, and hyphens; starting with a letter.';
-		}
-		if (requireName && peers?.shadowsInherited)
-			nextErrors.__name = 'Choose a different name to keep the inherited integration active.';
-		return nextErrors;
-	};
-	const errors = validationMode ? validateDraft(validationMode === 'save', ownership) : {};
-
-	const prepareConfig = ({ requireName = false } = {}) => {
-		const mode = requireName ? 'save' : 'test';
-		if (Object.keys(validateDraft(requireName)).length > 0) {
-			flushSync(() => setValidationMode(mode));
-			form.current?.querySelector<HTMLButtonElement>('[role="alert"] button')?.focus();
-			return;
-		}
-		setValidationMode(mode);
-		if (skillMode && editing) return { ...initialConfig, skills };
-		return asRecord(pruneForSubmit(schema, config));
-	};
+	const { form, errors, prepareConfig } = useDraftValidation(props, {
+		name,
+		config,
+		hints,
+		skills,
+		ownership,
+	});
 
 	const checkOwners = async () => {
 		await checkAccess();
@@ -430,11 +461,7 @@ function EditorForm(props: EditorFormProps) {
 								config: initialConfig,
 								skills: savedSkills,
 								dirty,
-								restoreState: impact?.loading
-									? 'checking'
-									: conflict || stale || impactBlocked
-										? 'blocked'
-										: 'ready',
+								restoreState: impact?.loading ? 'checking' : restoreBlocked ? 'blocked' : 'ready',
 								onDone: finishSave,
 								checkOwners: async () => (await checkOwners()).taken,
 							}
@@ -447,6 +474,20 @@ function EditorForm(props: EditorFormProps) {
 			/>
 		</Suspense>
 	);
+	if (history && entry && etag && !skillMode) {
+		return (
+			<IntegrationHistory
+				scope={scope}
+				entry={entry}
+				kind={kind}
+				etag={etag}
+				impact={impact}
+				blocked={restoreBlocked}
+				onBack={() => setHistory(false)}
+				onDone={onDone}
+			/>
+		);
+	}
 	return (
 		<form
 			ref={form}
@@ -479,6 +520,13 @@ function EditorForm(props: EditorFormProps) {
 						error={nameConflict ? 'Another org default already has this name.' : errors.__name}
 					/>
 				</div>
+			)}
+			{entry && etag && !skillMode && (
+				<RevisionHistoryButton
+					version={entry.current_version}
+					dirty={dirty}
+					onPress={() => setHistory(true)}
+				/>
 			)}
 			{impact && (
 				<OrgIntegrationImpact
@@ -544,6 +592,27 @@ function EditorForm(props: EditorFormProps) {
 				saveDisabled={saveDisabled}
 			/>
 		</form>
+	);
+}
+
+function RevisionHistoryButton({
+	version,
+	dirty,
+	onPress,
+}: {
+	version: number;
+	dirty: boolean;
+	onPress: () => void;
+}) {
+	return (
+		<div className="flex items-center gap-2 text-sm">
+			<Button type="button" size="sm" isDisabled={dirty} onPress={onPress}>
+				Revision history
+			</Button>
+			<span className="text-muted-foreground">
+				{dirty ? 'Save or discard changes to compare revisions.' : `Current revision · v${version}`}
+			</span>
+		</div>
 	);
 }
 
