@@ -151,7 +151,6 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 		priorError instanceof ApiRequestError &&
 		priorError.status === 422 &&
 		priorError.code === 'VALIDATION_ERROR';
-	const kind = fallback ? 'Snapshot' : change?.kind;
 	const unavailable = (!removed && !after) || (previous !== undefined && !before && !fallback);
 
 	const next = source && restoreSkill(skills, source);
@@ -244,25 +243,9 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 					<Skeleton className="h-40" />
 				) : historyFailed ? (
 					<p role="alert">Could not load skill history. Check your access and reopen the editor.</p>
-				) : preview && source && change ? (
+				) : preview ? (
 					<>
-						<p>
-							{current ? 'Replace' : 'Recreate'} <strong>{name}</strong> from{' '}
-							<strong>v{change.record.version}</strong> in a new integration version. All other
-							skills and settings stay unchanged.
-						</p>
-						{fallback && (
-							<p>You’re restoring a snapshot because the previous version is unreadable.</p>
-						)}
-						{!current && <p>If you renamed this skill, the new name stays in place.</p>}
-						<pre
-							aria-label="Full SKILL.md"
-							className="max-h-[50dvh] overflow-auto rounded-md border bg-muted/40 p-4 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere"
-						>
-							{source.content || '(Empty file)'}
-						</pre>
-						<SupportingFiles files={source.files} previous={current?.files ?? []} />
-						{current?.files && !source.files && <p>This version removes all supporting files.</p>}
+						<SkillRestoreSummary preview={preview} current={current} fallback={fallback} />
 						{notice}
 						<div className="flex justify-end gap-2">
 							<Button
@@ -320,7 +303,7 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 							<div className="max-h-48 space-y-1 overflow-auto md:max-h-[52dvh]">
 								{changes.map((item) => {
 									const { record } = item;
-									const label = item === change ? kind : item.kind;
+									const label = item === change && fallback ? 'Snapshot' : item.kind;
 									return (
 										<button
 											type="button"
@@ -372,63 +355,15 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 									Could not load this change. Select another version or reopen history.
 								</p>
 							) : change ? (
-								<div className="min-w-0 space-y-3">
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<h3 className="font-medium">
-											SKILL.md · {kind === 'Edited' && `v${change.record.version - 1} → `}v
-											{change.record.version}
-										</h3>
-										{source &&
-											(sameSkill(source, current) ? (
-												<span className="text-xs text-muted-foreground">Matches current skill</span>
-											) : (
-												<Button
-													type="button"
-													variant="primary"
-													size="sm"
-													isDisabled={blocked}
-													onPress={() => setPreview({ change, source })}
-												>
-													Preview restore
-												</Button>
-											))}
-									</div>
-									{fallback && (
-										<p>
-											Snapshot only. Version {previous} could not be read, so the changes and author
-											are unknown.
-										</p>
-									)}
-									<SupportingFiles
-										files={source?.files}
-										previous={before ? (before.files ?? []) : undefined}
-									/>
-									{change.record.change_note && (
-										<p className="text-xs wrap-anywhere text-muted-foreground">
-											Version note · {change.record.change_note}
-										</p>
-									)}
-									{!source && (
-										<p>Removed or renamed. Select an earlier version to recreate this name.</p>
-									)}
-									{kind === 'Edited' && source?.content === before?.content ? (
-										<p className="text-xs text-muted-foreground">SKILL.md is unchanged.</p>
-									) : kind === 'Snapshot' || !(source?.content || before?.content) ? (
-										<pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere">
-											{source?.content || '(Empty file)'}
-										</pre>
-									) : (
-										<div className="h-[42dvh]">
-											<Suspense fallback={<Skeleton className="h-full" />}>
-												<VersionDiffView
-													fileName="SKILL.md"
-													oldCode={before?.content ?? ''}
-													newCode={source?.content ?? ''}
-												/>
-											</Suspense>
-										</div>
-									)}
-								</div>
+								<SkillChangeDetails
+									change={change}
+									current={current}
+									source={source}
+									before={before}
+									fallback={fallback}
+									blocked={blocked}
+									onPreview={setPreview}
+								/>
 							) : (
 								<p>
 									{names.length === 0
@@ -443,5 +378,109 @@ function SkillHistoryDialog({ history, initialName, taken, onClose }: Props) {
 				)}
 			</div>
 		</DialogModal>
+	);
+}
+
+function SkillRestoreSummary({
+	preview: { change, source },
+	current,
+	fallback,
+}: {
+	preview: RestorePreview;
+	current?: Skill;
+	fallback: boolean;
+}) {
+	return (
+		<>
+			<p>
+				{current ? 'Replace' : 'Recreate'} <strong>{source.name}</strong> from{' '}
+				<strong>v{change.record.version}</strong> in a new integration version. All other skills and
+				settings stay unchanged.
+			</p>
+			{fallback && <p>You’re restoring a snapshot because the previous version is unreadable.</p>}
+			{!current && <p>If you renamed this skill, the new name stays in place.</p>}
+			<pre
+				aria-label="Full SKILL.md"
+				className="max-h-[50dvh] overflow-auto rounded-md border bg-muted/40 p-4 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere"
+			>
+				{source.content || '(Empty file)'}
+			</pre>
+			<SupportingFiles files={source.files} previous={current?.files ?? []} />
+			{current?.files && !source.files && <p>This version removes all supporting files.</p>}
+		</>
+	);
+}
+
+function SkillChangeDetails({
+	change,
+	current,
+	source,
+	before,
+	fallback,
+	blocked,
+	onPreview,
+}: {
+	change: SkillChange;
+	current?: Skill;
+	source?: Skill;
+	before?: Skill;
+	fallback: boolean;
+	blocked: boolean;
+	onPreview: (preview: RestorePreview) => void;
+}) {
+	const { record } = change;
+	const kind = fallback ? 'Snapshot' : change.kind;
+	return (
+		<div className="min-w-0 space-y-3">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<h3 className="font-medium">
+					SKILL.md · {kind === 'Edited' && `v${record.version - 1} → `}v{record.version}
+				</h3>
+				{source &&
+					(sameSkill(source, current) ? (
+						<span className="text-xs text-muted-foreground">Matches current skill</span>
+					) : (
+						<Button
+							type="button"
+							variant="primary"
+							size="sm"
+							isDisabled={blocked}
+							onPress={() => onPreview({ change, source })}
+						>
+							Preview restore
+						</Button>
+					))}
+			</div>
+			{fallback && (
+				<p>
+					Snapshot only. Version {record.version - 1} could not be read, so the changes and author
+					are unknown.
+				</p>
+			)}
+			<SupportingFiles files={source?.files} previous={before ? (before.files ?? []) : undefined} />
+			{record.change_note && (
+				<p className="text-xs wrap-anywhere text-muted-foreground">
+					Version note · {record.change_note}
+				</p>
+			)}
+			{!source && <p>Removed or renamed. Select an earlier version to recreate this name.</p>}
+			{kind === 'Edited' && source?.content === before?.content ? (
+				<p className="text-xs text-muted-foreground">SKILL.md is unchanged.</p>
+			) : kind === 'Snapshot' || !(source?.content || before?.content) ? (
+				<pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere">
+					{source?.content || '(Empty file)'}
+				</pre>
+			) : (
+				<div className="h-[42dvh]">
+					<Suspense fallback={<Skeleton className="h-full" />}>
+						<VersionDiffView
+							fileName="SKILL.md"
+							oldCode={before?.content ?? ''}
+							newCode={source?.content ?? ''}
+						/>
+					</Suspense>
+				</div>
+			)}
+		</div>
 	);
 }
