@@ -62,7 +62,6 @@ describe('IntegrationInventoryService', () => {
 		expect(result).toEqual({
 			rows: [],
 			coverage: { partial: true, projects_scanned: 0 },
-			facets: { kinds: [] },
 		});
 	});
 
@@ -73,7 +72,6 @@ describe('IntegrationInventoryService', () => {
 		expect(list).toHaveBeenCalledWith(projects[0].id, expect.objectContaining({ maxHeads: 500 }));
 		expect(result.coverage).toEqual({ partial: true, projects_scanned: 1 });
 		expect(result.rows[0].projects).toMatchObject([{ project_id: projects[1].id }]);
-		expect(result.facets.kinds).toEqual([{ kind: 'postgres', count: 1 }]);
 	});
 
 	it('times out during project authorization without admitting late metadata', async () => {
@@ -87,7 +85,6 @@ describe('IntegrationInventoryService', () => {
 			expect(await pending).toEqual({
 				rows: [],
 				coverage: { partial: true, projects_scanned: 0 },
-				facets: { kinds: [] },
 			});
 			late.resolve(projects[0]);
 			await vi.advanceTimersByTimeAsync(0);

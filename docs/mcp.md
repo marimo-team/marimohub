@@ -278,16 +278,16 @@ Use `stop_session` to stop a session explicitly.
 
 ## Connection setup
 
-If a connection is missing, call `start_connection_setup` with `project` and `kind`.
-Show the [private setup link](./integrations.md#set-up-a-missing-connection) or
-the copyable `manager_request`. Never ask for credentials or pass configuration
-to a tool. Both setup tools require `integration.read`. Managers with read, run
-or edit tokens can open the link and sign in as the same user. Saving requires
-`integration.manage` in the browser session.
+Call `start_connection_setup` with `project` and `kind`. Show the copyable
+`manager_request` or the [private setup link](./integrations.md#set-up-a-missing-connection).
+Never collect credentials or send configuration to a tool.
 
-Wait for the user to resume. Then call `get_connection_setup_status` with
-`project` and `request_id`. A completed request returns the integration ID.
-Do not poll or automatically rerun the original operation.
+Both tools require `integration.read`. Managers using read, run or edit tokens
+can open the link in a browser as the same user with `integration.manage`.
+
+Only private links have a `request_id`. Wait for the user to resume, then call
+`get_connection_setup_status` with `project` and `request_id` to get the saved
+integration ID. Do not poll or automatically rerun the original operation.
 
 ## Discover data
 

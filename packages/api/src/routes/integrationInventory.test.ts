@@ -98,9 +98,9 @@ describe('GET /integrations/inventory', () => {
 		expect(page).toMatchObject({
 			total: 3,
 			coverage: { partial: false, projects_scanned: 3 },
-			facets: { kinds: [{ kind: 'postgres', count: 3 }] },
 			next_cursor: null,
 		});
+		expect(page).not.toHaveProperty('facets');
 		expect(page.items).toHaveLength(3);
 		expect(page.items).toEqual(
 			expect.arrayContaining([
@@ -156,7 +156,6 @@ describe('GET /integrations/inventory', () => {
 			items: [],
 			total: 0,
 			next_cursor: null,
-			facets: { kinds: [] },
 			coverage: { projects_scanned: 0, partial: false },
 		});
 		await expectError(await request('GET', selected), 404);
@@ -198,6 +197,35 @@ describe('GET /integrations/inventory', () => {
 		await expectError(await request('GET', `/projects/${id}/integrations/${local.id}`), 404);
 	});
 
+	it('keeps a cross-kind override on separate pages of a partial scan', async () => {
+		const { project, request, org, integrations, addHeadlessDirectories } = await setup();
+		const skipped = await project('Over budget', 'viewer');
+		const included = await project('Included', 'viewer');
+		const inherited = await org.create(connection, ACTOR);
+		const local = await integrations.create(
+			included,
+			{ kind: 'custom_env', name: connection.name, config: { vars: { MODE: 'fixture' } } },
+			ACTOR,
+		);
+		await addHeadlessDirectories(MAX_INTEGRATIONS_PER_SCOPE + 1, skipped);
+		const first = await expectOk(await request('GET', `${path}?limit=1`), operation);
+		const last = await nextPage(request, first.next_cursor);
+		for (const page of [first, last]) {
+			expect(page).toMatchObject({ total: 2, coverage: { partial: true, projects_scanned: 1 } });
+			expect(page.items).toHaveLength(1);
+		}
+		expect(last.next_cursor).toBeNull();
+		expect([...first.items, ...last.items]).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: inherited.id,
+					projects: [expect.objectContaining({ project_id: included, shadowed: true })],
+				}),
+				expect.objectContaining({ id: local.id, kind: 'custom_env' }),
+			]),
+		);
+	});
+
 	it('reports partial coverage without counting an over-budget project', async () => {
 		const { project, request, org, addHeadlessDirectories } = await setup();
 		const skipped = await project('Over budget', 'viewer');
@@ -210,7 +238,7 @@ describe('GET /integrations/inventory', () => {
 		expect(page.total).toBe(1);
 	});
 
-	it('keeps hidden projects out of counts, facets and cursors for integration-only grants', async () => {
+	it('keeps hidden projects out of counts and cursors for integration-only grants', async () => {
 		const { project, api, projects, integrations, org } = await setup();
 		const visible = await project('Visible', 'viewer');
 		await integrations.create(visible, connection, ACTOR);
@@ -240,7 +268,7 @@ describe('GET /integrations/inventory', () => {
 			const last = await nextPage(request, first.next_cursor);
 			expect(last.items).toMatchObject([{ projects: [{ project_id: visible }] }]);
 			expect(last.next_cursor).toBeNull();
-			expect(last.facets.kinds).toEqual([{ kind: 'postgres', count: 2 }]);
+			expect(last.total).toBe(2);
 		}
 		expect(new Set(list.mock.calls.map(([id]) => id))).toEqual(new Set([visible]));
 		await projects.removeMember(visible, reader, ACTOR);
@@ -250,7 +278,6 @@ describe('GET /integrations/inventory', () => {
 			total: 0,
 			items: [],
 			coverage: { projects_scanned: 0 },
-			facets: { kinds: [] },
 		});
 		expect(list).not.toHaveBeenCalled();
 	});
@@ -461,7 +488,7 @@ describe('GET /integrations/inventory', () => {
 		expect(JSON.stringify(first)).not.toContain('secret-value');
 		const last = await nextPage(request, first.next_cursor);
 		expect(last.next_cursor).toBeNull();
-		expect(last.facets.kinds).toEqual([{ kind: 'postgres', count: 600 }]);
+		expect(last.total).toBe(600);
 		expect(new Set([...first.items, ...last.items].map((row) => row.id))).toEqual(expected);
 	});
 });

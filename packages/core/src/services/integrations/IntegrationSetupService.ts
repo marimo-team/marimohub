@@ -76,7 +76,7 @@ export class IntegrationSetupService {
 		});
 	}
 
-	start(kind: string, destination: SetupRequest['destination']) {
+	start(kind: string, destination: 'chat' | 'mcp') {
 		return this.mutate((requests) => {
 			if (requests.length >= MAX_REQUESTS)
 				throw new ResourceExhaustedError('Too many setup requests. Try again later.');
@@ -105,21 +105,20 @@ export class IntegrationSetupService {
 		return request;
 	}
 
-	async save(
+	async save<T extends { id: IntegrationId }>(
 		id: string,
-		create: (
-			kind: string,
-			markPublishing: (candidate: IntegrationId) => Promise<void>,
-		) => Promise<IntegrationId>,
+		kind: string,
+		create: (markPublishing: (candidate: IntegrationId) => Promise<void>) => Promise<T>,
 	) {
-		const claim = await this.update(id, (request) => {
+		await this.update(id, (request) => {
 			if (request.status !== 'pending') throw new ConflictError('Setup already submitted.');
+			if (request.kind !== kind) throw new ValidationError('Setup connection type does not match.');
 			request.status = 'saving';
 		});
 		let publishing = false;
-		let integrationId: IntegrationId;
+		let detail: T;
 		try {
-			integrationId = await create(claim.kind, async (candidate) => {
+			detail = await create(async (candidate) => {
 				publishing = true;
 				await this.update(id, (request) => {
 					request.integration_id = candidate;
@@ -142,26 +141,25 @@ export class IntegrationSetupService {
 				'Could not confirm creation. Check project integrations before starting again.',
 			);
 		}
-		const completed: SetupRequest = {
-			...claim,
-			status: 'completed',
-			integration_id: integrationId,
-			expires_at: new Date(Date.now() + TTL).toISOString(),
-		};
 		// Retry the receipt alone. The saving claim still prevents duplicate creation.
 		for (let attempt = 0; attempt < 3; attempt++) {
 			try {
-				return await this.update(id, (request) => Object.assign(request, completed));
+				await this.update(id, (request) => {
+					request.status = 'completed';
+					request.integration_id = detail.id;
+					request.expires_at = new Date(Date.now() + TTL).toISOString();
+				});
+				break;
 			} catch (error) {
 				if (attempt === 2)
 					logOperationalError(
 						'integration_setup_receipt_failed',
-						{ integration_id: integrationId },
+						{ integration_id: detail.id },
 						error,
 					);
 			}
 		}
-		return completed;
+		return detail;
 	}
 }
 

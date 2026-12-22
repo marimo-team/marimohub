@@ -7,7 +7,7 @@ import type { StopTarget } from './sessionStop';
 import { stopSessionSafely } from './sessionStop';
 import { retrySessionAdmission } from './sessionRetry';
 import { readSessionStart } from './sessionStartupStream';
-import type { components } from '@marimo-hub/client';
+import type { components, operations } from '@marimo-hub/client';
 import type { SandboxStartupSnapshot } from '@marimo-hub/core/ports/sandbox';
 import type { MemberSelector } from '@marimo-hub/core/identity-match';
 import { MAX_RESOLVED_USERS } from '@marimo-hub/core/constants';
@@ -26,7 +26,7 @@ import {
 	keepPreviousData,
 } from '@tanstack/react-query';
 import type { InfiniteData, QueryClient, QueryFunctionContext } from '@tanstack/react-query';
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
 	apiClient,
 	apiData,
@@ -834,7 +834,7 @@ async function listAllIntegrations(
  * stale too: project-wide for a project mutation, everywhere for an org one
  * (inherited instances are browsable from every project).
  */
-function integrationsInvalidations(scope: IntegrationsScope, integrationId?: string) {
+export function integrationsInvalidations(scope: IntegrationsScope, integrationId?: string) {
 	const detail =
 		integrationId === undefined
 			? []
@@ -992,23 +992,29 @@ export function useSkillOwners(
 	});
 }
 
+type CreateBody =
+	operations['integrations.project.create']['requestBody']['content']['application/json'];
+
+export function createProjectIntegration(pid: string, body: CreateBody) {
+	return apiData(
+		apiClient.POST('/api/v1/projects/{pid}/integrations', { params: { path: { pid } }, body }),
+	);
+}
+
 export function useCreateIntegration(
 	scope: IntegrationsScope,
 	opts?: { suppressErrorToast?: boolean },
 ) {
-	return useApiMutation(
-		(body: { kind: string; name: string; config: Record<string, unknown> }) =>
-			apiData(
-				scope === 'org'
-					? apiClient.POST('/api/v1/org/integrations', { body })
-					: apiClient.POST('/api/v1/projects/{pid}/integrations', {
-							params: { path: { pid: scope.pid } },
-							body,
-						}),
-			),
-		() => integrationsInvalidations(scope),
-		opts,
-	);
+	const invalidate = useInvalidate();
+	return useMutation({
+		mutationFn: (body: Omit<CreateBody, 'setup_request_id'>) =>
+			scope === 'org'
+				? apiData(apiClient.POST('/api/v1/org/integrations', { body }))
+				: createProjectIntegration(scope.pid, body),
+		gcTime: 0,
+		meta: opts,
+		onSuccess: () => invalidate(...integrationsInvalidations(scope)),
+	});
 }
 
 export function useIntegrationMutation<T, V extends { id: string }>(
@@ -1131,14 +1137,22 @@ export function useProjectRoleQuery(projectId: string | undefined) {
 	});
 }
 
-/** Tests either an unsaved config or a stored integration by id. */
+type TestRequest = components['schemas']['IntegrationTestRequest'] & { etag?: string };
+
 export function useTestIntegration(scope: IntegrationsScope) {
-	return useMutation({
+	// Mutation variables stay cached while the editor is open. Give each probe an
+	// opaque key so an offline or overlapping test can only send its own draft.
+	const [drafts] = useState(() => new Map<symbol, TestRequest>());
+	const probe = useMutation({
+		gcTime: 0,
 		meta: { suppressErrorToast: true },
-		mutationFn: ({
-			etag,
-			...body
-		}: components['schemas']['IntegrationTestRequest'] & { etag?: string }) => {
+		onSettled: (_data, _error, key) => {
+			drafts.delete(key);
+		},
+		mutationFn: (key: symbol) => {
+			const request = drafts.get(key);
+			if (!request) throw new Error('Test request unavailable');
+			const { etag, ...body } = request;
 			const header = etag ? { 'if-match': etag } : {};
 			return apiData(
 				scope === 'org'
@@ -1150,6 +1164,14 @@ export function useTestIntegration(scope: IntegrationsScope) {
 			);
 		},
 	});
+	return {
+		...probe,
+		mutate(request: TestRequest) {
+			const key = Symbol('connection test');
+			drafts.set(key, request);
+			probe.mutate(key);
+		},
+	};
 }
 
 export function useQueryReadinessQuery(

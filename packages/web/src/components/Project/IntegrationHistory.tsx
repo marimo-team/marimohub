@@ -125,7 +125,7 @@ function Comparison({
 	const data = comparison.data;
 	const [opened, setOpened] = useState<string>();
 	if (!opened && comparison.isSuccess && comparison.isFetchedAfterMount)
-		setOpened(comparison.data.comparisonTag);
+		setOpened(comparison.data.etag);
 	const confirmed = !!reviewed && reviewed === impact?.data;
 	if (lostHistoryAccess(restore.error) || lostHistoryAccess(comparison.error))
 		return <AccessLost />;
@@ -133,7 +133,7 @@ function Comparison({
 		(restore.error instanceof ApiRequestError && restore.error.status === 412) ||
 		data?.updated_at !== entry.updated_at ||
 		data?.current_version !== entry.current_version ||
-		opened !== data?.comparisonTag;
+		opened !== data?.etag;
 	const ready = data?.credentials.every(({ path }) => {
 		const choice = choices[path];
 		if (typeof choice !== 'object') return !!choice;

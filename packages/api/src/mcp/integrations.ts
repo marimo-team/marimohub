@@ -156,8 +156,7 @@ export function registerIntegrationTools(
 					kind,
 					destination: request.attachmentContext ? 'chat' : 'mcp',
 				});
-				if ('manager_request' in setup)
-					return { status: 'manager_required', manager_request: setup.manager_request };
+				if (!('request_id' in setup)) return setup;
 				return {
 					request_id: setup.request_id,
 					status: setup.status,

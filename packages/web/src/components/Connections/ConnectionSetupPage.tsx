@@ -2,21 +2,30 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { CheckCircle2, CircleAlert, Copy, Database } from 'lucide-react';
 import { useTimeout } from '@/hooks/useTimeout';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { useIntegrationKindsQuery, useProjectQuery, useUserQuery } from '@/api/hooks';
 import { useStartSetup, useConnectionSetup } from '@/api/integrationSetup';
-import { ApiRequestError } from '@/api/client';
+import { canManageProject } from '@/lib/roles';
 import { supportsIntegrationDataPage } from '@/lib/integrationNotebook';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { Button, LinkButton, Page } from '@/components/ui';
 import { IntegrationEditor } from '../Project/IntegrationEditor';
 import { IntegrationEditorGuard } from '../Project/IntegrationEditorGuard';
 
-function ChooseConnection({ pid }: { pid: string }) {
+type SetupProps = { pid: string; actor: string };
+
+function ChooseConnection({ pid, actor, manager }: SetupProps & { manager: boolean }) {
 	const [params] = useSearchParams();
-	const navigate = useNavigate();
-	const start = useStartSetup(pid, params.get('from') === 'chat' ? 'chat' : 'data');
+	const destination = params.get('from') === 'chat' ? 'chat' : 'data';
+	const start = useStartSetup(pid, destination);
+	const [direct, setDirect] = useState<string>();
 	const kinds = useIntegrationKindsQuery();
+	const selected = start.data?.status === 'direct' ? start.variables : direct;
+	if (selected) return <SetupRequest pid={pid} actor={actor} direct={selected} />;
+	if (start.data && 'request_id' in start.data)
+		return <Navigate replace to={`/projects/${pid}/connection-setup/${start.data.request_id}`} />;
+	if (start.data?.status === 'manager_required')
+		return <ManagerRequest message={start.data.manager_request} />;
 	if (kinds.isPending) return <p>Loading connection types…</p>;
 	const options = kinds.data?.filter(supportsIntegrationDataPage);
 	if (!options?.length) return <p>Connection setup is unavailable.</p>;
@@ -28,14 +37,10 @@ function ChooseConnection({ pid }: { pid: string }) {
 					<Button
 						key={kind.kind}
 						isDisabled={start.isPending}
-						onPress={() =>
-							start.mutate(kind.kind, {
-								onSuccess: ({ request_id }) =>
-									void navigate(`/projects/${pid}/connection-setup/${request_id}`, {
-										replace: true,
-									}),
-							})
-						}
+						onPress={() => {
+							if (manager && destination === 'data') return setDirect(kind.kind);
+							start.mutate(kind.kind);
+						}}
 					>
 						{kind.title}
 					</Button>
@@ -83,11 +88,6 @@ function ManagerRequest({ message }: { message: string }) {
 	);
 }
 
-function failureStatus(error: unknown) {
-	// Network errors have no HTTP status. Reserve undefined for a form without a failure.
-	return error instanceof ApiRequestError ? (error.status ?? 0) : 0;
-}
-
 function setupFailure(status: number | undefined) {
 	switch (status) {
 		case undefined:
@@ -119,11 +119,12 @@ function setupFailure(status: number | undefined) {
 	}
 }
 
-function SetupRequest({ pid, id, actor }: { pid: string; id: string; actor: string }) {
-	const { query, save, saving } = useConnectionSetup(pid, id, actor);
+function SetupRequest({ pid, id, actor, direct }: SetupProps & { id?: string; direct?: string }) {
+	const { query, save, saving, savedId, failure: status } = useConnectionSetup(pid, actor, id);
 	const request = query.data;
-	const kinds = useIntegrationKindsQuery(request?.status === 'pending' && !request.manager_request);
-	const [saveFailure, setSaveFailure] = useState<number>();
+	const kinds = useIntegrationKindsQuery(
+		!!direct || (request?.status === 'pending' && !request.manager_request),
+	);
 	const [expired, setExpired] = useState(false);
 	useTimeout(
 		() => setExpired(true),
@@ -131,44 +132,62 @@ function SetupRequest({ pid, id, actor }: { pid: string; id: string; actor: stri
 			? Math.max(0, Date.parse(request.expires_at) - Date.now())
 			: null,
 	);
-	if (query.isPending) return <p>Loading setup…</p>;
-	if (!request)
+	if (!direct && query.isPending) return <p>Loading setup…</p>;
+	if (!direct && !request)
 		return (
 			<SetupPanel alert icon={<CircleAlert className="size-4" />} title="Setup unavailable">
-				<p>This request expired or is unavailable to your account. Start again from the project.</p>
-				<LinkButton to={`/projects/${pid}/connection-setup`}>Start a new setup</LinkButton>
+				{status === 404 ? (
+					<>
+						<p>This request expired or is unavailable to your account.</p>
+						<LinkButton to={`/projects/${pid}/connection-setup`}>Start a new setup</LinkButton>
+					</>
+				) : (
+					<>
+						<p>Could not check setup status. Retry before starting another setup.</p>
+						<Button isPending={query.isFetching} onPress={() => void query.refetch()}>
+							Retry status
+						</Button>
+					</>
+				)}
 			</SetupPanel>
 		);
-	if (request.manager_request) return <ManagerRequest message={request.manager_request} />;
-	if (request.status === 'completed')
+	if (request?.manager_request) return <ManagerRequest message={request.manager_request} />;
+	const integrationId = savedId ?? request?.integration_id;
+	if (integrationId && (savedId || request?.status === 'completed'))
 		return (
 			<SetupPanel icon={<CheckCircle2 className="size-5 text-primary" />} title="Connection saved">
 				<p className="text-muted-foreground">
 					Integration ID{' '}
 					<code className="select-all rounded bg-muted px-2 py-1 text-foreground">
-						{request.integration_id}
+						{integrationId}
 					</code>
 				</p>
-				{request.destination === 'mcp' ? (
+				{request?.destination === 'mcp' ? (
 					<p>Return to your MCP client and ask it to continue.</p>
-				) : request.destination === 'chat' ? (
+				) : request?.destination === 'chat' ? (
 					<p>Return to your Chat tab and send a message to continue.</p>
 				) : (
-					<LinkButton variant="primary" to={`/projects/${pid}/data/${request.integration_id}`}>
+					<LinkButton variant="primary" to={`/projects/${pid}/data/${integrationId}`}>
 						Open in Data
 					</LinkButton>
 				)}
 			</SetupPanel>
 		);
-	if (request.status !== 'pending')
+	if (request && request.status !== 'pending')
 		return <p>Already submitted. Check project integrations before starting another setup.</p>;
 	if (kinds.isPending) return <p>Loading form…</p>;
-	const kind = kinds.data?.find((item) => item.kind === request.kind);
+	const kind = kinds.data?.find(
+		(item) => item.kind === (direct ?? request?.kind) && supportsIntegrationDataPage(item),
+	);
 	if (!kind) return <p>Connection type unavailable.</p>;
 	// Expiry closes an editable form, but an accepted save can still be recovered by ID.
-	const problem = setupFailure(query.error ? failureStatus(query.error) : saveFailure);
+	const problem = setupFailure(status);
 	const failure = saving ? undefined : expired && !problem?.action ? setupFailure(404) : problem;
 	const blocked = !!failure?.action;
+	const setupPath = `/projects/${pid}/connection-setup`;
+	const recoveryPath = failure?.restart
+		? `${setupPath}?from=${request?.destination}`
+		: `${setupPath}/${id}`;
 	return (
 		<IntegrationEditorGuard>
 			<h2 className="mb-3 font-medium">{kind.title}</h2>
@@ -184,15 +203,11 @@ function SetupRequest({ pid, id, actor }: { pid: string; id: string; actor: stri
 					<p className="text-destructive">{failure.message}</p>
 					{blocked && (
 						<LinkButton
-							to={
-								failure.restart
-									? `/projects/${pid}/connection-setup?from=${request.destination}`
-									: `/projects/${pid}/connection-setup/${id}`
-							}
+							to={direct ? `/projects/${pid}/data` : recoveryPath}
 							target="_blank"
 							rel="noopener noreferrer"
 						>
-							{failure.action}
+							{direct ? 'Check Data' : failure.action}
 						</LinkButton>
 					)}
 				</div>
@@ -203,13 +218,7 @@ function SetupRequest({ pid, id, actor }: { pid: string; id: string; actor: stri
 					kind={kind}
 					onDone={() => {}}
 					onSetupSave={async (name, config) => {
-						if (blocked) return;
-						setSaveFailure(undefined);
-						try {
-							await save(name, config);
-						} catch (err) {
-							setSaveFailure(failureStatus(err));
-						}
+						if (!blocked) await save(kind.kind, name, config);
 					}}
 				/>
 			</div>
@@ -223,17 +232,19 @@ export default function ConnectionSetupPage() {
 	const { data: user } = useUserQuery();
 	return (
 		<Page title="Set up a connection" context={project.name}>
-			<div className="mx-auto max-w-3xl text-sm">
+			<div
+				className="mx-auto max-w-3xl text-sm"
+				key={JSON.stringify([pid, user?.id, requestId, project.your_role])}
+			>
 				{user &&
 					(requestId ? (
-						<SetupRequest
-							key={JSON.stringify([pid, requestId, user.id])}
+						<SetupRequest pid={pid} actor={user.id} id={requestId} />
+					) : (
+						<ChooseConnection
 							pid={pid}
 							actor={user.id}
-							id={requestId}
+							manager={canManageProject(project.your_role)}
 						/>
-					) : (
-						<ChooseConnection pid={pid} />
 					))}
 			</div>
 		</Page>

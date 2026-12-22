@@ -1,3 +1,4 @@
+import type { ReferenceSecretValue } from '../services/integrations/secretFields';
 import type { PersonalOAuthProfiles } from '../services/integrations/personalOAuth';
 import type { TempS3Creds } from './credentialBroker';
 import type { IntegrationId, RunId, SessionId, UserId } from '../ids';
@@ -300,9 +301,7 @@ export interface IntegrationComparison {
 
 export type RestoreCredentials = Record<
 	string,
-	| 'keep'
-	| 'clear'
-	| { value: string | { $secret: { kind: 'reference'; backend: string; locator: string } } }
+	'keep' | 'clear' | { value: string | ReferenceSecretValue }
 >;
 
 export interface IntegrationVersionMeta {

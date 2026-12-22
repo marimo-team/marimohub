@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import type { operations } from '@marimo-hub/client';
-import { apiClient, apiData, apiDataWithResponse, ApiRequestError } from './client';
+import { apiClient, apiData, ApiRequestError } from './client';
 import { integrationsListKey, useIntegrationMutation } from './hooks';
 import type { IntegrationsScope } from './hooks';
 
@@ -21,7 +21,7 @@ export function integrationComparisonOptions(
 		refetchOnWindowFocus: 'always',
 		refetchOnMount: 'always',
 		queryFn: async ({ signal }) => {
-			const { data, response } = await apiDataWithResponse(
+			const data = await apiData(
 				scope === 'org'
 					? apiClient.GET('/api/v1/org/integrations/{iid}/versions/{version}', {
 							params: { path: { iid, version } },
@@ -32,9 +32,8 @@ export function integrationComparisonOptions(
 							signal,
 						}),
 			);
-			const comparisonTag = response.headers.get('etag');
-			if (!comparisonTag) throw new Error('Missing comparison ETag');
-			return { ...data, comparisonTag };
+			if (!data.etag) throw new Error('Missing comparison ETag');
+			return data;
 		},
 	});
 }
