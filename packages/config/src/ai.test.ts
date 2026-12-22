@@ -54,7 +54,7 @@ describe('makeAi', () => {
 				provider: alternateProvider,
 				modelId: alternate,
 			});
-			expect(ai!.languageModel).toMatchObject({ provider, modelId: model });
+			expect(ai!.languageModelFor!(model)).toMatchObject({ provider, modelId: model });
 		},
 	);
 
@@ -104,7 +104,7 @@ describe('makeAi', () => {
 			MARIMOHUB_AI_UPSTREAM_PROJECT: 'project-id',
 		});
 		await streamText({
-			model: ai!.languageModel!,
+			model: ai!.languageModelFor!(model),
 			prompt: 'Hello',
 			maxOutputTokens: expected.max_completion_tokens ?? expected.max_tokens,
 		}).consumeStream();
@@ -128,7 +128,7 @@ describe('makeAi', () => {
 
 	it('exposes a chat model with default budgets and honours MARIMOHUB_AI_CHAT=off', () => {
 		const on = makeAi(aiEnv).ai!;
-		expect(on.languageModel).toBeDefined();
+		expect(on.languageModelFor).toBeDefined();
 		expect(on.chat).toEqual({
 			taskTimeoutSeconds: 300,
 			permissionTimeoutSeconds: 300,
@@ -146,7 +146,7 @@ describe('makeAi', () => {
 		});
 		const off = makeAi({ ...aiEnv, MARIMOHUB_AI_CHAT: 'off' }).ai!;
 		expect(off.chat).toBeUndefined();
-		expect(off.languageModel).toBeDefined();
+		expect(off.languageModelFor).toBeDefined();
 	});
 
 	it.each([

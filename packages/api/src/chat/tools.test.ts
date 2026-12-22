@@ -169,7 +169,7 @@ async function catalogFixture(
 	const bucket = await createInitializedBucket();
 	const integrations = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry() });
 	const deps = {
-		...chatAi(model, runtime ? { languageModel: undefined, chatRuntime: runtime } : {}),
+		...chatAi(model, runtime ? { languageModelFor: undefined, chatRuntime: runtime } : {}),
 		integrations,
 		sourceControl: chatRepository().sourceControl,
 		policy: { chatMcpEndpoints: [approvedUrl, queuedUrl] },

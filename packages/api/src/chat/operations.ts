@@ -24,7 +24,7 @@ import {
 import type { NotebookId, Project } from '@marimo-hub/core';
 import { DomainError, UnavailableError, ValidationError } from '@marimo-hub/core/errors';
 import { DEFAULT_CHAT_CONFIG } from '../context';
-import type { ApiDeps } from '../context';
+import type { AiProxyConfig, ApiDeps } from '../context';
 import { logEvent } from '../log';
 import { withRequestMemo } from '../requestMemo';
 import { loadAuthorizedNotebookMeta } from '../shared';
@@ -68,17 +68,24 @@ function conversations(deps: ApiDeps, leaseDurationMs?: number): ConversationSer
 	return new ConversationService(deps.bucket, Date.now, leaseDurationMs ? { leaseDurationMs } : {});
 }
 
-function chatModels(ai: NonNullable<ApiDeps['ai']>) {
-	if (ai.chatRuntime || !ai.languageModelFor || !ai.allowedModels?.length) return;
-	const models = aiModelChoices(ai.model, ai.allowedModels);
-	return models.length > 1 ? models : undefined;
+function chatModels({ model, allowedModels, languageModelFor, chatRuntime }: AiProxyConfig) {
+	if (chatRuntime || !languageModelFor) return;
+	const ids = aiModelChoices(model, allowedModels ?? []);
+	const choices = ids.length > 1 ? ids : undefined;
+	return {
+		choices,
+		select(id?: string) {
+			return id && choices?.includes(id) ? id : choices?.[0];
+		},
+		get: (id = model) => languageModelFor(id),
+	};
 }
 
 export async function listConversations(input: ConversationOperationContext) {
 	await authorizeConversation(input);
 	return {
 		conversations: await conversations(input.deps).list(input.pid, input.principal.id),
-		models: chatModels(input.deps.ai!),
+		models: chatModels(input.deps.ai!)?.choices,
 	};
 }
 
@@ -369,6 +376,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 		? await authorizeChatCatalog(input)
 		: await authorizeConversation(input);
 	const ai = deps.ai!;
+	const models = chatModels(ai);
 	const capabilities = ai.chatRuntime?.capabilities ?? INFERENCE_CAPABILITIES;
 	if (selections.repositories?.length) {
 		requireCapability(capabilities, 'repositories');
@@ -442,10 +450,7 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 						runtime:
 							ai.chatRuntime ??
 							inferenceRuntime({
-								model:
-									turn.model && turn.model !== ai.model
-										? ai.languageModelFor!(turn.model)
-										: ai.languageModel!,
+								model: models!.get(turn.model),
 								providerOptions: ai.chatProviderOptions,
 								trace: { project_id: pid, conversation_id: cid },
 								telemetry: trace,
@@ -527,12 +532,8 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 					throw new ValidationError('Select pinned repositories on the conversation');
 			}
 		};
-		const models = chatModels(ai);
 		const options = {
-			resolveModel(saved: string | undefined) {
-				const requested = input.model ?? saved;
-				return requested && models?.includes(requested) ? requested : models?.[0];
-			},
+			resolveModel: (saved?: string) => models?.select(input.model ?? saved),
 			selections,
 			readOnlyToolNames: session.readOnlyToolNames,
 			authorizeRepositories,

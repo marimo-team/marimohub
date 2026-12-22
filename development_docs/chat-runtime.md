@@ -2,7 +2,10 @@
 
 Hub calls [`ChatRuntime.run(input, host)`](../packages/api/src/chat/runtime.ts)
 once per claimed turn after preparing context. [AI SDK inference](../packages/api/src/chat/inference.ts)
-runs in process without compute. Set `ai.chatRuntime` to supply another adapter.
+runs in process without compute. Hub calls `ai.languageModelFor(id)` with the
+selected model after checking the allowlist on each send or resume. An
+unavailable selection falls back to `ai.model`. Setting `ai.chatRuntime`
+supplies a custom adapter and bypasses the inference model picker and resolver.
 Both paths require `ai.chat` budgets. A sandbox adapter runs on the server and
 keeps host callbacks, credentials, MCP connections and the principal there.
 

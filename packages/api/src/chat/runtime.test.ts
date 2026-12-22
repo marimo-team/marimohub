@@ -35,7 +35,7 @@ async function fixture(
 	const api = createTestApi({
 		bucket: await createInitializedBucket(),
 		deps: {
-			...chatAi(model, runtime ? { languageModel: undefined, chatRuntime: runtime } : {}),
+			...chatAi(model, runtime ? { languageModelFor: undefined, chatRuntime: runtime } : {}),
 			deploymentSkills,
 		},
 	});

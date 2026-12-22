@@ -532,10 +532,9 @@ describe('Session routes (app mode)', () => {
 		const { request, app } = createTestApi({
 			bucket,
 			compute: fakeComputeFrom(fake.instance),
-			deps: chatAi(chatModel(), {
+			deps: chatAi(chatModel(textStream('Private answer')), {
 				model: claude,
 				allowedModels: [oss, claude, oss],
-				languageModelFor: () => chatModel(textStream('Private answer')),
 				upstreamFetch,
 				converse,
 			}),

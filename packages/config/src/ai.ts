@@ -207,7 +207,6 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 		bedrockProvider !== undefined && isAnthropicBedrockModel(id)
 			? bedrockProvider(id)
 			: chatModel(id);
-	const languageModel = languageModelFor(model);
 	const maxTokens = parseIntEnv(env, 'MARIMOHUB_AI_MAX_TOKENS');
 	if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1)) {
 		throw new ConfigError(
@@ -228,7 +227,6 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 			maxTokens,
 			rules: env.MARIMOHUB_AI_RULES,
 			tokenTtlSeconds: tokenTtl === undefined ? undefined : Seconds.of(tokenTtl),
-			languageModel,
 			languageModelFor,
 			chat: chatConfig(env),
 			converse:
@@ -245,7 +243,7 @@ export function makeAi(env: Env): Pick<ApiDeps, 'ai'> {
 							}),
 			async generateSql(input) {
 				const result = await generateText({
-					model: languageModel,
+					model: languageModelFor(model),
 					instructions:
 						sqlGenerationInstructions(input.dialect, env.MARIMOHUB_AI_RULES) +
 						(input.fileSource
