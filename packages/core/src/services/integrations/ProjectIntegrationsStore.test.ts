@@ -405,6 +405,485 @@ describe('ProjectIntegrationsStore', () => {
 		expect(v1).not.toBeNull();
 	});
 
+	it('never reauthorizes retired references and retains only current credentials', async () => {
+		const authorize = vi.fn();
+		const resolve = vi.fn(vaultResolver.resolve);
+		const store = makeStore(bucket, true, [{ ...vaultResolver, authorize, resolve }]);
+		const ref = (locator: string) => ({
+			$secret: { kind: 'reference', backend: 'vault', locator },
+		});
+		const { id } = await store.create(
+			pid,
+			{ kind: 'echo', name: 'prod', config: { token: ref('retired') } },
+			ACTOR,
+		);
+		await store.update(pid, id, { config: { token: ref('active') } }, ACTOR);
+		authorize.mockClear();
+		const missingBackend = makeStore(bucket);
+		const missing = await missingBackend.compareVersion(pid, id, 1);
+		expect(missing.credentials[0].can_keep).toBe(false);
+		await expect(
+			missingBackend.restoreVersion(pid, id, 1, { token: 'keep' }, ACTOR, missing.etag),
+		).rejects.toThrow(ValidationError);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(JSON.stringify(preview)).not.toMatch(/vault|active|retired|locator|\$secret/);
+		await expect(store.restoreVersion(pid, id, 1, {}, ACTOR, preview.etag)).rejects.toThrow(
+			ValidationError,
+		);
+		const result = await store.restoreVersion(pid, id, 1, { token: 'keep' }, ACTOR, preview.etag);
+		expect(result.config.token).toEqual(ref('active'));
+		expect(authorize.mock.calls.map(([ref]) => ref.locator)).toEqual(['active']);
+		expect(resolve).not.toHaveBeenCalled();
+	});
+
+	it('never matches a removed secret row to a different name at its index', async () => {
+		const store = new ProjectIntegrationsStore({
+			bucket,
+			registry: defaultRegistry(),
+			codec,
+			resolvers: [vaultResolver],
+		});
+		const { id } = await store.create(
+			pid,
+			{
+				kind: 'custom_env',
+				name: 'vars',
+				config: {
+					secrets: [
+						{
+							name: 'OLD',
+							value: { $secret: { kind: 'reference', backend: 'vault', locator: 'removed' } },
+						},
+					],
+				},
+			},
+			ACTOR,
+		);
+		await store.update(
+			pid,
+			id,
+			{ config: { secrets: [{ name: 'OTHER', value: 'current' }] } },
+			ACTOR,
+		);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(JSON.stringify(preview)).not.toContain('removed');
+		expect(preview.credentials).toEqual([
+			{ path: 'secrets[OLD].value', can_keep: false, can_clear: false, remove_only: false },
+			{ path: 'secrets[OTHER].value', can_keep: false, can_clear: true, remove_only: true },
+		]);
+		await expect(
+			store.restoreVersion(
+				pid,
+				id,
+				1,
+				{ 'secrets[OLD].value': 'keep', 'secrets[OTHER].value': 'clear' },
+				ACTOR,
+				preview.etag,
+			),
+		).rejects.toThrow(ValidationError);
+	});
+
+	it('keeps live credentials by name across a row removal and reorder', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const { id } = await store.create(
+			pid,
+			{
+				kind: 'custom_env',
+				name: 'vars',
+				config: {
+					vars: { REGION: 'west', MODE: 'reports' },
+					secrets: [
+						{ name: 'A', value: 'old-a' },
+						{ name: 'B', value: 'old-b' },
+					],
+				},
+			},
+			ACTOR,
+		);
+		await store.update(
+			pid,
+			id,
+			{
+				config: {
+					vars: { MODE: 'reports', REGION: 'west' },
+					secrets: [
+						{ name: 'B', value: 'live-b' },
+						{ name: 'C', value: 'live-c' },
+						{ name: 'A', value: 'live-a' },
+					],
+				},
+			},
+			ACTOR,
+		);
+		const preview = await store.compareVersion(pid, id, 1);
+		await store.restoreVersion(
+			pid,
+			id,
+			1,
+			{ 'secrets[A].value': 'keep', 'secrets[B].value': 'keep', 'secrets[C].value': 'clear' },
+			ACTOR,
+			preview.etag,
+		);
+		const render = await store.resolveForSession(pid, renderContext(createSessionId()));
+		expect(render?.vars).toMatchObject({ A: 'live-a', B: 'live-b' });
+		expect(render?.vars).not.toHaveProperty('C');
+	});
+
+	it('rejects a foreign kind or missing source even after a comparison was cached', async () => {
+		const store = new ProjectIntegrationsStore({
+			bucket,
+			registry: defaultRegistry(),
+			codec,
+			resolvers: [vaultResolver],
+		});
+		const config = {
+			host: 'database.internal',
+			database: 'a',
+			username: 'service',
+			password: { $secret: { kind: 'reference', backend: 'vault', locator: 'foreign/path' } },
+		};
+		const { id } = await store.create(pid, { kind: 'postgres', name: 'postgres', config }, ACTOR);
+		const mysql = await store.create(pid, { kind: 'mysql', name: 'mysql', config }, ACTOR);
+		await store.update(pid, id, { config: { ...config, password: 'active' } }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		const source = paths.project(pid).integration(id).version(1);
+		const foreign = await bucket.get(paths.project(pid).integration(mysql.id).version(1));
+		await bucket.put(source, await foreign!.text());
+		await expect(store.compareVersion(pid, id, 1)).rejects.toThrow(/metadata does not match/);
+		await expect(
+			store.restoreVersion(pid, id, 1, { password: 'keep' }, ACTOR, preview.etag),
+		).rejects.toThrow(ValidationError);
+		await bucket.delete(source);
+		await expect(
+			store.restoreVersion(pid, id, 1, { password: 'keep' }, ACTOR, preview.etag),
+		).rejects.toThrow(NotFoundError);
+		expect((await store.get(pid, id)).current_version).toBe(2);
+	});
+
+	it('checks current reference policy again at restore without opening historical credentials', async () => {
+		const authorize = vi.fn();
+		const resolve = vi.fn(vaultResolver.resolve);
+		const store = makeStore(bucket, true, [{ ...vaultResolver, authorize, resolve }]);
+		const { id } = await store.create(
+			pid,
+			{ kind: 'echo', name: 'prod', config: { token: 'historical' } },
+			ACTOR,
+		);
+		await store.update(
+			pid,
+			id,
+			{
+				config: {
+					token: { $secret: { kind: 'reference', backend: 'vault', locator: 'revoked-locator' } },
+				},
+			},
+			ACTOR,
+		);
+		const preview = await store.compareVersion(pid, id, 1);
+		authorize.mockImplementation(() => {
+			throw new Error('revoked-locator');
+		});
+		await expect(
+			store.restoreVersion(pid, id, 1, { token: 'keep' }, ACTOR, preview.etag),
+		).rejects.toThrow('Secret reference is not allowed for this integration scope.');
+		expect(resolve).not.toHaveBeenCalled();
+		expect((await store.listVersions(pid, id)).items.map((item) => item.version)).toEqual([2, 1]);
+	});
+
+	it('requires a replacement when plain environment variables redirect a retained key', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const config = (host: string, value: string) => ({
+			vars: { WANDB_BASE_URL: `https://${host}.example` },
+			secrets: [{ name: 'WANDB_API_KEY', value }],
+		});
+		const { id } = await store.create(
+			pid,
+			{ kind: 'custom_env', name: 'vars', config: config('old', 'retired') },
+			ACTOR,
+		);
+		await store.update(pid, id, { config: config('current', 'rotated') }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		const path = 'secrets[WANDB_API_KEY].value';
+		expect(preview.credentials).toMatchObject([{ path, can_keep: false }]);
+		await expect(
+			store.restoreVersion(pid, id, 1, { [path]: 'keep' }, ACTOR, preview.etag),
+		).rejects.toThrow(ValidationError);
+		await store.restoreVersion(pid, id, 1, { [path]: { value: 'new' } }, ACTOR, preview.etag);
+		const render = await store.resolveForSession(pid, renderContext(createSessionId()));
+		expect(render?.vars).toMatchObject({
+			WANDB_BASE_URL: 'https://old.example',
+			WANDB_API_KEY: 'new',
+		});
+	});
+
+	it.each([
+		{
+			target: 'Hive metastore',
+			selected: { uri: 'thrift://old:9083', kerberos: { enabled: true } },
+			current: { uri: 'thrift://current:9083' },
+		},
+		{
+			target: 'HDFS',
+			selected: {
+				uri: 'thrift://hive:9083',
+				storage: { scheme: 'hdfs', host: 'old', kerberos_ticket: '/tmp/ticket' },
+			},
+			current: { uri: 'thrift://hive:9083', storage: { scheme: 'hdfs', host: 'current' } },
+		},
+	])('blocks reactivation of Kerberos for an old $target', async ({ selected, current }) => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const { id } = await store.create(
+			pid,
+			{ kind: 'iceberg_hive', name: 'catalog', config: selected },
+			ACTOR,
+		);
+		await store.update(pid, id, { config: current }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(preview.requires_manual_auth).toBe(true);
+		await expect(store.restoreVersion(pid, id, 1, {}, ACTOR, preview.etag)).rejects.toThrow(
+			/runtime credentials/,
+		);
+		expect((await store.get(pid, id)).current_version).toBe(2);
+	});
+
+	it('allows restoring an HDFS host when neither side uses Kerberos', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const config = (host: string) => ({
+			uri: 'thrift://hive:9083',
+			storage: { scheme: 'hdfs', host },
+		});
+		const { id } = await store.create(
+			pid,
+			{ kind: 'iceberg_hive', name: 'catalog', config: config('old') },
+			ACTOR,
+		);
+		await store.update(pid, id, { config: config('current') }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(preview.requires_manual_auth).toBe(false);
+		const restored = await store.restoreVersion(pid, id, 1, {}, ACTOR, preview.etag);
+		expect(restored.config.storage).toMatchObject({ host: 'old' });
+	});
+
+	it('does not switch an explicit Google service account to application defaults on restore', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const config = (value: string) => ({
+			uri: 'https://catalog.example',
+			auth: { method: 'google', credentials_json: value },
+		});
+		const { id } = await store.create(
+			pid,
+			{ kind: 'iceberg_rest', name: 'catalog', config: config('retired') },
+			ACTOR,
+		);
+		await store.update(pid, id, { config: config('current') }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		const path = 'auth.credentials_json';
+		expect(preview.credentials).toMatchObject([{ path, can_keep: true, can_clear: false }]);
+		await expect(
+			store.restoreVersion(pid, id, 1, { [path]: 'clear' }, ACTOR, preview.etag),
+		).rejects.toThrow(ValidationError);
+		expect((await store.get(pid, id)).current_version).toBe(2);
+		await store.restoreVersion(pid, id, 1, { [path]: 'keep' }, ACTOR, preview.etag);
+		const render = await store.resolveForSession(pid, renderContext(createSessionId()));
+		expect(
+			render?.files.find((file) => file.path.endsWith('-google-service-account.json'))?.content,
+		).toBe('current');
+	});
+
+	it('blocks a historical Google configuration that omitted the service account', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const config = { uri: 'https://catalog.example', auth: { method: 'google' } };
+		const { id } = await store.create(
+			pid,
+			{ kind: 'iceberg_rest', name: 'catalog', config },
+			ACTOR,
+		);
+		await store.update(
+			pid,
+			id,
+			{ config: { ...config, auth: { ...config.auth, credentials_json: 'current' } } },
+			ACTOR,
+		);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(preview.requires_manual_auth).toBe(true);
+		await expect(
+			store.restoreVersion(pid, id, 1, { 'auth.credentials_json': 'clear' }, ACTOR, preview.etag),
+		).rejects.toThrow(/runtime credentials/);
+	});
+
+	it.each(['shared name', 'existing names'])(
+		'guards concurrent skill restores across stores with %s',
+		async (scenario) => {
+			const options = { bucket, registry: defaultRegistry(), codec };
+			const writers = [];
+			const blocked = scenario === 'shared name';
+			const names = ['analytics', 'reports'];
+			for (const name of names) {
+				const store = new ProjectIntegrationsStore(options);
+				const original = blocked ? 'shared' : name;
+				const config = { skills: [{ name: original, content: 'Earlier' }] };
+				const { id } = await store.create(pid, { kind: 'agent_context', name, config }, ACTOR);
+				const skills = [{ name, content: 'Current' }];
+				if (!blocked) skills.push({ name: `extra-${name}`, content: 'Removed by restore' });
+				await store.update(pid, id, { config: { skills } }, ACTOR);
+				const { etag } = await store.compareVersion(pid, id, 1);
+				writers.push({ store, id, etag });
+			}
+			const barrier = Promise.withResolvers<void>();
+			let arrivals = 0;
+			const beforePublish = async () => {
+				if (++arrivals === writers.length) barrier.resolve();
+				await barrier.promise;
+			};
+			const results = await Promise.allSettled(
+				writers.map(({ store, id, etag }) =>
+					store
+						.restoreVersion(pid, id, 1, {}, ACTOR, etag, { beforePublish })
+						.finally(() => barrier.resolve()),
+				),
+			);
+			for (const result of results) {
+				if (blocked)
+					expect(result).toMatchObject({ status: 'rejected', reason: expect.any(ValidationError) });
+				else expect(result).toMatchObject({ status: 'fulfilled', value: { current_version: 3 } });
+			}
+			expect(arrivals).toBe(blocked ? 0 : 2);
+			const { skills } = await writers[0].store.resolveAgentContext(pid);
+			expect(skills.map((skill) => [skill.name, skill.content])).toEqual(
+				names.map((name) => [name, blocked ? 'Current' : 'Earlier']),
+			);
+		},
+	);
+
+	it('does not offer to clear an Iceberg REST key paired with a certificate', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const config = { uri: 'https://catalog.example', auth: { method: 'none' } };
+		const tls = { client_certificate: 'public', client_key: 'retired' };
+		const { id } = await store.create(
+			pid,
+			{ kind: 'iceberg_rest', name: 'catalog', config: { ...config, tls } },
+			ACTOR,
+		);
+		await store.update(pid, id, { config }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(preview.credentials).toMatchObject([
+			{ path: 'tls.client_key', can_clear: false, can_keep: false },
+		]);
+		await expect(
+			store.restoreVersion(pid, id, 1, { 'tls.client_key': 'clear' }, ACTOR, preview.etag),
+		).rejects.toThrow(ValidationError);
+		const restored = await store.restoreVersion(
+			pid,
+			id,
+			1,
+			{ 'tls.client_key': { value: 'issued' } },
+			ACTOR,
+			preview.etag,
+		);
+		expect(restored.config.tls).toMatchObject({ client_certificate: 'public' });
+	});
+
+	it('never restores ambient authentication onto a different S3 endpoint', async () => {
+		const store = new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const { id } = await store.create(
+			pid,
+			{
+				kind: 's3',
+				name: 'source',
+				config: { endpoint_url: 'https://old.example.com', auth: { method: 'ambient' } },
+			},
+			ACTOR,
+		);
+		await store.update(
+			pid,
+			id,
+			{ config: { endpoint_url: 'https://current.example.com', auth: { method: 'anonymous' } } },
+			ACTOR,
+		);
+		const preview = await store.compareVersion(pid, id, 1);
+		expect(preview.requires_manual_auth).toBe(true);
+		await expect(store.restoreVersion(pid, id, 1, {}, ACTOR, preview.etag)).rejects.toThrow(
+			/runtime credentials/,
+		);
+		expect((await store.get(pid, id)).config.auth).toEqual({ method: 'anonymous' });
+	});
+
+	it('permits explicitly clearing an optional retired reference without its backend', async () => {
+		const store = new ProjectIntegrationsStore({
+			bucket,
+			registry: defaultRegistry(),
+			codec,
+			resolvers: [vaultResolver],
+		});
+		const url = 'https://example.com/mcp';
+		const { id } = await store.create(
+			pid,
+			{
+				kind: 'mcp_server',
+				name: 'tools',
+				config: {
+					url,
+					bearer_token: {
+						$secret: { kind: 'reference', backend: 'vault', locator: 'retired/locator' },
+					},
+				},
+			},
+			ACTOR,
+		);
+		await store.update(pid, id, { config: { url } }, ACTOR);
+		const withoutBackend = new ProjectIntegrationsStore({
+			bucket,
+			registry: defaultRegistry(),
+			codec,
+		});
+		const preview = await withoutBackend.compareVersion(pid, id, 1);
+		expect(preview.credentials).toEqual([
+			{ path: 'bearer_token', can_keep: false, can_clear: true, remove_only: false },
+		]);
+		expect(JSON.stringify(preview)).not.toMatch(/vault|retired|locator/);
+		await expect(
+			withoutBackend.restoreVersion(pid, id, 1, { bearer_token: 'keep' }, ACTOR, preview.etag),
+		).rejects.toThrow(ValidationError);
+		expect(
+			(
+				await withoutBackend.restoreVersion(
+					pid,
+					id,
+					1,
+					{ bearer_token: 'clear' },
+					ACTOR,
+					preview.etag,
+				)
+			).config,
+		).toEqual({ url });
+	});
+
+	it('fences a concurrent save after restore appends but before publishing', async () => {
+		const store = makeStore(bucket);
+		const { id } = await store.create(
+			pid,
+			{ kind: 'echo', name: 'prod', config: { token: 'retired' } },
+			ACTOR,
+		);
+		await store.update(pid, id, { config: { token: 'rotated' } }, ACTOR);
+		const preview = await store.compareVersion(pid, id, 1);
+		const key = paths.project(pid).integration(id).version(3);
+		const put = bucket.put.bind(bucket);
+		vi.spyOn(bucket, 'put').mockImplementation(async (k, v, options) => {
+			const result = await put(k, v, options);
+			if (k === key)
+				await store.update(pid, id, { config: { token: 'winner' } }, ACTOR, preview.updated_at);
+			return result;
+		});
+		await expect(
+			store.restoreVersion(pid, id, 1, { token: 'keep' }, ACTOR, preview.etag),
+		).rejects.toThrow(PreconditionFailedError);
+		expect(await bucket.get(key)).toBeNull();
+		expect(
+			(await store.resolveForSession(pid, renderContext(createSessionId())))?.vars.ECHO_PROD_TOKEN,
+		).toBe('winner');
+	});
+
 	it('merge-keep: an untouched { $secret: { set: true } } keeps the stored value', async () => {
 		const store = makeStore(bucket);
 		const created = await store.create(
@@ -1157,6 +1636,75 @@ describe('ProjectIntegrationsStore', () => {
 				ACTOR,
 			);
 		}
+
+		it('masks reference metadata before migration and binds review to the migrated settings', async () => {
+			const { id } = await makeStore(bucket, true, [vaultResolver]).create(
+				pid,
+				{
+					kind: 'echo',
+					name: 'prod',
+					config: {
+						token: { $secret: { kind: 'reference', backend: 'vault', locator: 'retired-locator' } },
+					},
+				},
+				ACTOR,
+			);
+			const store = v2store();
+			await store.update(pid, id, { config: { greeting2: 'active', token: 'live' } }, ACTOR);
+			const original = await store.compareVersion(pid, id, 1);
+			const registry = new IntegrationRegistry();
+			registry.register(
+				defineIntegration({
+					...migrating,
+					migrate(stored) {
+						const old = stored as { token: unknown };
+						return { greeting2: JSON.stringify(old.token), token: old.token };
+					},
+				}),
+			);
+			const changed = new ProjectIntegrationsStore({ bucket, registry, codec });
+			expect(JSON.stringify(await changed.compareVersion(pid, id, 1))).not.toMatch(
+				/retired-locator|vault/,
+			);
+			await expect(
+				changed.restoreVersion(
+					pid,
+					id,
+					1,
+					{ token: { value: 'replacement' } },
+					ACTOR,
+					original.etag,
+				),
+			).rejects.toThrow(PreconditionFailedError);
+		});
+
+		it('compares migrated settings and rejects history without a migration', async () => {
+			const { id } = await createV1();
+			const store = v2store();
+			await store.update(pid, id, { config: { greeting2: 'later', token: 'rotated' } }, ACTOR);
+			const preview = await store.compareVersion(pid, id, 1);
+			expect(preview.selected).toEqual({ greeting2: 'hi!', token: null });
+			const registry = new IntegrationRegistry();
+			registry.register(defineIntegration({ ...migrating, migrate: undefined }));
+			const broken = new ProjectIntegrationsStore({ bucket, registry, codec });
+			await expect(broken.compareVersion(pid, id, 1)).rejects.toThrow(/incompatible/);
+			await expect(
+				broken.restoreVersion(pid, id, 1, { token: 'keep' }, ACTOR, preview.etag),
+			).rejects.toThrow(/incompatible/);
+			const restored = await store.restoreVersion(
+				pid,
+				id,
+				1,
+				{ token: { value: 'new' } },
+				ACTOR,
+				preview.etag,
+			);
+			expect(restored.config.greeting2).toBe('hi!');
+			expect(
+				(await store.resolveForSession(pid, renderContext(createSessionId())))?.vars
+					.ECHO_PROD_TOKEN,
+			).toBe('new');
+		});
 
 		it('render migrates through the chain, or fails loudly without one', async () => {
 			await createV1();

@@ -19,6 +19,8 @@ import type {
 	IntegrationDetail,
 	IntegrationEntry,
 	IntegrationVersionPage,
+	IntegrationComparison,
+	RestoreCredentials,
 	IntegrationVersionPageRequest,
 	IntegrationSecretSources,
 	KindDescriptor,
@@ -137,6 +139,20 @@ export interface ProjectIntegrationsService {
 	): Promise<IntegrationDetail>;
 	/** Returns false when the integration was already absent. */
 	delete(projectId: ProjectId, id: IntegrationId, expectedVersion?: string): Promise<boolean>;
+	compareVersion(
+		projectId: ProjectId,
+		id: IntegrationId,
+		version: number,
+	): Promise<IntegrationComparison>;
+	restoreVersion(
+		projectId: ProjectId,
+		id: IntegrationId,
+		version: number,
+		credentials: RestoreCredentials,
+		actor: UserId,
+		expectedVersion: string,
+		publication?: IntegrationPublication,
+	): Promise<IntegrationDetail>;
 	listVersions(
 		projectId: ProjectId,
 		id: IntegrationId,
@@ -272,6 +288,15 @@ export interface OrgIntegrationsService {
 		expectedVersion?: string,
 	): Promise<IntegrationDetail>;
 	delete(id: IntegrationId, expectedVersion?: string): Promise<boolean>;
+	compareVersion(id: IntegrationId, version: number): Promise<IntegrationComparison>;
+	restoreVersion(
+		id: IntegrationId,
+		version: number,
+		credentials: RestoreCredentials,
+		actor: UserId,
+		expectedVersion: string,
+		publication?: IntegrationPublication,
+	): Promise<IntegrationDetail>;
 	listVersions(
 		id: IntegrationId,
 		page?: IntegrationVersionPageRequest,

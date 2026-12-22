@@ -229,7 +229,7 @@ interface FetchOpts {
 	probe?: () => Response | Promise<Response>;
 	superAdmin?: boolean;
 	dataAvailable?: boolean;
-	versions?: () => Response;
+	versions?: (url: string) => Response;
 	inheritedSettings?: () => Promise<Response> | Response;
 	kinds: IntegrationKind[] | null | 'error';
 	entries: IntegrationEntry[] | null | 'error';
@@ -286,7 +286,7 @@ function makeFetch({
 		if (url.endsWith('/api/v1/me')) return ok({ is_super_admin: superAdmin });
 		if (url.endsWith('/api/v1/capabilities'))
 			return ok({ data_browser: { available: dataAvailable, query: dataAvailable } });
-		if (url.includes('/versions?include_skills=true')) return versions?.() ?? notFound();
+		if (url.includes('/versions')) return versions?.(url) ?? notFound();
 		if (url.includes('/api/v1/integrations/kinds')) {
 			if (kinds === 'error') return serverError();
 			return kinds === null ? notFound() : ok(kinds);
@@ -914,6 +914,91 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		return { ...result, user, details };
 	}
 
+	it.each(['stale save', 'lost access', 'changed comparison'] as const)(
+		'discards credential choices on %s',
+		async (failure) => {
+			let comparisonTag = '"comparison"';
+			const user = setupUser();
+			const current = { ...detail, current_version: 2, updated_at: '2026-10-01T00:00:00.000Z' };
+			const { calls, client } = setup(
+				{},
+				{
+					kinds: [secretKind],
+					entries: [current],
+					details: { i_1: current },
+					versions: (url) => {
+						if (url.endsWith('/restore'))
+							return failure === 'lost access' ? denied() : staleVersion();
+						if (url.endsWith('/versions/1'))
+							return ok(
+								{
+									updated_at: current.updated_at,
+									current_version: 2,
+									current: { host: 'db.internal', password: null },
+									selected: { host: 'old.internal', password: null },
+									credentials: [
+										{ path: 'password', can_clear: false, can_keep: false, remove_only: false },
+									],
+								},
+								200,
+								{ etag: comparisonTag },
+							);
+						return ok({
+							items: [
+								{
+									version: 1,
+									created_at: current.updated_at,
+									created_by: 'manager',
+									kind_schema_version: 1,
+								},
+							],
+							next_cursor: null,
+						});
+					},
+				},
+			);
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+			await user.click(await screen.findByRole('button', { name: 'Revision history' }));
+			await user.click(await screen.findByRole('button', { name: 'Compare v1' }));
+			const restore = await screen.findByRole('button', { name: 'Restore v1 as new revision' });
+			expect(screen.queryByRole('option', { name: 'Keep current value' })).not.toBeInTheDocument();
+			expect(screen.queryByRole('option', { name: /Leave unset/ })).not.toBeInTheDocument();
+			await user.selectOptions(screen.getByRole('combobox', { name: 'password' }), 'replace');
+			expect(restore).toBeDisabled();
+			await user.type(screen.getByLabelText('Replacement'), 'issued');
+			if (failure === 'changed comparison') {
+				comparisonTag = '"different"';
+				await act(async () => {
+					await client.invalidateQueries({
+						queryKey: [...projectKeys.integrations(PID), 'comparison'],
+					});
+				});
+				expect(await screen.findByText(/Nothing was restored/)).toBeVisible();
+				expect(screen.queryByDisplayValue('issued')).not.toBeInTheDocument();
+				expect(calls).toHaveLength(0);
+				return;
+			}
+			await user.click(restore);
+			if (failure === 'lost access') {
+				expect(await screen.findByText(/no longer have access/)).toBeVisible();
+				expect(
+					screen.queryByRole('button', { name: 'Back to revision history' }),
+				).not.toBeInTheDocument();
+			} else
+				expect(
+					await screen.findByText(/Reopen settings to review the latest revision/),
+				).toBeVisible();
+			expect(screen.queryByText(/old.internal/)).not.toBeInTheDocument();
+			expect(calls).toEqual([
+				expect.objectContaining({
+					method: 'POST',
+					body: { credentials: { password: { value: 'issued' } } },
+					headers: expect.objectContaining({ 'if-match': '"comparison"' }),
+				}),
+			]);
+		},
+	);
+
 	it('retains edits and stored secrets after a failed probe and a stale save', async () => {
 		const { user, calls } = await openEditor({
 			kinds: [{ ...secretKind, supports_test: true }],
@@ -1294,6 +1379,7 @@ describe('ProjectIntegrationsPanel — delete flow', () => {
 		entries.push(entry({ id: 'other', kind: 'custom_env', scope: 'org', shadowed: true }));
 		await user.click(remove);
 		const dialog = within(await screen.findByRole('dialog', { name: 'Delete integration' }));
+		expect(dialog.getByText(/permanently removes all revision history/)).toBeVisible();
 		expect(
 			dialog.getByText(/restores inheritance if an enabled org default has the same name/),
 		).toBeVisible();
@@ -1386,6 +1472,69 @@ describe('Agent context skills', () => {
 		);
 		return { user, calls, search };
 	}
+
+	it.each([true, false])(
+		'routes new skill names to settings and protects peer details (requires edit: %s)',
+		async (requiresEdit) => {
+			const current = {
+				...integration,
+				current_version: 2,
+				updated_at: '2026-10-01T00:00:00.000Z',
+			};
+			const active = requiresEdit ? { instructions: 'Current' } : { skills: config.skills };
+			const { user, calls } = await openAgentContext({
+				entries: [current],
+				details: { i_1: { ...current, config: active } },
+				versions: (url) => {
+					if (url.endsWith('/restore'))
+						return Response.json(
+							{
+								success: false,
+								error: { code: 'VALIDATION_ERROR', message: 'private peer details' },
+							},
+							{ status: 422 },
+						);
+					if (url.endsWith('/versions/1'))
+						return ok(
+							{
+								updated_at: current.updated_at,
+								current_version: 2,
+								current: active,
+								requires_skill_edit: requiresEdit,
+								selected: config,
+								credentials: [],
+							},
+							200,
+							{ etag: '"comparison"' },
+						);
+					return ok({
+						items: [
+							{
+								version: 1,
+								created_at: current.updated_at,
+								created_by: 'manager',
+								kind_schema_version: 1,
+							},
+						],
+						next_cursor: null,
+					});
+				},
+			});
+			for (const name of ['Revision history', 'Compare v1'])
+				await user.click(await screen.findByRole('button', { name }));
+			const restore = await screen.findByRole('button', { name: 'Restore v1 as new revision' });
+			if (requiresEdit) {
+				expect(restore).toBeDisabled();
+				await user.click(button('Edit skills in settings'));
+				expect(await screen.findByRole('button', { name: 'New skill' })).toBeVisible();
+				expect(calls).toHaveLength(0);
+				return;
+			}
+			await user.click(restore);
+			expect(await screen.findByText(/check for duplicate skill names/i)).toBeVisible();
+			expect(screen.queryByText(/private peer details/)).toBeNull();
+		},
+	);
 
 	it('returns to a clean legacy draft when the chat checkbox is toggled twice', async () => {
 		const { user, calls } = await openAgentContext();
@@ -2406,6 +2555,80 @@ describe('OrgIntegrationsDialog', () => {
 		expect(calls[0].headers['if-match']).toBe(JSON.stringify(shared.updated_at));
 		expect(screen.getByLabelText('Name')).toHaveValue('prod-db-new');
 		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+	});
+
+	it('requires both a credential choice and org impact review before restoring', async () => {
+		const user = setupUser();
+		const current = { ...shared, current_version: 2 };
+		let updated = false;
+		const { calls } = setupOrg({
+			...orgOptions,
+			orgEntries: [current],
+			details: { i_1: { ...current, config: { host: 'db.internal' } } },
+			inventory: () =>
+				updated
+					? inventoryPage(
+							[
+								{
+									...current,
+									projects: [{ project_id: 'new', project_name: 'New project', shadowed: false }],
+								},
+							],
+							1,
+						)
+					: scan(current),
+			versions: (url) => {
+				if (url.endsWith('/restore')) return ok({ current_version: 3 });
+				if (url.endsWith('/versions/1'))
+					return ok(
+						{
+							updated_at: shared.updated_at,
+							current_version: 2,
+							current: { database: 'live', password: null },
+							selected: { database: 'earlier', password: null },
+							credentials: [
+								{ path: 'password', can_clear: false, can_keep: true, remove_only: false },
+							],
+						},
+						200,
+						{ etag: '"comparison"' },
+					);
+				return ok({
+					items: [
+						{
+							version: 1,
+							created_at: shared.updated_at,
+							created_by: 'manager',
+							kind_schema_version: 1,
+						},
+					],
+					next_cursor: null,
+				});
+			},
+		});
+		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		await user.click(await screen.findByRole('button', { name: 'Revision history' }));
+		await user.click(await screen.findByRole('button', { name: 'Compare v1' }));
+		const restore = await screen.findByRole('button', { name: 'Restore v1 as new revision' });
+		expect(screen.getByText(/"earlier"/)).toBeVisible();
+		expectOverrides(within(screen.getByRole('region', { name: 'Project impact' })));
+		expect(restore).toBeDisabled();
+		await user.selectOptions(screen.getByRole('combobox', { name: 'password' }), 'keep');
+		expect(restore).toBeDisabled();
+		await user.click(screen.getByRole('checkbox', { name: /I reviewed/ }));
+		updated = true;
+		await user.click(screen.getByRole('button', { name: 'Refresh preview' }));
+		expect(await screen.findByText(/New project/)).toBeVisible();
+		expect(restore).toBeDisabled();
+		expect(screen.getByRole('checkbox', { name: /I reviewed/ })).not.toBeChecked();
+		await user.click(screen.getByRole('checkbox', { name: /I reviewed/ }));
+		await user.click(restore);
+		await waitFor(() => expect(calls).toHaveLength(1));
+		expect(calls[0]).toMatchObject({
+			url: expect.stringContaining('/org/integrations/i_1/versions/1/restore'),
+			headers: { 'if-match': '"comparison"' },
+			body: { credentials: { password: 'keep' }, confirm_impact: true },
+		});
 	});
 
 	it('rejects a rename to another org default without projecting a false change', async () => {

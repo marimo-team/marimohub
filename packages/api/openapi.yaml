@@ -5794,6 +5794,56 @@ components:
         - kind
         - config
       additionalProperties: false
+    IntegrationComparison:
+      type: object
+      properties:
+        etag:
+          type: string
+          description: Pass this quoted comparison ETag unchanged as If-Match or --if-match.
+        current_version:
+          type: integer
+          exclusiveMinimum: 0
+        updated_at:
+          type: string
+          format: date-time
+        requires_manual_auth:
+          type: boolean
+        requires_skill_edit:
+          type: boolean
+          description: Add or rename skills in settings before restoring this revision.
+        current:
+          type: object
+          additionalProperties: {}
+        selected:
+          type: object
+          additionalProperties: {}
+        credentials:
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              can_keep:
+                type: boolean
+              can_clear:
+                type: boolean
+              remove_only:
+                type: boolean
+            required:
+              - path
+              - can_keep
+              - can_clear
+              - remove_only
+      required:
+        - etag
+        - current_version
+        - updated_at
+        - requires_manual_auth
+        - requires_skill_edit
+        - current
+        - selected
+        - credentials
     IntegrationBrowseCapability:
       type: object
       properties:
@@ -29326,6 +29376,571 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/integrations/{iid}/versions/{version}:
+    get:
+      tags: &a9
+        - Integrations
+      summary: Compare non-secret settings against the current revision
+      operationId: integrations.project.compare
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^intg-[0-9a-z]{16}$
+          required: true
+          name: iid
+          in: path
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+          required: true
+          name: version
+          in: path
+      responses:
+        '200':
+          description: Redacted comparison
+          headers:
+            ETag:
+              schema:
+                type: string
+                description: Validator for the resource version. It may be weak (`W/`) when the
+                  response is compressed. Send it back unchanged as `If-Match`
+                  to guard a write.
+                example: '"2025-03-05T14:00:00Z"'
+              required: true
+              description: Validator for the resource version. It may be weak (`W/`) when the
+                response is compressed. Send it back unchanged as `If-Match` to
+                guard a write.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/IntegrationComparison'
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/org/integrations/{iid}/versions/{version}:
+    get:
+      tags: *a9
+      summary: Compare non-secret settings against the current revision
+      operationId: integrations.org.compare
+      parameters:
+        - schema:
+            type: string
+            pattern: ^intg-[0-9a-z]{16}$
+          required: true
+          name: iid
+          in: path
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+          required: true
+          name: version
+          in: path
+      responses:
+        '200':
+          description: Redacted comparison
+          headers:
+            ETag:
+              schema:
+                type: string
+                description: Validator for the resource version. It may be weak (`W/`) when the
+                  response is compressed. Send it back unchanged as `If-Match`
+                  to guard a write.
+                example: '"2025-03-05T14:00:00Z"'
+              required: true
+              description: Validator for the resource version. It may be weak (`W/`) when the
+                response is compressed. Send it back unchanged as `If-Match` to
+                guard a write.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/IntegrationComparison'
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/integrations/{iid}/versions/{version}/restore:
+    post:
+      x-cli-destructive: true
+      tags: &a10
+        - Integrations
+      summary: Restore settings as a new revision with explicit credential choices
+      description: Pass the ETag from the selected comparison in If-Match. Supply an
+        action for every credential path. Only keep or clear when the comparison
+        allows it.
+      operationId: integrations.project.restore
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^intg-[0-9a-z]{16}$
+          required: true
+          name: iid
+          in: path
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+          required: true
+          name: version
+          in: path
+        - schema:
+            type: string
+            example: '"2025-03-05T14:00:00Z"'
+          required: true
+          name: if-match
+          in: header
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                credentials:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                      - type: string
+                        enum:
+                          - keep
+                          - clear
+                      - type: object
+                        properties:
+                          value:
+                            anyOf:
+                              - type: string
+                                minLength: 1
+                              - type: object
+                                properties:
+                                  $secret:
+                                    type: object
+                                    properties:
+                                      kind:
+                                        type: string
+                                        enum:
+                                          - reference
+                                      backend:
+                                        type: string
+                                        minLength: 1
+                                      locator:
+                                        type: string
+                                        minLength: 1
+                                    required:
+                                      - kind
+                                      - backend
+                                      - locator
+                                    additionalProperties: false
+                                required:
+                                  - $secret
+                                additionalProperties: false
+                        required:
+                          - value
+                        additionalProperties: false
+              required:
+                - credentials
+              additionalProperties: false
+      responses:
+        '200':
+          description: New revision
+          headers:
+            ETag:
+              schema:
+                type: string
+                description: Validator for the resource version. It may be weak (`W/`) when the
+                  response is compressed. Send it back unchanged as `If-Match`
+                  to guard a write.
+                example: '"2025-03-05T14:00:00Z"'
+              required: true
+              description: Validator for the resource version. It may be weak (`W/`) when the
+                response is compressed. Send it back unchanged as `If-Match` to
+                guard a write.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      current_version:
+                        type: integer
+                        exclusiveMinimum: 0
+                    required:
+                      - current_version
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Precondition failed (If-Match did not match the current version)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/org/integrations/{iid}/versions/{version}/restore:
+    post:
+      x-cli-destructive: true
+      tags: *a10
+      summary: Restore settings as a new revision with explicit credential choices
+      description: Pass the ETag from the selected comparison in If-Match. Supply an
+        action for every credential path. Only keep or clear when the comparison
+        allows it.
+      operationId: integrations.org.restore
+      parameters:
+        - schema:
+            type: string
+            pattern: ^intg-[0-9a-z]{16}$
+          required: true
+          name: iid
+          in: path
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+          required: true
+          name: version
+          in: path
+        - schema:
+            type: string
+            example: '"2025-03-05T14:00:00Z"'
+          required: true
+          name: if-match
+          in: header
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                credentials:
+                  type: object
+                  additionalProperties:
+                    anyOf:
+                      - type: string
+                        enum:
+                          - keep
+                          - clear
+                      - type: object
+                        properties:
+                          value:
+                            anyOf:
+                              - type: string
+                                minLength: 1
+                              - type: object
+                                properties:
+                                  $secret:
+                                    type: object
+                                    properties:
+                                      kind:
+                                        type: string
+                                        enum:
+                                          - reference
+                                      backend:
+                                        type: string
+                                        minLength: 1
+                                      locator:
+                                        type: string
+                                        minLength: 1
+                                    required:
+                                      - kind
+                                      - backend
+                                      - locator
+                                    additionalProperties: false
+                                required:
+                                  - $secret
+                                additionalProperties: false
+                        required:
+                          - value
+                        additionalProperties: false
+                confirm_impact:
+                  type: boolean
+                  enum:
+                    - true
+              required:
+                - credentials
+                - confirm_impact
+              additionalProperties: false
+      responses:
+        '200':
+          description: New revision
+          headers:
+            ETag:
+              schema:
+                type: string
+                description: Validator for the resource version. It may be weak (`W/`) when the
+                  response is compressed. Send it back unchanged as `If-Match`
+                  to guard a write.
+                example: '"2025-03-05T14:00:00Z"'
+              required: true
+              description: Validator for the resource version. It may be weak (`W/`) when the
+                response is compressed. Send it back unchanged as `If-Match` to
+                guard a write.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      current_version:
+                        type: integer
+                        exclusiveMinimum: 0
+                    required:
+                      - current_version
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '412':
+          description: Precondition failed (If-Match did not match the current version)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/integrations/{iid}/browse/objects/uploads:
     post:
       operationId: startObjectUpload
@@ -35757,7 +36372,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
   /api/v1/me/github:
     get:
-      tags: &a9
+      tags: &a11
         - Auth
       security: *a5
       x-cli-hidden: true
@@ -35819,7 +36434,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
     delete:
-      tags: *a9
+      tags: *a11
       security: *a5
       x-cli-hidden: true
       operationId: auth.github.disconnect
@@ -35865,7 +36480,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
   /api/v1/me/github/connect:
     post:
-      tags: *a9
+      tags: *a11
       security: *a5
       x-cli-hidden: true
       operationId: auth.github.connect
@@ -35925,7 +36540,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
   /api/v1/me/github/callback:
     get:
-      tags: *a9
+      tags: *a11
       security: *a5
       x-cli-hidden: true
       operationId: auth.github.callback

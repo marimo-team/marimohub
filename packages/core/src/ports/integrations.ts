@@ -283,6 +283,24 @@ export interface IntegrationDetail extends IntegrationEntry {
 	change_note?: string;
 }
 
+export interface IntegrationComparison {
+	etag: string;
+	requires_manual_auth: boolean;
+	requires_skill_edit: boolean;
+	current_version: number;
+	updated_at: string;
+	current: Record<string, unknown>;
+	selected: Record<string, unknown>;
+	credentials: { path: string; can_keep: boolean; can_clear: boolean; remove_only: boolean }[];
+}
+
+export type RestoreCredentials = Record<
+	string,
+	| 'keep'
+	| 'clear'
+	| { value: string | { $secret: { kind: 'reference'; backend: string; locator: string } } }
+>;
+
 export interface IntegrationVersionMeta {
 	skills?: SkillBundle[];
 	version: number;

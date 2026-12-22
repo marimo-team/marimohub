@@ -1,3 +1,10 @@
+import integrationVersionsApp from './integrationVersions';
+import {
+	IntegrationIdSchema,
+	AgentSkillsSchema,
+	checkDeploymentSkillNames,
+	requireOrgIntegrations,
+} from '../integrations/management';
 import {
 	IntegrationCapabilitiesSchema,
 	integrationCapabilities,
@@ -8,7 +15,6 @@ import { createRoute, z } from '@hono/zod-openapi';
 import {
 	INTEGRATION_CATEGORIES,
 	IntegrationId,
-	NotFoundError,
 	ProjectId,
 	ResourceExhaustedError,
 	ValidationError,
@@ -21,7 +27,6 @@ import type {
 	IntegrationTestOptions,
 	ObjectBrowseContext,
 	ProjectIntegrationsService,
-	OrgIntegrationsService,
 	QueryReadinessRequest,
 	SlidingWindowBudget,
 	TestIntegrationRequest,
@@ -61,14 +66,12 @@ import integrationBrowseApp from './integrationBrowse';
 
 export { clearIntegrationBrowseStateForTests } from './integrationBrowse';
 
-const IntegrationIdSchema = z.string().regex(IntegrationId.regex).refine(IntegrationId.is);
 const IntegrationNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 
-const IidParam = z
-	.string()
-	.regex(IntegrationId.regex)
-	.refine(IntegrationId.is)
-	.openapi({ param: { name: 'iid', in: 'path' }, example: 'intg-7h2k9qm4xz7rp3w8' });
+const IidParam = IntegrationIdSchema.openapi({
+	param: { name: 'iid', in: 'path' },
+	example: 'intg-7h2k9qm4xz7rp3w8',
+});
 
 const IntegrationIdParam = ProjectIdParam.extend({ iid: IidParam });
 
@@ -178,16 +181,6 @@ const IntegrationDetailSchema = IntegrationEntrySchema.extend({
 	config: ConfigSchema,
 	change_note: z.string().optional(),
 }).openapi('IntegrationDetail');
-
-const AgentSkillsSchema = z
-	.array(
-		z.object({
-			name: z.string(),
-			content: z.string(),
-			files: z.array(z.object({ path: z.string(), base64: z.string() })).optional(),
-		}),
-	)
-	.optional();
 
 const VersionQuery = PaginationQuery.extend({
 	include_skills: z.literal('true').optional().openapi({
@@ -662,13 +655,6 @@ const queryOrgReadiness = createRoute({
 	},
 });
 
-function requireOrgIntegrations(deps: ApiDeps): OrgIntegrationsService {
-	if (!deps.orgIntegrations) {
-		throw new NotFoundError('Integrations are not enabled on this deployment');
-	}
-	return deps.orgIntegrations;
-}
-
 export async function listProjectIntegrations(
 	deps: ApiDeps,
 	user: AuthenticatedPrincipal,
@@ -943,23 +929,6 @@ app.openapi(getInheritedSettings, async (c) => {
 	return c.json({ success: true, data }, 200);
 });
 
-async function checkDeploymentSkillNames(
-	deps: ApiDeps,
-	config: Record<string, unknown> | undefined,
-	load: () => Pick<IntegrationDetail, 'kind'> | Promise<IntegrationDetail>,
-) {
-	const deployed = deps.deploymentSkills;
-	if (!deployed || deployed.length === 0 || !config?.skills) return;
-	const skills = AgentSkillsSchema.safeParse(config.skills);
-	const conflict = skills.data?.find(({ name }) => deployed.some((skill) => skill.name === name));
-	// Custom integrations may also have a skills field. Only read the kind on a name match.
-	if (conflict && (await load()).kind === 'agent_context') {
-		throw new ValidationError(
-			`The deployment already provides skill “${conflict.name}”. Use a different skill name.`,
-		);
-	}
-}
-
 app.openapi(updateIntegration, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
@@ -1158,6 +1127,7 @@ app.openapi(queryReadiness, async (c) => {
 	return c.json({ success: true, data: integrations.queryReadiness(body) }, 200);
 });
 
+app.route('/', integrationVersionsApp);
 app.route('/', integrationBrowseApp);
 
 app.openapi(listOrgIntegrations, async (c) => {

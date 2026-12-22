@@ -11,7 +11,7 @@ import {
 } from '@marimo-hub/core';
 import type { IntegrationProbe, IntegrationsStoreOptions, UserId } from '@marimo-hub/core';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
-import { ACTOR, uid } from '@marimo-hub/core/testing';
+import { ACTOR, uid, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { trackedTestBudgets } from './integrations';
@@ -24,6 +24,15 @@ function integrationsDeps(bucket: MemoryBucket, extra: Partial<IntegrationsStore
 		integrations: new ProjectIntegrationsStore(options),
 		orgIntegrations: new OrgIntegrationsStore(options),
 	};
+}
+
+function afterVersionWrite(bucket: MemoryBucket, versionKey: string, change: () => void) {
+	const put = bucket.put.bind(bucket);
+	vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+		const result = await put(key, value, options);
+		if (key === versionKey) change();
+		return result;
+	});
 }
 
 const PG_CONFIG = {
@@ -259,6 +268,277 @@ describe('Integrations routes', () => {
 		);
 		expect(versions.items.map((v) => v.version)).toEqual([2, 1]);
 		expect(versions.next_cursor).toBeNull();
+	});
+
+	it('compares redacted settings, requires a specific head and audits only committed restores', async () => {
+		const pid = await createProject();
+		const created = await createPg(pid);
+		const path = `/projects/${pid}/integrations/${created.id}`;
+		const target = `${path}/versions/1`;
+		await expectOk(
+			await request('PATCH', path, {
+				name: 'renamed',
+				enabled: false,
+				config: { ...PG_CONFIG, database: 'new', password: 'rotated' },
+			}),
+		);
+		const response = await request('GET', target);
+		const preview = await expectOk(response, 'integrations.project.compare');
+		expect(preview.selected).toMatchObject({ database: 'analytics', password: null });
+		expect(JSON.stringify(preview)).not.toMatch(/secret|rotated|ciphertext/);
+		expect(preview.etag).toBe(response.headers.get('etag'));
+		const headers = { 'if-match': preview.etag };
+		const body = { credentials: { password: 'keep' } };
+		const url = `${target}/restore`;
+		await expectError(await request('POST', url, body), 422);
+		await expectError(await request('POST', url, body, { 'if-match': '*' }), 400);
+		await expectError(await request('POST', url, { credentials: {} }, headers), 422);
+		await expectOk(await request('POST', url, body, headers));
+		await expectError(await request('POST', url, body, headers), 412);
+		expect(await expectOk(await request('GET', path))).toMatchObject({
+			name: 'renamed',
+			enabled: false,
+			current_version: 3,
+			config: { database: 'analytics' },
+		});
+		const events = await expectOk(
+			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
+		);
+		expect(events.filter((e) => e.event === 'integration.restore')).toEqual([
+			expect.objectContaining({
+				integration_scope: 'project',
+				restored_from_version: 1,
+				current_version: 3,
+			}),
+		]);
+		expect(JSON.stringify(events)).not.toMatch(/password|rotated|sup3r-secret/);
+		await expectOk(await request('DELETE', path));
+		await expectError(await request('GET', target), 404);
+	});
+
+	it.each(['revoked', 'lowered', 'unavailable'])(
+		'withholds comparison and rolls back restore when clearance is %s during a request',
+		async (change) => {
+			const pid = ProjectId.parse(await createProject());
+			const created = await createPg(pid);
+			const url = `/projects/${pid}/integrations/${created.id}`;
+			await expectOk(
+				await request('PATCH', url, { config: { ...PG_CONFIG, database: 'current' } }),
+			);
+			const resourceSecurity = localResourceSecurity(
+				['UNCLASSIFIED', 'SECRET'],
+				makeSubjectContext(),
+			);
+			const resolve = vi.spyOn(resourceSecurity.subjectContext!, 'resolve');
+			const api = createTestApi({
+				bucket,
+				userId: ACTOR,
+				deps: { ...integrationsDeps(bucket), resourceSecurity },
+			});
+			await api.deps.services.projects.setSecurityLabels(
+				pid,
+				{ classification: 'SECRET', compartments: [] },
+				ACTOR,
+			);
+			const target = `${url}/versions/1`;
+			const { etag } = await expectOk(
+				await api.request('GET', target),
+				'integrations.project.compare',
+			);
+			const headers = { 'if-match': etag };
+			const loseAccess = () => {
+				if (change === 'unavailable')
+					resolve.mockRejectedValue(new Error('Clearance lookup failed'));
+				else
+					resolve.mockResolvedValue(
+						change === 'revoked' ? null : makeSubjectContext({ classification: 'UNCLASSIFIED' }),
+					);
+			};
+			const keys = paths.project(pid).integration(IntegrationId.parse(created.id));
+			const get = bucket.get.bind(bucket);
+			const reads = vi.spyOn(bucket, 'get').mockImplementation(async (key) => {
+				const record = await get(key);
+				if (key === keys.version(1)) loseAccess();
+				return record;
+			});
+			await expectError(await api.request('GET', target), 404);
+			reads.mockRestore();
+			resolve.mockResolvedValue(makeSubjectContext());
+			afterVersionWrite(bucket, keys.version(3), loseAccess);
+			await expectError(
+				await api.request(
+					'POST',
+					`${target}/restore`,
+					{ credentials: { password: 'keep' } },
+					headers,
+				),
+				404,
+			);
+			resolve.mockRestore();
+			expect(await bucket.get(keys.version(3))).toBeNull();
+			expect(await expectOk(await api.request('GET', url))).toMatchObject({ current_version: 2 });
+			const events = await expectOk(
+				await api.request('GET', `/projects/${pid}/events`),
+				'projects.audit.list',
+			);
+			expect(events.some((e) => e.event === 'integration.restore')).toBe(false);
+		},
+	);
+
+	it('requires editing new active skill names and allows restoring their content after a regular save', async () => {
+		const pid = await createProject();
+		const skills = [{ name: 'report', content: 'Earlier' }];
+		const created = await createTeam(pid, skills);
+		const path = `/projects/${pid}/integrations/${created.id}`;
+		const target = `${path}/versions/1`;
+		const compare = async () =>
+			expectOk(await request('GET', target), 'integrations.project.compare');
+		const restore = (etag: string) =>
+			request('POST', `${target}/restore`, { credentials: {} }, { 'if-match': etag });
+		await expectOk(await request('PATCH', path, { config: { instructions: 'Current' } }));
+		const before = await compare();
+		expect(before.requires_skill_edit).toBe(true);
+		expect((await expectError(await restore(before.etag), 422)).message).toContain(
+			'settings editor',
+		);
+		expect(await expectOk(await request('GET', path))).toMatchObject({ current_version: 2 });
+		await expectOk(
+			await request('PATCH', path, { config: { skills: [{ name: 'report', content: 'Draft' }] } }),
+		);
+		await expectError(await restore(before.etag), 412);
+		const after = await compare();
+		expect(after.requires_skill_edit).toBe(false);
+		await expectOk(await restore(after.etag));
+		expect(await expectOk(await request('GET', path))).toMatchObject({
+			current_version: 4,
+			config: { skills },
+		});
+	});
+
+	it('rejects clearing a Google credential even when the caller bypasses the editor', async () => {
+		const pid = await createProject();
+		const path = `/projects/${pid}/integrations`;
+		const config = (credentials_json: string) => ({
+			uri: 'https://catalog.example',
+			auth: { method: 'google', credentials_json },
+		});
+		const { id } = await expectOk(
+			await request('POST', path, {
+				kind: 'iceberg_rest',
+				name: 'catalog',
+				config: config('retired'),
+			}),
+			'integrations.project.create',
+			201,
+		);
+		const url = `${path}/${id}`;
+		await expectOk(await request('PATCH', url, { config: config('rotated') }));
+		const target = `${url}/versions/1`;
+		const preview = await expectOk(await request('GET', target), 'integrations.project.compare');
+		expect(preview.credentials).toMatchObject([
+			{ path: 'auth.credentials_json', can_clear: false, can_keep: true },
+		]);
+		expect(JSON.stringify(preview)).not.toMatch(/rotated|retired/);
+		const restore = (action: unknown) =>
+			request(
+				'POST',
+				`${target}/restore`,
+				{ credentials: { 'auth.credentials_json': action } },
+				{ 'if-match': preview.etag },
+			);
+		await expectError(await restore('clear'), 422);
+		await expectError(await restore({ value: '' }), 422);
+		await expectOk(await restore({ value: 'replacement' }));
+		expect(await expectOk(await request('GET', url))).toMatchObject({
+			current_version: 3,
+			config: { auth: { method: 'google', credentials_json: { $secret: { set: true } } } },
+		});
+	});
+
+	it.each(['project', 'inherited'] as const)(
+		'checks restored skill content against active %s peers',
+		async (source) => {
+			const pid = ProjectId.parse(await createProject());
+			const skills = [{ name: 'report', content: 'Original' }];
+			const created = await createTeam(pid, skills);
+			const path = `/projects/${pid}/integrations/${created.id}`;
+			await expectOk(
+				await request('PATCH', path, {
+					config: { skills: [{ name: 'report', content: 'Updated' }] },
+				}),
+			);
+			const target = `${path}/versions/1`;
+			const { etag } = await expectOk(await request('GET', target), 'integrations.project.compare');
+			const headers = { 'if-match': etag };
+			const restore = () => request('POST', `${target}/restore`, { credentials: {} }, headers);
+			const { integrations, orgIntegrations } = integrationsDeps(bucket);
+			const peer = { kind: 'agent_context', name: 'peer', config: { skills } };
+			const other =
+				source === 'project'
+					? await integrations.create(pid, peer, ACTOR)
+					: await orgIntegrations.create(peer, ACTOR);
+			await expectError(await restore(), 422, 'VALIDATION_ERROR');
+			expect(await expectOk(await request('GET', path))).toMatchObject({ current_version: 2 });
+			if (source === 'inherited') await createPg(pid, 'peer');
+			else await integrations.update(pid, other.id, { enabled: false }, ACTOR);
+			await expectOk(await restore());
+			expect((await integrations.resolveAgentContext(pid)).skills).toHaveLength(1);
+		},
+	);
+
+	it('rejects a credential choice replayed against another version or integration and rechecks access', async () => {
+		const manager = uid('user_manager');
+		const pid = await createProjectWithManagers(manager);
+		const asManager = createTestApi({
+			bucket,
+			userId: manager,
+			deps: integrationsDeps(bucket),
+		}).request;
+		const { id } = await createPg(pid);
+		const other = await createPg(pid, 'other');
+		const base = `/projects/${pid}/integrations`;
+		const path = `${base}/${id}`;
+		for (const target of [path, `${base}/${other.id}`]) {
+			for (const host of ['reviewed.internal', 'live.internal'])
+				await expectOk(await request('PATCH', target, { config: { ...PG_CONFIG, host } }));
+		}
+		const source = `${path}/versions/2`;
+		const response = await asManager('GET', source);
+		const preview = await expectOk(response, 'integrations.project.compare');
+		expect(preview.credentials[0]).toMatchObject({ can_keep: false, can_clear: false });
+		const headers = { 'if-match': response.headers.get('etag')! };
+		const body = { credentials: { password: { value: 'replacement-for-reviewed-host' } } };
+		await expectError(await asManager('POST', `${path}/versions/1/restore`, body, headers), 412);
+		await expectError(
+			await asManager('POST', `${base}/${other.id}/versions/2/restore`, body, headers),
+			412,
+		);
+		await expectError(
+			await asManager('POST', `${source}/restore`, body, {
+				'if-match': JSON.stringify(preview.updated_at),
+			}),
+			412,
+		);
+		await expectError(
+			await asManager('POST', `${source}/restore`, { credentials: { password: 'clear' } }, headers),
+			422,
+		);
+		await expectOk(await request('DELETE', `/projects/${pid}/members/${manager}`));
+		await expectError(await asManager('GET', source), 403);
+		await expectError(await asManager('POST', `${source}/restore`, body, headers), 403);
+		expect(await expectOk(await request('GET', path))).toMatchObject({
+			current_version: 3,
+			config: { host: 'live.internal' },
+		});
+		await expectOk(await request('DELETE', path));
+		await expectError(await request('POST', `${source}/restore`, body, headers), 404);
+		const events = await expectOk(
+			await request('GET', `/projects/${pid}/events`),
+			'projects.audit.list',
+		);
+		expect(events.filter((event) => event.event === 'integration.restore')).toEqual([]);
+		expect(JSON.stringify(events)).not.toContain('replacement-for-reviewed-host');
 	});
 
 	it('never writes a replacement secret into the integration audit event', async () => {
@@ -506,6 +786,12 @@ describe('Integrations routes', () => {
 		);
 		await expectOk(await editorReq('GET', `/projects/${pid}/integrations`));
 		await expectOk(await editorReq('GET', `/projects/${pid}/integrations/${created.id}`));
+		const target = `/projects/${pid}/integrations/${created.id}/versions/1`;
+		await expectError(await editorReq('GET', target), 403);
+		await expectError(
+			await editorReq('POST', `${target}/restore`, { credentials: {} }, { 'if-match': '"old"' }),
+			403,
+		);
 		await expectOk(await editorReq('GET', `/projects/${pid}/integrations/${created.id}/versions`));
 		await expectError(
 			await editorReq(
@@ -1302,6 +1588,97 @@ describe('Org integrations routes', () => {
 			expect.arrayContaining([expect.objectContaining({ integration_scope: 'org' })]),
 		);
 		expect(JSON.stringify(events)).not.toContain('sup3r-secret');
+	});
+
+	it('checks active org skills and allows a disabled target to stay disabled', async () => {
+		const config = { skills: [{ name: 'report', content: 'Original' }] };
+		const target = await createOrgIntegration('agent_context', 'team', config);
+		const path = `/org/integrations/${target.id}`;
+		await expectOk(await asRoot('PATCH', path, { config: { instructions: 'Removed' } }));
+		const restore = async () => {
+			const source = `${path}/versions/1`;
+			const comparison = await expectOk(await asRoot('GET', source), 'integrations.org.compare');
+			return asRoot(
+				'POST',
+				`${source}/restore`,
+				{ credentials: {}, confirm_impact: true },
+				{ 'if-match': comparison.etag },
+			);
+		};
+		await createOrgIntegration('agent_context', 'other', config);
+		await expectError(await restore(), 422, 'VALIDATION_ERROR');
+		await expectOk(await asRoot('PATCH', path, { enabled: false }));
+		await expectOk(await restore());
+		expect(await expectOk(await asRoot('GET', path))).toMatchObject({
+			current_version: 3,
+			enabled: false,
+		});
+	});
+
+	it('rolls back a staged org restore when the actor loses org management', async () => {
+		const { id } = await createOrgPg();
+		const path = `/org/integrations/${id}`;
+		await expectOk(await asRoot('PATCH', path, { config: { ...PG_CONFIG, database: 'current' } }));
+		const target = `${path}/versions/1`;
+		const { etag } = await expectOk(await asRoot('GET', target), 'integrations.org.compare');
+		const staged = paths.orgIntegration(IntegrationId.parse(id)).version(3);
+		afterVersionWrite(bucket, staged, () => {
+			deps.policy.superAdmins.length = 0;
+		});
+		await expectError(
+			await asRoot(
+				'POST',
+				`${target}/restore`,
+				{ credentials: { password: 'keep' }, confirm_impact: true },
+				{ 'if-match': etag },
+			),
+			403,
+		);
+		expect(await bucket.get(staged)).toBeNull();
+		expect((await deps.orgIntegrations.get(IntegrationId.parse(id))).current_version).toBe(2);
+	});
+
+	it('requires org authority, impact confirmation and a fresh credential for a changed host', async () => {
+		const { id } = await createOrgPg();
+		const base = `/org/integrations/${id}`;
+		await expectOk(
+			await asRoot('PATCH', base, { config: { ...PG_CONFIG, host: 'other.internal' } }),
+		);
+		const target = `${base}/versions/1`;
+		const url = `${target}/restore`;
+		const { id: pid } = await createProject();
+		await expectError(await asRoot('GET', `/projects/${pid}/integrations/${id}/versions/1`), 404);
+		await expectError(await asUser('GET', target), 403);
+		const response = await asRoot('GET', target);
+		const preview = await expectOk(response, 'integrations.org.compare');
+		expect(preview.credentials[0].can_keep).toBe(false);
+		expect(preview.etag).toBe(response.headers.get('etag'));
+		const headers = { 'if-match': preview.etag };
+		const credentials = { password: { value: 'fresh-password' } };
+		await expectError(
+			await asUser('POST', url, { credentials, confirm_impact: true }, headers),
+			403,
+		);
+		await expectError(await asRoot('POST', url, { credentials }, headers), 422);
+		await expectError(
+			await asRoot(
+				'POST',
+				url,
+				{ credentials: { password: 'keep' }, confirm_impact: true },
+				headers,
+			),
+			422,
+		);
+		await expectOk(await asRoot('POST', url, { credentials, confirm_impact: true }, headers));
+		const events = await services.events.getEvents(new Date().toISOString().slice(0, 10));
+		expect(events.filter((e) => e.event === 'integration.restore')).toEqual([
+			expect.objectContaining({
+				integration_scope: 'org',
+				restored_from_version: 1,
+				current_version: 3,
+			}),
+		]);
+		expect(JSON.stringify(events)).not.toContain('fresh-password');
 	});
 
 	it('restricts org skill history to org managers', async () => {

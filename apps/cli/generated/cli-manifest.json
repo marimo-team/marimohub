@@ -1253,6 +1253,36 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integrations.org.compare",
+			"command": ["integrations", "org", "compare"],
+			"method": "GET",
+			"path": "/api/v1/org/integrations/{iid}/versions/{version}",
+			"summary": "Compare non-secret settings against the current revision",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "version",
+					"cli_name": "version",
+					"in": "path",
+					"required": true,
+					"value_type": "integer",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.org.create",
 			"command": ["integrations", "org", "create"],
 			"method": "POST",
@@ -1411,6 +1441,64 @@
 			"paginated": false,
 			"response_kind": "json",
 			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "integrations.org.restore",
+			"command": ["integrations", "org", "restore"],
+			"method": "POST",
+			"path": "/api/v1/org/integrations/{iid}/versions/{version}/restore",
+			"summary": "Restore settings as a new revision with explicit credential choices",
+			"description": "Pass the ETag from the selected comparison in If-Match. Supply an action for every credential path. Only keep or clear when the comparison allows it.",
+			"parameters": [
+				{
+					"name": "if-match",
+					"cli_name": "if-match",
+					"in": "header",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "version",
+					"cli_name": "version",
+					"in": "path",
+					"required": true,
+					"value_type": "integer",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "confirm_impact",
+						"cli_name": "confirm-impact",
+						"required": true,
+						"value_type": "boolean",
+						"repeatable": false
+					},
+					{
+						"name": "credentials",
+						"cli_name": "credentials",
+						"required": true,
+						"value_type": "object",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": true,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": true,
 			"accepts_idempotency_key": false
 		},
 		{
@@ -2728,6 +2816,44 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "integrations.project.compare",
+			"command": ["integrations", "project", "compare"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/versions/{version}",
+			"summary": "Compare non-secret settings against the current revision",
+			"parameters": [
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "version",
+					"cli_name": "version",
+					"in": "path",
+					"required": true,
+					"value_type": "integer",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "integrations.project.copy",
 			"command": ["integrations", "project", "copy"],
 			"method": "POST",
@@ -3006,6 +3132,65 @@
 			"paginated": false,
 			"response_kind": "json",
 			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "integrations.project.restore",
+			"command": ["integrations", "project", "restore"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/integrations/{iid}/versions/{version}/restore",
+			"summary": "Restore settings as a new revision with explicit credential choices",
+			"description": "Pass the ETag from the selected comparison in If-Match. Supply an action for every credential path. Only keep or clear when the comparison allows it.",
+			"parameters": [
+				{
+					"name": "if-match",
+					"cli_name": "if-match",
+					"in": "header",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "iid",
+					"cli_name": "iid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "version",
+					"cli_name": "version",
+					"in": "path",
+					"required": true,
+					"value_type": "integer",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "credentials",
+						"cli_name": "credentials",
+						"required": true,
+						"value_type": "object",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": true,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": true,
 			"accepts_idempotency_key": false
 		},
 		{

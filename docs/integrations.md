@@ -25,8 +25,8 @@ Integrations are enabled by default. Set `MARIMOHUB_INTEGRATIONS=off` to make
 the routes return `404` and prevent integration configuration from being
 injected into sessions.
 
-Integration configuration is versioned. Each save creates an immutable
-revision. Each session records the revisions that it uses.
+Each configuration save creates an immutable [revision](#compare-and-restore-revisions).
+Each session records the revisions it uses.
 
 ## Changes and removal
 
@@ -1798,16 +1798,14 @@ Members can view the list and protected configuration. Project managers and
 - Failed tests keep your draft. Edits clear the result. If you reach the test
   limit, wait for the suggested interval before retrying. If someone else
   changed the integration, copy your edits and reopen it.
-- To restore a stored header value, keep its original name and capitalization.
+- To keep a stored header value, keep its original name and capitalization.
   Enter a value for each new or renamed header.
 - **Save and explore** opens the connection in **Data**. **Save and connect**
   opens notebook instructions. Select **Open in Data** to return later.
 - When Data browsing is off, editors can select **Notebook setup** on active
   connections to see packages and code examples without contacting the provider.
 - Ask a super admin to change inherited settings through **Manage in Org defaults**.
-- **Edit** appends an immutable configuration version. `GET …/integrations/{iid}/versions`
-  lists metadata. For Agent context, managers can add `?include_skills=true`
-  to read up to four skill snapshots per page.
+- **Edit** opens the current settings and [revision history](#compare-and-restore-revisions).
 - **Enable or disable** controls whether the integration applies. See
   [Changes and removal](#changes-and-removal) for timing and cleanup.
 - **Delete** removes the integration and its complete version history.
@@ -1825,12 +1823,49 @@ to disable connection tests.
 PostgreSQL connection tests open a native guarded socket instead of an HTTP
 probe. They use the same address policy, deadline, and request rate.
 
+### Compare and restore revisions
+
+Project managers can restore project integrations. Super admins restore shared
+integrations in **Org defaults**, even when a project overrides the same name.
+
+1. Open **Edit** → **Revision history**. Save or discard pending edits first.
+2. Select **Compare** beside an older revision. Review the changed settings
+   against the current revision. Both sides hide secret values and reference locators.
+3. Keep, replace or clear each credential where allowed. Changing plain
+   environment variables requires replacing retained secrets. Use the settings
+   editor to change runtime authentication, including Hive Kerberos or switching
+   from a Google service account to Application Default Credentials.
+4. For an org default, review **Project impact** and confirm it. Select **Restore**
+   to save a new revision. The name, enabled state and earlier revisions stay intact.
+
+Restoring v2 while v5 is current creates v6 without retrieving credentials
+from v2. **Delete** permanently removes all revisions.
+
+For an enabled **Agent context** integration, restore can update or remove
+existing skills. If a revision would activate a new skill name, select
+**Edit skills in settings**, add or rename the skill, save and compare again.
+Project restores check for conflicts with active project integrations and
+inherited defaults. Org restores check other active defaults.
+
 ### Updates and concurrency
 
 Send the integration's ETag as `If-Match` on updates and deletes. A stale ETag
 returns HTTP 412. Reload the integration and review the changes before retrying.
-Submitting a configuration appends an immutable version. Renaming, enabling or
-disabling an integration changes its ETag even when the config version stays the same.
+Renaming, enabling or disabling an integration changes its ETag even when the
+configuration version stays the same.
+
+`GET …/integrations/{iid}/versions` lists revision metadata. For Agent context,
+managers can add `?include_skills=true` to read up to four skill snapshots per page.
+
+`GET …/integrations/{iid}/versions/{version}` returns the comparison ETag in
+the response header and in `data.etag`. Send it unchanged as `If-Match` to
+`POST …/integrations/{iid}/versions/{version}/restore`. In the CLI, pass the
+`etag` from `compare` to `restore --if-match`, preserving the embedded quotes.
+
+Provide a `credentials` object keyed by the paths in the comparison. Each action
+is `"keep"`, `"clear"` or `{"value": …}`. Use `{}` for `credentials` when there
+are no paths. Org restores also require `confirm_impact: true`. If the server
+returns HTTP 412, compare again and review your choices.
 
 Draft tests that reuse stored secrets require `If-Match`. The hub checks it
 before using the stored credentials.
@@ -1870,7 +1905,7 @@ Check the name, then select **Confirm copy**.
 [Super admins](./auth.md#super-admins-marimohub_super_admins) manage integrations for all
 projects under **Org defaults** in the user menu or through `/api/v1/org/integrations`.
 
-Before you edit, enable, disable or delete a default, **Project impact** lists
+Before you edit, restore, enable, disable or delete a default, **Project impact** lists
 projects that can inherit it and projects with overrides. Renaming a default
 also previews the proposed name. The [inventory](#connection-inventory) covers
 accessible projects only. It cannot show which workloads use the default.
@@ -1903,8 +1938,8 @@ server URLs, credentials, and secret references.
 ## Secret fields
 
 Each secret field uses an inline encrypted value or an external reference.
-API reads return a marker for inline values or metadata for references. They
-never return a resolved value. See
+Current settings show a marker for inline values and metadata for references.
+Revision comparisons hide both. See
 [Integration secret sources](./integration-secrets.md) for setup and API shapes.
 
 ## Performance

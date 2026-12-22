@@ -86,6 +86,8 @@ import type {
 	IntegrationProbe,
 	IntegrationVersionMeta,
 	IntegrationVersionPage,
+	IntegrationComparison,
+	RestoreCredentials,
 	IntegrationVersionPageRequest,
 	IntegrationSecretSources,
 	KindDescriptor,
@@ -156,6 +158,7 @@ import {
 	sealConfig,
 	validateStoredConfig,
 } from './secretFields';
+import { maskHistoricalSecrets, prepareRevision } from './revision';
 import type { StoredSecretValue } from './secretFields';
 import type { IntegrationDefinition } from './sdk';
 import type {
@@ -1165,6 +1168,70 @@ class ScopedIntegrationsStore {
 			});
 			return head.name;
 		});
+	}
+
+	private async revision(scope: IntegrationScope, id: IntegrationId, version: number) {
+		const head = await this.getHead(scope, id);
+		if (!Number.isSafeInteger(version) || version < 1 || version >= head.current_version)
+			throw new NotFoundError('Previous integration version not found.');
+		const current = await this.loadCurrent(scope, head);
+		const record = await this.getVersion(scope, head, version, false);
+		try {
+			const config = maskHistoricalSecrets(record.config);
+			if (!isRecord(config)) throw new ValidationError('Invalid revision.');
+			const selected = this.migrated(head.name, current.def, { ...record, config });
+			const revision = await prepareRevision(
+				version,
+				head,
+				current.def,
+				this.registry.secretPathsOf(head.kind),
+				current.config,
+				selected,
+				this.secretSources(),
+			);
+			return { ...revision, head };
+		} catch {
+			// Migration and schema errors can quote the historical input.
+			throw new ValidationError(
+				'This revision is incompatible with the current integration schema.',
+			);
+		}
+	}
+
+	async compareVersion(scope: IntegrationScope, id: IntegrationId, version: number) {
+		return (await this.revision(scope, id, version)).comparison;
+	}
+
+	async restoreVersion(
+		scope: IntegrationScope,
+		id: IntegrationId,
+		version: number,
+		credentials: RestoreCredentials,
+		actor: UserId,
+		expected: string,
+		publication?: IntegrationPublication,
+	) {
+		if (!expected) throw new BadRequestError('Restore requires the comparison ETag.');
+		const revision = await this.revision(scope, id, version);
+		assertVersionMatch(revision.comparison.etag, expected);
+		const config = revision.authoring(credentials);
+		const { head } = revision;
+		return this.update(
+			scope,
+			id,
+			{ config, change_note: `Restored settings from v${version}` },
+			actor,
+			head.updated_at,
+			{
+				...publication,
+				beforePublish: async () => {
+					if (revision.selectedSkills.length > 0) {
+						await this.checkRestoredSkills(scope, head, new Set(revision.selectedSkills));
+					}
+					await publication?.beforePublish();
+				},
+			},
+		);
 	}
 
 	async listVersions(
@@ -2267,9 +2334,10 @@ class ScopedIntegrationsStore {
 		scope: IntegrationScope,
 		head: IntegrationRecord,
 		version: number,
+		cache = true,
 	): Promise<IntegrationVersionRecord> {
 		const key = scope.integration(head.id).version(version);
-		const cached = this.versions.get(key);
+		const cached = cache && this.versions.get(key);
 		if (cached) {
 			this.assertVersionIdentity(head, version, cached.record, key);
 			return structuredClone(cached.record);
@@ -2288,7 +2356,7 @@ class ScopedIntegrationsStore {
 			);
 		}
 		this.assertVersionIdentity(head, version, record, key);
-		if (body.size > this.versionCacheMaxBytes) return record;
+		if (!cache || body.size > this.versionCacheMaxBytes) return record;
 		this.versions.set(key, { record, bytes: body.size });
 		return structuredClone(record);
 	}
@@ -2360,6 +2428,59 @@ class ScopedIntegrationsStore {
 		return heads;
 	}
 
+	private async checkRestoredSkills(
+		scope: IntegrationScope,
+		target: IntegrationRecord,
+		names: Set<string>,
+	) {
+		const [project, org] = await Promise.all([
+			scope.projectId ? this.listHeads(scope) : [],
+			this.listHeads(ORG_SCOPE),
+		]);
+		await this.checkSkillConflicts(activeHeads(scope, project, org), target, names);
+	}
+
+	private async readSkills(
+		scope: IntegrationScope,
+		head: IntegrationRecord,
+		config?: Record<string, unknown>,
+	) {
+		// A project manager may not have access to the conflicting integration's settings.
+		try {
+			const effective = config ?? (await this.loadCurrent(scope, head)).config;
+			return agentContextConfig.parse(effective).skills ?? [];
+		} catch {
+			throw new UnavailableError('Could not check inherited skills.');
+		}
+	}
+
+	private async checkSkillConflicts(
+		active: ReturnType<typeof activeHeads>,
+		target: IntegrationRecord,
+		names: Set<string>,
+		rename?: { proposed: IntegrationRecord; config?: Record<string, unknown> },
+	) {
+		const peers = active.filter(
+			({ head }) =>
+				head.kind === 'agent_context' &&
+				(head.project_id !== target.project_id || head.id !== target.id),
+		);
+		await mapWithConcurrency(peers, BUCKET_SCAN_CONCURRENCY, async ({ scope, head }) => {
+			const skills = await this.readSkills(
+				scope,
+				head,
+				head === rename?.proposed ? rename.config : undefined,
+			);
+			if (skills.some((skill) => names.has(skill.name))) {
+				throw new ValidationError(
+					rename
+						? 'Renaming this integration would cause a skill name conflict.'
+						: 'Restoring this revision would cause a skill name conflict.',
+				);
+			}
+		});
+	}
+
 	private async checkReactivatedSkills(
 		scope: IntegrationScope,
 		project: IntegrationRecord[],
@@ -2374,30 +2495,11 @@ class ScopedIntegrationsStore {
 		if (!restored) return;
 
 		const next = project.map((head) => (head.id === proposed.id ? proposed : head));
-		const peers = activeHeads(scope, next, org).filter(
-			({ head }) => head.kind === 'agent_context' && head !== restored,
-		);
-		if (peers.length === 0) return;
-
-		// Project managers cannot read the shadowed settings, including skill names.
-		const skills = async (source: IntegrationScope, head: IntegrationRecord) => {
-			try {
-				const effective =
-					head === proposed && config !== undefined
-						? config
-						: (await this.loadCurrent(source, head)).config;
-				return agentContextConfig.parse(effective).skills ?? [];
-			} catch {
-				throw new UnavailableError('Could not check inherited skills.');
-			}
-		};
-		const names = new Set((await skills(ORG_SCOPE, restored)).map((skill) => skill.name));
+		const active = activeHeads(scope, next, org);
+		if (!active.some(({ head }) => head.kind === 'agent_context' && head !== restored)) return;
+		const names = new Set((await this.readSkills(ORG_SCOPE, restored)).map((skill) => skill.name));
 		if (names.size === 0) return;
-		await mapWithConcurrency(peers, BUCKET_SCAN_CONCURRENCY, async ({ scope: source, head }) => {
-			if ((await skills(source, head)).some((skill) => names.has(skill.name))) {
-				throw new ValidationError('Renaming this integration would cause a skill name conflict.');
-			}
-		});
+		await this.checkSkillConflicts(active, restored, names, { proposed, config });
 	}
 
 	private nameClaimConfig(scope: IntegrationScope, name: string) {
@@ -2807,6 +2909,34 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		return this.store.delete(projectScope(projectId), id, expectedVersion);
 	}
 
+	compareVersion(
+		projectId: ProjectId,
+		id: IntegrationId,
+		version: number,
+	): Promise<IntegrationComparison> {
+		return this.store.compareVersion(projectScope(projectId), id, version);
+	}
+
+	restoreVersion(
+		projectId: ProjectId,
+		id: IntegrationId,
+		version: number,
+		credentials: RestoreCredentials,
+		actor: UserId,
+		expectedVersion: string,
+		publication?: IntegrationPublication,
+	): Promise<IntegrationDetail> {
+		return this.store.restoreVersion(
+			projectScope(projectId),
+			id,
+			version,
+			credentials,
+			actor,
+			expectedVersion,
+			publication,
+		);
+	}
+
 	listVersions(
 		projectId: ProjectId,
 		id: IntegrationId,
@@ -3169,6 +3299,29 @@ export class OrgIntegrationsStore implements OrgIntegrationsService {
 
 	delete(id: IntegrationId, expectedVersion?: string): Promise<boolean> {
 		return this.store.delete(ORG_SCOPE, id, expectedVersion);
+	}
+
+	compareVersion(id: IntegrationId, version: number): Promise<IntegrationComparison> {
+		return this.store.compareVersion(ORG_SCOPE, id, version);
+	}
+
+	restoreVersion(
+		id: IntegrationId,
+		version: number,
+		credentials: RestoreCredentials,
+		actor: UserId,
+		expectedVersion: string,
+		publication?: IntegrationPublication,
+	): Promise<IntegrationDetail> {
+		return this.store.restoreVersion(
+			ORG_SCOPE,
+			id,
+			version,
+			credentials,
+			actor,
+			expectedVersion,
+			publication,
+		);
 	}
 
 	listVersions(
