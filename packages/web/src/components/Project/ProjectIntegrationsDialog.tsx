@@ -63,6 +63,7 @@ import {
 import type { IntegrationsScope } from '@/api/hooks';
 import { BRAND_ICONS } from './brandIcons';
 import { useDisclosure } from '@/hooks/useDisclosure';
+import { useScopedGeneration } from '@/hooks/useGeneration';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import { canEditProject, canManageProject } from '@/lib/roles';
 import { filterBySearch } from '@/lib/search';
@@ -1113,6 +1114,7 @@ function CopyView({
 	// lands and get a failed POST instead of the explanation below.
 	const entriesQuery = useIntegrationsQuery({ pid: sourcePid ?? '' }, canManageSource);
 	const copyIntegration = useCopyIntegration(pid);
+	const draft = useScopedGeneration(JSON.stringify([sourcePid, sourceEntry?.id, name]));
 	const kindsByName = new Map(kinds.map((kind) => [kind.kind, kind]));
 
 	const normalizedProjectInput = projectInput.trim().toLowerCase();
@@ -1145,12 +1147,13 @@ function CopyView({
 			return;
 		}
 		setNameError(undefined);
+		const generation = draft.current();
 		copyIntegration.mutate(
 			{ source_project_id: sourcePid, source_integration_id: sourceEntry.id, name: trimmed },
 			{
 				onSuccess() {
 					toast.success(`Copied ${trimmed}`);
-					onDone();
+					if (draft.isCurrent(generation)) onDone();
 				},
 			},
 		);

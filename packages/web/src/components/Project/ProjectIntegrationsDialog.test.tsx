@@ -3366,6 +3366,21 @@ describe('ProjectIntegrationsPanel — copy from another project', () => {
 		expect(calls.filter(({ url }) => url.endsWith('/copy'))).toEqual([]);
 	});
 
+	it('keeps edits made in the picker while a copy is pending', async () => {
+		const user = setupUser();
+		setup({}, { kinds: [postgresKind], entries: [], sourceProject: SOURCE });
+		await openCopy(user);
+		await user.click(await screen.findByTestId('copy-source-row'));
+		const pending = deferred<Response>();
+		vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+		await user.click(screen.getByRole('button', { name: 'Copy integration' }));
+		await screen.findByRole('button', { name: 'Copying…' });
+		await user.type(screen.getByLabelText('Name in this project'), '-second');
+		await act(async () => pending.resolve(ok(entry({ id: 'copied_1' }), 201)));
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Copying…' })).toBeNull());
+		expect(screen.getByLabelText('Name in this project')).toHaveValue('prod-db-second');
+	});
+
 	it('keeps a new integration draft when a previous copy completes after leaving the picker', async () => {
 		const user = setupUser();
 		setup({}, { kinds: [postgresKind], entries: [], sourceProject: SOURCE });

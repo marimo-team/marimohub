@@ -183,6 +183,39 @@ describe('ProjectIntegrationsStore', () => {
 		await expect(store.list(pid)).resolves.toHaveLength(MAX_INTEGRATIONS_PER_SCOPE);
 	});
 
+	it('does not admit a second copy while the first copy of a skill is publishing', async () => {
+		const replica = () =>
+			new ProjectIntegrationsStore({ bucket, registry: defaultRegistry(), codec });
+		const source = createProjectId();
+		const skills = [{ name: 'report', content: 'Instructions' }];
+		const from = await replica().create(
+			source,
+			{ kind: 'agent_context', name: 'team', config: { skills } },
+			ACTOR,
+		);
+		const paused = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const original = bucket.put.bind(bucket);
+		const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+			if (key.endsWith('/integration.json') && options?.onlyIfEtagMatches) {
+				writes.mockRestore();
+				paused.resolve();
+				await resume.promise;
+			}
+			return original(key, value, options);
+		});
+		const copy = (name: string) => replica().copy(source, from.id, pid, { name }, ACTOR);
+		const first = copy('first');
+		await paused.promise;
+		try {
+			await expect(copy('second')).rejects.toThrow(/skill name conflict/);
+		} finally {
+			resume.resolve();
+			await first;
+		}
+		await expect(replica().resolveAgentContext(pid)).resolves.toMatchObject({ skills });
+	});
+
 	it.each(['stage', 'reservation', 'name claim'] as const)(
 		'fences an expired %s before a paused creator resumes',
 		async (step) => {

@@ -2124,6 +2124,45 @@ describe('Integration copy route', () => {
 		expect(JSON.stringify(events)).not.toContain('sup3r-secret');
 	});
 
+	it.each(['source', 'destination', 'account'])(
+		'rolls back staged credentials when %s access is lost during a copy',
+		async (scope) => {
+			for (const pid of [sourcePid, targetPid]) {
+				await expectOk(
+					await asOwner('POST', `/projects/${pid}/members`, { user_id: MANAGER, role: 'manager' }),
+					201,
+				);
+			}
+			const manager = createTestApi({ bucket, userId: MANAGER, deps });
+			const target = ProjectId.parse(targetPid);
+			const keys = paths.project(target);
+			const put = bucket.put.bind(bucket);
+			const writes = vi.spyOn(bucket, 'put').mockImplementation(async (key, value, options) => {
+				const result = await put(key, value, options);
+				if (key === keys.integrationNameClaim('prod')) {
+					writes.mockRestore();
+					if (scope === 'account') {
+						vi.spyOn(manager.deps.services.identities, 'isSuspended').mockResolvedValue(true);
+					} else {
+						const pid = scope === 'source' ? sourcePid : targetPid;
+						await expectOk(
+							await asOwner('PUT', `/projects/${pid}/members/${MANAGER}`, { role: 'editor' }),
+						);
+					}
+				}
+				return result;
+			});
+
+			await expectError(
+				await manager.request('POST', `/projects/${targetPid}/integrations/copy`, copyBody()),
+				403,
+			);
+			await expect(deps.integrations.list(target)).resolves.toEqual([]);
+			const { objects } = await bucket.list({ prefix: keys.integrationsPrefix });
+			expect(objects.some(({ key }) => key.includes('/versions/'))).toBe(false);
+		},
+	);
+
 	it('keeps destination chat usable when copying a skill with an existing name', async () => {
 		const source = ProjectId.parse(sourcePid);
 		const target = ProjectId.parse(targetPid);

@@ -723,8 +723,18 @@ class ScopedIntegrationsStore {
 		};
 	}
 
-	private async reserveCreate(scope: IntegrationScope, id: IntegrationId, stagedEtag: string) {
+	private async reserveCreate(
+		scope: IntegrationScope,
+		candidate: IntegrationRecord,
+		config: Record<string, unknown>,
+		stagedEtag: string,
+	) {
 		const key = scope.admissions;
+		const names = new Set(
+			candidate.enabled && candidate.kind === 'agent_context'
+				? (await this.readSkills(scope, candidate, config)).map((skill) => skill.name)
+				: [],
+		);
 		await withCasRetry(this.bucket, async (cas) => {
 			const record = await this.bucket.get(key);
 			const reservations = record ? await readStored(IntegrationAdmissionsSchema, record, key) : [];
@@ -744,6 +754,14 @@ class ScopedIntegrationsStore {
 						occupied.add(reservation.id);
 					continue;
 				}
+				// Admissions serialize creators before their staged heads are visible to listHeads.
+				if (names.size > 0) {
+					const staged = await readStored(IntegrationRecordSchema, head, location.head);
+					this.assertHeadIdentity(scope, reservation.id, staged);
+					if (staged.enabled && staged.kind === 'agent_context') {
+						await this.checkSkillConflicts([{ scope, head: staged }], candidate, names);
+					}
+				}
 				pending.push(reservation);
 			}
 			if (occupied.size + pending.length >= MAX_INTEGRATIONS_PER_SCOPE) {
@@ -751,7 +769,7 @@ class ScopedIntegrationsStore {
 					`Integration limit reached ${scope.where} (${MAX_INTEGRATIONS_PER_SCOPE}).`,
 				);
 			}
-			pending.push({ id, staged_etag: stagedEtag });
+			pending.push({ id: candidate.id, staged_etag: stagedEtag });
 			await cas.put(
 				key,
 				JSON.stringify(pending),
@@ -831,7 +849,7 @@ class ScopedIntegrationsStore {
 					await this.releaseName(scope, input.name, id);
 				},
 			})
-			.step('reserve_slot', () => this.reserveCreate(scope, id, stagedEtag))
+			.step('reserve_slot', () => this.reserveCreate(scope, head, config, stagedEtag))
 			.step('claim_name', async () => {
 				try {
 					await this.claimName(scope, input.name, id, options.reconciliation);
@@ -1328,6 +1346,7 @@ class ScopedIntegrationsStore {
 		target: IntegrationScope,
 		options: CopyIntegrationOptions,
 		actor: UserId,
+		beforePublish?: () => Promise<void>,
 	): Promise<IntegrationDetail> {
 		const head = await this.getHead(source, id);
 		const { def, config } = await this.loadCurrent(source, head);
@@ -1365,6 +1384,7 @@ class ScopedIntegrationsStore {
 							resolved,
 						);
 					}
+					await beforePublish?.();
 				},
 			},
 		);
@@ -3004,6 +3024,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 		targetProjectId: ProjectId,
 		options: CopyIntegrationOptions,
 		actor: UserId,
+		beforePublish?: () => Promise<void>,
 	): Promise<IntegrationDetail> {
 		return this.store.copy(
 			projectScope(sourceProjectId),
@@ -3011,6 +3032,7 @@ export class ProjectIntegrationsStore implements ProjectIntegrationsService {
 			projectScope(targetProjectId),
 			options,
 			actor,
+			beforePublish,
 		);
 	}
 
