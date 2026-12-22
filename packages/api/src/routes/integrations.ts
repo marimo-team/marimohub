@@ -117,7 +117,7 @@ const KindDescriptorSchema = z
 			}),
 		),
 		supports_test: z.boolean(),
-		supports_browse: z.boolean(),
+		supports_browse: z.boolean().openapi({ deprecated: true, description: 'Use browse_surfaces.' }),
 		supports_sql: z
 			.boolean()
 			.describe('The deployment has a query engine for this kind.')

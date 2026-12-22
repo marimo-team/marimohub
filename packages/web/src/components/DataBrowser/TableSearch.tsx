@@ -74,12 +74,12 @@ function SearchResults({
 	close,
 }: Source & { close: () => void }) {
 	const [namespace, setNamespace] = useState<string>();
-	const search = useTableSearch(pid, iid, query, namespace);
+	const search = useTableSearch(pid, iid, query, namespace?.split(NAMESPACE_JOINER));
 	const { data, error } = search;
 	const pending = search.isFetching || search.isPending;
 	const items = data?.items.filter((item) => item.integration_id === iid) ?? [];
 	const reason = data?.coverage.reason;
-	const summary = data?.coverage.complete
+	const summary = !data?.coverage.partial
 		? `${items.length} ${items.length === 1 ? 'result' : 'results'} from`
 		: 'Results from';
 	return (
@@ -103,7 +103,7 @@ function SearchResults({
 			)}
 			{!pending && !error && data && (
 				<>
-					{!data.coverage.complete && (
+					{data.coverage.partial && (
 						<div className="my-1 space-y-1 rounded-md bg-muted p-2">
 							<p aria-live="polite">
 								Incomplete results.{' '}
@@ -129,7 +129,7 @@ function SearchResults({
 							)}
 						</div>
 					)}
-					{items.length === 0 && data.coverage.complete && <p>No matching tables.</p>}
+					{items.length === 0 && !data.coverage.partial && <p>No matching tables.</p>}
 					{items.map((item) => (
 						<button
 							key={JSON.stringify([item.namespace, item.table])}

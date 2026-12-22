@@ -2,12 +2,7 @@ import type { ReactNode } from 'react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { useTableRequest } from '@/api/tableSearch';
 import { useBrowseTablePreview } from '@/api/hooks';
-import {
-	useTableNotebooks,
-	useTableProfile,
-	SAMPLE_ROWS,
-	NOTEBOOK_MATCH_LIMIT,
-} from '@/api/tableDetails';
+import { useTableNotebooks, SAMPLE_ROWS, NOTEBOOK_MATCH_LIMIT } from '@/api/tableDetails';
 import type { TableTarget, TableProfile } from '@/api/tableDetails';
 import { SearchResult } from '@/components/Search/SearchResult';
 import { Button } from '@/components/ui';
@@ -17,6 +12,7 @@ import { TabularPreviewGrid } from './TabularPreviewGrid';
 
 interface Props extends TableTarget {
 	schemaContent: ReactNode;
+	sampleKey: string;
 	databricks: boolean;
 	previewAvailable: boolean;
 	codeSearch: boolean;
@@ -24,19 +20,12 @@ interface Props extends TableTarget {
 
 export function TableDetailTabs({
 	schemaContent,
+	sampleKey,
 	databricks,
 	previewAvailable,
 	codeSearch,
 	...target
 }: Props) {
-	const { projectId, integrationId } = target;
-	const checkAccess = useTableRequest(projectId, integrationId, 'details');
-	const preview = useBrowseTablePreview(projectId, integrationId, checkAccess);
-	const profile = useTableProfile(projectId, integrationId, checkAccess);
-	const sampleInput = {
-		...target.selection,
-		...(databricks ? { allow_warehouse_cost: true } : {}),
-	};
 	const tabs = [
 		['schema', 'Schema'],
 		...(previewAvailable
@@ -71,39 +60,7 @@ export function TableDetailTabs({
 			<TabPanel id="schema" className="outline-none">
 				{schemaContent}
 			</TabPanel>
-			{previewAvailable && (
-				<TabPanel id="preview" className="flex flex-col gap-3 outline-none">
-					<p className="text-xs text-muted-foreground">Sample of up to {SAMPLE_ROWS} rows.</p>
-					<SampleAction
-						kind="preview"
-						databricks={databricks}
-						mutation={preview}
-						onPress={() => preview.mutate({ ...sampleInput, limit: SAMPLE_ROWS })}
-					/>
-					{preview.data && (
-						<TabularPreviewGrid
-							columns={preview.data.columns}
-							rows={preview.data.rows}
-							emptyMessage="This table returned no rows."
-						/>
-					)}
-				</TabPanel>
-			)}
-			{previewAvailable && (
-				<TabPanel id="profile" className="flex flex-col gap-3 outline-none">
-					<p className="text-xs text-muted-foreground">
-						Reads up to {SAMPLE_ROWS} rows in provider order. Counts cover only the first 50 columns
-						of this nonrandom sample.
-					</p>
-					<SampleAction
-						kind="profile"
-						databricks={databricks}
-						mutation={profile}
-						onPress={() => profile.mutate(sampleInput)}
-					/>
-					{profile.data && <ProfileResults data={profile.data} />}
-				</TabPanel>
-			)}
+			{previewAvailable && <SamplePanels key={sampleKey} databricks={databricks} {...target} />}
 			<TabPanel id="notebooks" className="flex flex-col gap-3 outline-none">
 				{codeSearch ? (
 					<PossibleReferences {...target} />
@@ -117,18 +74,72 @@ export function TableDetailTabs({
 	);
 }
 
+function SamplePanels({ databricks, ...target }: TableTarget & { databricks: boolean }) {
+	const { projectId, integrationId } = target;
+	const checkAccess = useTableRequest(projectId, integrationId, 'details');
+	const sample = useBrowseTablePreview(projectId, integrationId, checkAccess);
+	const preview = sample.data && 'rows' in sample.data ? sample.data : undefined;
+	const profile = sample.data?.profile;
+	const load = (include_profile: true | 'only') =>
+		sample.mutate({
+			...target.selection,
+			limit: SAMPLE_ROWS,
+			include_profile,
+			...(databricks ? { allow_warehouse_cost: true } : {}),
+		});
+	return (
+		<>
+			<TabPanel id="preview" className="flex flex-col gap-3 outline-none">
+				<p className="text-xs text-muted-foreground">Sample of up to {SAMPLE_ROWS} rows.</p>
+				<SampleAction
+					kind="preview"
+					databricks={databricks}
+					mutation={sample}
+					loaded={!!preview}
+					onPress={() => load(true)}
+				/>
+				{preview && (
+					<TabularPreviewGrid
+						columns={preview.columns}
+						rows={preview.rows}
+						emptyMessage="This table returned no rows."
+					/>
+				)}
+			</TabPanel>
+
+			<TabPanel id="profile" className="flex flex-col gap-3 outline-none">
+				<p className="text-xs text-muted-foreground">
+					Reads up to {SAMPLE_ROWS} rows in provider order. Counts cover up to 50 columns of this
+					nonrandom sample.
+				</p>
+				<SampleAction
+					kind="profile"
+					databricks={databricks}
+					mutation={sample}
+					loaded={!!profile}
+					onPress={() => load('only')}
+				/>
+				{profile && <ProfileResults data={profile} totalColumns={preview?.columns.length} />}
+			</TabPanel>
+		</>
+	);
+}
+
 function SampleAction({
 	kind,
 	databricks,
-	mutation: { isPending, data, error },
+	mutation: { isPending, error },
+	loaded,
 	onPress,
 }: {
 	kind: 'preview' | 'profile';
 	databricks: boolean;
-	mutation: { isPending: boolean; data: unknown; error: Error | null };
+	mutation: { isPending: boolean; error: Error | null };
+	loaded: boolean;
 	onPress: () => void;
 }) {
-	const action = databricks ? 'Accept costs and load' : data ? 'Reload' : 'Load';
+	const verb = loaded ? 'Reload' : 'Load';
+	const action = databricks ? `Accept costs and ${verb.toLowerCase()}` : verb;
 	return (
 		<>
 			{databricks && (
@@ -147,15 +158,21 @@ function SampleAction({
 	);
 }
 
-function ProfileResults({ data }: { data: TableProfile }) {
+function ProfileResults({ data, totalColumns }: { data: TableProfile; totalColumns?: number }) {
+	const count = data.columns.length;
+	const clipped =
+		totalColumns === undefined ? data.truncated && count === 50 : count < totalColumns;
 	return (
 		<>
 			<p className="text-sm font-medium">
 				{data.rows_sampled} {data.rows_sampled === 1 ? 'row' : 'rows'} sampled
 				{data.rows_sampled >= data.sample_limit && ' · Row limit reached'}
 			</p>
-			{data.truncated && data.columns.length === 50 && (
-				<p className="text-xs text-muted-foreground">Showing the first 50 columns.</p>
+			{clipped && count > 0 && (
+				<p className="text-xs text-muted-foreground">
+					Showing statistics for the first {count}
+					{totalColumns !== undefined && ` of ${totalColumns}`} columns.
+				</p>
 			)}
 			{data.rows_sampled === 0 ? (
 				<p className="text-sm">This sample returned no rows.</p>
@@ -176,7 +193,11 @@ function ProfileResults({ data }: { data: TableProfile }) {
 								: column.distinct_count,
 							column.unsupported_count,
 						])}
-						emptyMessage="This sample returned no columns."
+						emptyMessage={
+							clipped
+								? 'No column statistics fit within the 16 KiB profile limit.'
+								: 'This sample returned no columns.'
+						}
 					/>
 				</>
 			)}

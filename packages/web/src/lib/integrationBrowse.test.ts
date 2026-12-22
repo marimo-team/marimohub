@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { IntegrationBrowseCapability, IntegrationKind } from '@/types';
-import { supportsTableBrowse, tableBrowseCapability } from './integrationBrowse';
+import type { IntegrationKind } from '@/types';
+import { supportsTableBrowse } from './integrationBrowse';
 
 const kind = {
 	kind: 's3',
@@ -12,7 +12,6 @@ const kind = {
 	json_schema: { type: 'object', properties: {} },
 	ui_hints: {},
 	supports_test: true,
-	supports_browse: true,
 	browse_surfaces: ['objects'],
 	requirements: [],
 	secret_sources: { inline: false, references: [] },
@@ -27,23 +26,5 @@ describe('supportsTableBrowse', () => {
 	it('rejects missing kinds and an explicitly empty surface list', () => {
 		expect(supportsTableBrowse(undefined)).toBe(false);
 		expect(supportsTableBrowse({ ...kind, browse_surfaces: [] })).toBe(false);
-	});
-});
-
-describe('tableBrowseCapability', () => {
-	it('uses the table surface when it is present', () => {
-		const capability = {
-			surfaces: { tables: { available: false, preview: false, reason: 'disabled' } },
-		} satisfies IntegrationBrowseCapability;
-		expect(tableBrowseCapability(capability)).toEqual({
-			available: false,
-			preview: false,
-			reason: 'disabled',
-		});
-	});
-
-	it('handles missing capabilities and table surfaces', () => {
-		expect(tableBrowseCapability(undefined)).toBeUndefined();
-		expect(tableBrowseCapability({ surfaces: {} })).toBeUndefined();
 	});
 });

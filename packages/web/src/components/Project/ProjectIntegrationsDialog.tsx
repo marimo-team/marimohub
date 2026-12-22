@@ -17,6 +17,7 @@ import { Suspense, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { NotebookSnippet } from '@/components/DataBrowser/NotebookActions';
 import { DOCS_BASE } from '@/lib/links';
+import { supportsDataOperation as supports } from '@/lib/integrationBrowse';
 import { integrationNotebookInfo, supportsIntegrationDataPage } from '@/lib/integrationNotebook';
 import { validateIntegrations } from '@marimo-hub/core/integration-validation';
 import { toast } from 'sonner';
@@ -914,14 +915,6 @@ type Capability = keyof typeof CAPABILITY_LABELS;
 const CAPABILITIES = Object.keys(CAPABILITY_LABELS).filter((key): key is Capability =>
 	Object.hasOwn(CAPABILITY_LABELS, key),
 );
-
-function supports(kind: IntegrationKind, capability: Capability) {
-	if (kind.data_support) return kind.data_support[capability];
-	if (capability === 'sql') return kind.supports_sql;
-	if (capability === 'objects' || capability === 'tables')
-		return kind.browse_surfaces.includes(capability);
-	return false;
-}
 
 function CatalogView({
 	kinds,

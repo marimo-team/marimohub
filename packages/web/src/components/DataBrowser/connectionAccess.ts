@@ -2,9 +2,15 @@ import type {
 	IntegrationBrowseCapability,
 	IntegrationCapabilities,
 	IntegrationEntry,
+	IntegrationKind,
 	IntegrationOperation,
 	ProjectRole,
 } from '@/types';
+import {
+	supportsTableBrowse,
+	supportsObjectBrowse,
+	supportsDataOperation,
+} from '@/lib/integrationBrowse';
 import { canEditProject, canManageProject } from '@/lib/roles';
 
 function canCheck(operation: IntegrationOperation | undefined) {
@@ -39,11 +45,27 @@ export function connectionAccess(entry: IntegrationEntry | undefined, role: Proj
 }
 
 // A cached live result must never override a newer denial from the project list.
-export function connectionOperations(entry: IntegrationEntry, live?: IntegrationBrowseCapability) {
+export function connectionOperations(
+	entry: IntegrationEntry,
+	kind: IntegrationKind,
+	live?: IntegrationBrowseCapability,
+) {
 	const listed = entry.capabilities;
 	const checked = live?.capabilities;
-	function allowed(key: keyof IntegrationCapabilities) {
-		return canCheck(listed?.[key]) && (!checked || checked[key].status === 'available');
+	const { tables, objects, query } = live?.surfaces ?? {};
+	type LegacyStatus = {
+		available: boolean;
+		preview?: boolean;
+		download?: boolean;
+		write?: boolean;
+	};
+	function allowed(
+		key: keyof IntegrationCapabilities,
+		surface: LegacyStatus,
+		flag: keyof LegacyStatus = 'available',
+	) {
+		if (!canCheck(listed?.[key])) return false;
+		return checked ? checked[key].status === 'available' : surface[flag] === true;
 	}
 	const notebook = checked?.notebook ?? listed?.notebook;
 	const personal =
@@ -52,14 +74,29 @@ export function connectionOperations(entry: IntegrationEntry, live?: Integration
 		notebook.reason === 'personal_sign_in';
 	return {
 		notebook:
-			canCheck(listed?.notebook) && (!notebook || notebook.status === 'available' || !!personal),
-		tables: allowed('tables'),
-		objects: allowed('objects'),
-		tablePreview: allowed('table_preview'),
-		objectPreview: allowed('object_preview'),
-		download: allowed('object_download'),
-		write: allowed('object_write'),
-		sql: allowed('sql'),
+			kind.data_support?.notebook !== false &&
+			canCheck(listed?.notebook) &&
+			(!notebook || notebook.status === 'available' || !!personal),
+		tables:
+			tables && supportsTableBrowse(kind)
+				? {
+						...tables,
+						available: allowed('tables', tables),
+						preview: allowed('table_preview', tables, 'preview'),
+					}
+				: undefined,
+		objects:
+			objects && supportsObjectBrowse(kind)
+				? {
+						...objects,
+						available: allowed('objects', objects),
+						preview: allowed('object_preview', objects, 'preview'),
+						download: allowed('object_download', objects, 'download'),
+						write: allowed('object_write', objects, 'write'),
+					}
+				: undefined,
+		showSql: query !== undefined || supportsDataOperation(kind, 'sql'),
+		sql: !!query && allowed('sql', query),
 	};
 }
 

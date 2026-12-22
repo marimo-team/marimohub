@@ -374,9 +374,10 @@ For example, it can reject unsupported authentication methods or TLS material.
 This function receives secret placeholders, so it must not inspect secret
 values.
 
-The kind descriptor uses `supports_browse` to report kind-level support. The
-`GET …/browse` route reports support for one instance. All browse routes require
-the editor role or a higher role.
+The kind descriptor reports theoretical support in `data_support` and installed
+adapters in `browse_surfaces` and `supports_sql`. The `GET …/browse` route checks
+the caller’s operations on one connection. Metadata and previews require
+`integration.use`, while SQL requires `integration.manage`.
 
 The API resolves a browse ID in the project tier before the organization tier.
 A project integration shadows an organization integration with the same name.

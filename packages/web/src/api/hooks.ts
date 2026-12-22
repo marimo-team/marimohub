@@ -1,5 +1,3 @@
-import type { TableSelection } from '@/lib/integrationBrowse';
-import { NAMESPACE_JOINER } from '@/lib/integrationBrowse';
 import { DEPLOYMENT_SKILL_OWNER, isSkillList } from '@/lib/agentSkills';
 import { asRecord } from '@marimo-hub/core/validation';
 import type { TableRequest } from './tableSearch';
@@ -1346,7 +1344,7 @@ export function useBrowseNamespacesQuery(
 						params: {
 							path: browsePath(projectId, integration.id),
 							query: {
-								...(parent.length > 0 ? { parent: parent.join(NAMESPACE_JOINER) } : {}),
+								...(parent.length > 0 ? { parent: [...parent] } : {}),
 								...cursorQuery(context.pageParam),
 								...freshQuery(),
 							},
@@ -1379,7 +1377,7 @@ export function useBrowseTablesQuery(
 						params: {
 							path: browsePath(projectId, integration.id),
 							query: {
-								namespace: namespace.join(NAMESPACE_JOINER),
+								namespace: [...namespace],
 								...cursorQuery(context.pageParam),
 								...freshQuery(),
 							},
@@ -1412,7 +1410,7 @@ export function useBrowseTableSchemaQuery(
 					apiClient.GET('/api/v1/projects/{pid}/integrations/{iid}/browse/schema', {
 						params: {
 							path: browsePath(projectId, integration.id),
-							query: { namespace: namespace.join(NAMESPACE_JOINER), table, ...freshQuery() },
+							query: { namespace: [...namespace], table, ...freshQuery() },
 						},
 						signal: context.signal,
 					}),
@@ -1454,37 +1452,28 @@ function useAbortableBrowseMutation<TInput, TData>(
 	);
 }
 
-export type TableSampleInput = TableSelection & { allow_warehouse_cost?: boolean };
-
-export function useTableSample<TInput, TData>(
-	identityKey: string,
-	load: (input: TInput, signal: AbortSignal) => Promise<TData>,
-	checkAccess?: TableRequest,
-) {
-	return useAbortableBrowseMutation(
-		checkAccess ? (input: TInput, signal) => checkAccess(signal, load(input, signal)) : load,
-		identityKey,
-		// A paused mutation could start billable compute on reconnect.
-		'always',
-	);
-}
-
 export function useBrowseTablePreview(
 	projectId: string,
 	integrationId: string,
 	checkAccess?: TableRequest,
 ) {
-	return useTableSample(
-		`${projectId}\0${integrationId}`,
-		(body: TableSampleInput & { limit?: number }, signal) =>
-			apiData(
+	return useAbortableBrowseMutation(
+		(
+			body: operations['integrations.project.browse.preview']['requestBody']['content']['application/json'],
+			signal,
+		) => {
+			const request = apiData(
 				apiClient.POST('/api/v1/projects/{pid}/integrations/{iid}/browse/preview', {
 					params: { path: browsePath(projectId, integrationId) },
 					body,
 					signal,
 				}),
-			),
-		checkAccess,
+			);
+			return checkAccess ? checkAccess(signal, request) : request;
+		},
+		`${projectId}\0${integrationId}`,
+		// A paused mutation could start billable compute on reconnect.
+		'always',
 	);
 }
 
@@ -1515,7 +1504,7 @@ export function useDataQuerySchemaQuery(
 						path: browsePath(projectId, integrationId),
 						query: focus
 							? {
-									focus_namespace: focus.namespace.join(NAMESPACE_JOINER),
+									focus_namespace: [...focus.namespace],
 									focus_table: focus.table,
 								}
 							: {},

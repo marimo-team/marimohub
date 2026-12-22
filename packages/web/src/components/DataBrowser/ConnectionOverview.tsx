@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui';
-import type { IntegrationEntry, IntegrationKind, IntegrationBrowseCapability } from '@/types';
+import type { IntegrationEntry, IntegrationKind } from '@/types';
+import type { connectionOperations } from './connectionAccess';
 
 export function ConnectionOverview({
 	entry,
@@ -17,8 +18,8 @@ export function ConnectionOverview({
 	summary?: string;
 	notebookHint?: string;
 	notebook: boolean;
-	tables?: IntegrationBrowseCapability['surfaces']['tables'];
-	objects?: IntegrationBrowseCapability['surfaces']['objects'];
+	tables?: ReturnType<typeof connectionOperations>['tables'];
+	objects?: ReturnType<typeof connectionOperations>['objects'];
 	sql: boolean;
 	onSelect: (surface: 'objects' | 'query') => void;
 }) {

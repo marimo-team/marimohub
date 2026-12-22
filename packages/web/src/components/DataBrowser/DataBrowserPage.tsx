@@ -24,13 +24,7 @@ import {
 	useUserQuery,
 } from '@/api/hooks';
 import { BRAND_ICONS } from '@/components/Project/brandIcons';
-import {
-	NAMESPACE_JOINER as NS_JOIN,
-	objectBrowseCapability,
-	supportsObjectBrowse,
-	supportsTableBrowse,
-	tableBrowseCapability,
-} from '@/lib/integrationBrowse';
+import { NAMESPACE_JOINER as NS_JOIN, supportsTableBrowse } from '@/lib/integrationBrowse';
 import type { TableSelection } from '@/lib/integrationBrowse';
 import { integrationNotebookInfo, supportsIntegrationDataPage } from '@/lib/integrationNotebook';
 import { formatRelative } from '@/lib/time';
@@ -222,9 +216,10 @@ function useDataBrowserPageState() {
 	const live = canCheck ? (selectedCapability.data ?? undefined) : undefined;
 	const waitingForCheck = check && !live;
 	const operations =
-		selected && !summary && !waitingForCheck ? connectionOperations(selected, live) : undefined;
-	const notebookAvailable =
-		!!operations?.notebook && selectedKind?.data_support?.notebook !== false;
+		selected && selectedKind && !summary && !waitingForCheck
+			? connectionOperations(selected, selectedKind, live)
+			: undefined;
+	const notebookAvailable = !!operations?.notebook;
 	const notebookSurfaces =
 		selected?.kind === 'sqlserver' && (selectedCapability.isFetching || selectedCapability.isError)
 			? undefined
@@ -236,38 +231,12 @@ function useDataBrowserPageState() {
 	const operationStatus = live?.capabilities ?? selected?.capabilities;
 	const querySurface = live?.surfaces.query;
 	const isS3 = selected?.kind === 's3';
-	const showQuerySurface =
-		!!operations &&
-		canManageProject(project.your_role) &&
-		(querySurface !== undefined ||
-			selectedKind?.data_support?.sql === true ||
-			selectedKind?.supports_sql === true);
+	const showQuerySurface = !!operations?.showSql && canManageProject(project.your_role);
 	const querySurfaceAvailable =
-		showQuerySurface &&
-		operations.sql &&
-		!!capabilities?.data_browser?.query &&
-		!!querySurface?.available;
+		showQuerySurface && operations.sql && !!capabilities?.data_browser?.query;
 	const canOpenQuery = querySurfaceAvailable || (isS3 && showQuerySurface && !!live);
-	const tables = tableBrowseCapability(live);
-	const objects = objectBrowseCapability(live);
-	const selectedTableCapability =
-		supportsTableBrowse(selectedKind) && tables
-			? {
-					...tables,
-					available: tables.available && !!operations?.tables,
-					preview: tables.preview && !!operations?.tablePreview,
-				}
-			: undefined;
-	const selectedObjectCapability =
-		supportsObjectBrowse(selectedKind) && objects
-			? {
-					...objects,
-					available: objects.available && !!operations?.objects,
-					preview: objects.preview && !!operations?.objectPreview,
-					download: objects.download && !!operations?.download,
-					write: objects.write && !!operations?.write,
-				}
-			: undefined;
+	const selectedTableCapability = operations?.tables;
+	const selectedObjectCapability = operations?.objects;
 	const objectLink =
 		requestedSurface === 'objects' ||
 		(!requestedSurface && ['bucket', 'key', 'prefix', 'q'].some((key) => searchParams.has(key)));
@@ -562,7 +531,7 @@ export default function DataBrowserPage() {
 								</Suspense>
 							))
 						) : (
-							<ConnectionDetail state={state} openSql={openSql} />
+							<ConnectionDetail key={user?.id} state={state} openSql={openSql} />
 						)}
 					</div>
 				</div>
@@ -693,15 +662,12 @@ function ConnectionDetail({ state, openSql }: { state: DataBrowserState; openSql
 	if (selection && selectedTableCapability?.available) {
 		return (
 			<TableDetail
-				key={[
-					state.accessRefreshedAt,
-					pid,
-					selected.id,
-					selected.current_version,
-					selected.updated_at,
-					...selection.namespace,
-					selection.table,
-				].join(NS_JOIN)}
+				key={JSON.stringify([state.accessRefreshedAt, pid, selected.id, state.revision, selection])}
+				sampleKey={JSON.stringify([
+					state.project.your_role,
+					selectedCapability.dataUpdatedAt,
+					selectedCapability.isError,
+				])}
 				projectId={pid}
 				integration={selected}
 				selection={selection}
@@ -1260,6 +1226,7 @@ function HighlightMatch({ text, query }: { text: string; query: string }) {
 }
 
 function TableDetail({
+	sampleKey,
 	projectId,
 	integration,
 	selection,
@@ -1273,6 +1240,7 @@ function TableDetail({
 	selection: TableSelection;
 	notebookAvailable: boolean;
 	notebookRequirements: string[];
+	sampleKey: string;
 	previewAvailable: boolean;
 	codeSearch: boolean;
 }) {
@@ -1413,6 +1381,7 @@ function TableDetail({
 
 			{previewReason && <p className="text-sm text-muted-foreground">{previewReason}</p>}
 			<TableDetailTabs
+				sampleKey={sampleKey}
 				key={canSample ? 'full' : 'metadata'}
 				databricks={databricks}
 				projectId={projectId}

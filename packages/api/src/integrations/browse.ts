@@ -28,7 +28,7 @@ import type {
 } from '@marimo-hub/core';
 import { z } from '@hono/zod-openapi';
 import type { ApiDeps } from '../context';
-import { assertProjectRole, authorizationService } from '../shared';
+import { assertProjectRole, authorizationService, delegatedPrincipalFailure } from '../shared';
 import { federationFor } from '../federation';
 import { appendAudit } from '../log';
 import { makeObjectBrowseContext, runObjectBrowse } from './objectBrowseContext';
@@ -46,11 +46,7 @@ export const WarehouseCostConsent = z
 	.describe(`Set true to accept warehouse costs. ${WAREHOUSE_WARNING}`);
 export const PreviewRowLimit = z.number().int().positive().max(100).default(20);
 
-/**
- * Multi-part namespaces ride in one query param, parts joined by U+001F — the
- * Iceberg REST unit separator, which cannot appear in an identifier — so parts
- * containing dots round-trip.
- */
+// Iceberg reserves this separator within identifiers.
 export const NAMESPACE_JOINER = '\u001f';
 const NamespacePart = z
 	.string()
@@ -65,16 +61,6 @@ export const TablePreviewBody = z.object({
 	limit: PreviewRowLimit,
 	allow_warehouse_cost: WarehouseCostConsent,
 });
-
-export const NamespaceValue = z
-	.string()
-	.min(1)
-	// A leading/trailing/doubled joiner splits into empty identifier parts,
-	// which no catalog can hold — refuse here (422) instead of spending a probe
-	// call on a guaranteed upstream 404.
-	.refine((value) => value.split(NAMESPACE_JOINER).every((part) => part !== ''), {
-		error: 'Namespace parts must be non-empty.',
-	});
 
 const utf8ByteLength = (value: string): number => new TextEncoder().encode(value).byteLength;
 export const ObjectBucketValue = z.string().min(1).max(255);
@@ -122,7 +108,7 @@ async function assertBrowsable(
 	pid: ProjectId,
 	iid: IntegrationId,
 	options: { preview?: boolean } = {},
-): Promise<string> {
+) {
 	const capability = await integrations.browseCapability(pid, iid);
 	if (!capability.metadata) {
 		throw new ValidationError(capability.reason ?? 'This integration cannot be browsed.');
@@ -130,7 +116,10 @@ async function assertBrowsable(
 	if (options.preview && !capability.hub_preview) {
 		throw new ValidationError('This integration does not support row preview on this deployment.');
 	}
-	return `${capability.current_version}:${capability.updated_at}`;
+	return {
+		kind: capability.integration_kind,
+		stateToken: `${capability.current_version}:${capability.updated_at}`,
+	};
 }
 
 export async function resolveObjectAccess(
@@ -218,6 +207,7 @@ export async function getIntegrationCapabilities({
 				);
 	const resolve = await integrationCapabilities(deps, project, user, integrations);
 	const capabilities = resolve(capability);
+	if (!capabilities) return { kind: capability.integration_kind, surfaces: {} };
 	const { query } = capability.surfaces;
 	const { tables, objects, personal_sign_in, notebook_requirements } = browse
 		? capability.surfaces
@@ -512,9 +502,9 @@ async function catalogAccess(
 	);
 	if (options.preview && !preview)
 		throw new NotFoundError('Row preview is not enabled on this deployment');
-	const stateToken = await assertBrowsable(integrations, pid, iid, options);
+	const access = await assertBrowsable(integrations, pid, iid, options);
 	signal?.throwIfAborted();
-	return { integrations, project, stateToken };
+	return { integrations, project, ...access };
 }
 
 export async function authorizeCatalogBrowse(context: IntegrationBrowseContext): Promise<string> {
@@ -528,6 +518,7 @@ export async function confirmCatalogAccess(
 ) {
 	const deps = withRequestMemo(context.deps);
 	const current = await catalogAccess({ ...context, deps }, options);
+	if (await delegatedPrincipalFailure(deps, context.user)) throw new ForbiddenError();
 	if (stateToken !== current.stateToken)
 		throw new ConflictError('The connection changed. Try again.');
 	return { deps, project: current.project };
@@ -606,7 +597,9 @@ export async function previewIntegrationTable(
 ) {
 	const { deps, user, pid, iid, signal, request } = context;
 	const { namespace, table, limit } = input;
-	const { integrations, project, stateToken } = await catalogAccess(context, { preview: true });
+	const { integrations, project, kind, stateToken } = await catalogAccess(context, {
+		preview: true,
+	});
 	const wif = federationFor(project, deps.wif);
 	assertIntegrationBudget(deps, 'browse', user.id);
 	const sessionId = createSessionId();
@@ -638,7 +631,7 @@ export async function previewIntegrationTable(
 		}),
 	);
 	await confirmCatalogAccess(context, stateToken, { preview: true });
-	return data;
+	return { ...data, kind };
 }
 
 export async function listIntegrationObjectBuckets(

@@ -36,10 +36,10 @@ describe('MCP data tools', () => {
 		const response = await call('search_tables', { q: 'orders', namespace: ['sales'] });
 		expect(response.structuredContent).toMatchObject({
 			items: [{ table: 'orders' }, { table: 'old_orders' }],
-			coverage: { complete: true },
+			coverage: { partial: false },
 		});
 		expect((await call('search_tables', { q: 'orders' })).structuredContent).toMatchObject({
-			coverage: { complete: false, reason: 'cycle' },
+			coverage: { partial: true, reason: 'cycle' },
 		});
 	});
 
@@ -97,7 +97,7 @@ describe('MCP data tools', () => {
 		const { call, previewRows } = await setupDiscovery();
 		previewRows.mockResolvedValue({ columns: ['id'], rows: [[null], [1], [1], [2]] });
 		expect(
-			(await call('profile_table', { namespace: ['sales'], table: 'orders', sample_rows: 4 }))
+			(await call('profile_table', { namespace: ['sales'], table: 'orders', limit: 4 }))
 				.structuredContent,
 		).toMatchObject({
 			rows_sampled: 4,
@@ -177,7 +177,17 @@ describe('MCP data tools', () => {
 			can_remember: false,
 			details: [{ label: 'SQL', value: 'select 1' }],
 		});
-		expect(isGated({ ...sql, name: 'profile_table' })).toBe(true);
+		for (const name of ['profile_table', 'preview_table']) {
+			const tool = { ...sql, name };
+			expect(isGated(tool)).toBe(true);
+			expect(permissionRequest(tool, { limit: 7, allow_warehouse_cost: true })).toMatchObject({
+				can_remember: false,
+				details: [
+					{ label: 'Databricks cost' },
+					{ label: name === 'profile_table' ? 'Sample rows' : 'Rows', value: '7' },
+				],
+			});
+		}
 	});
 });
 
@@ -185,8 +195,11 @@ it.each([
 	['search_tables', { q: '' }],
 	['search_tables', { q: 'orders', limit: 51 }],
 	['search_tables', { q: 'orders', namespace: [] }],
-	['profile_table', { namespace: ['sales'], table: 'orders', sample_rows: 101 }],
-	['profile_table', { namespace: ['sales'], table: 'orders', sample_rows: 0 }],
+	['search_tables', { q: 'orders', namespace: ['sales', ''] }],
+	['profile_table', { namespace: ['sales'], table: 'orders', sample_rows: 2 }],
+	['preview_table', { namespace: ['sales'], table: 'orders', include_profile: 'only' }],
+	['profile_table', { namespace: ['sales'], table: 'orders', limit: 101 }],
+	['profile_table', { namespace: ['sales'], table: 'orders', limit: 0 }],
 	['profile_table', { namespace: ['sales'], table: 'orders', columns: [] }],
 ] as const)('rejects invalid %s arguments before upstream access', async (name, args) => {
 	const { call, listNamespaces, listTables, previewRows } = await setupDiscovery();

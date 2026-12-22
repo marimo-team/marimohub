@@ -31,9 +31,7 @@ async function waitForSelectedTable() {
 function results(items: (typeof item)[], reason: string | null = null) {
 	return jsonOk({
 		items,
-		coverage: { complete: !reason, reason },
-		browse_calls: 2,
-		scanned_entries: 3,
+		coverage: { partial: !!reason, reason },
 	});
 }
 
@@ -351,15 +349,23 @@ describe('table source search', () => {
 			},
 			catalogResponse: (target) => {
 				if (target.pathname.endsWith('/namespaces')) {
-					const parent = target.searchParams.get('parent');
+					const parent = target.searchParams.getAll('parent');
 					return jsonOk({
-						items: !parent ? [namespace.slice(0, 1)] : parent === namespace[0] ? [namespace] : [],
+						items:
+							parent.length === 0
+								? [namespace.slice(0, 1)]
+								: parent.length === 1 && parent[0] === namespace[0]
+									? [namespace]
+									: [],
 						next_cursor: null,
 					});
 				}
 				if (!target.pathname.endsWith('/tables')) return;
 				return jsonOk({
-					items: target.searchParams.get('namespace') === encodedNamespace ? [table] : [],
+					items:
+						target.searchParams.getAll('namespace').join('\u001f') === encodedNamespace
+							? [table]
+							: [],
 					next_cursor: null,
 				});
 			},
@@ -377,7 +383,7 @@ describe('table source search', () => {
 		expect(await screen.findByTestId('browse-table')).toHaveAttribute('aria-current', 'true');
 		const schema = fetch.mock.calls.find(([url]) => String(url).includes('/browse/schema?'));
 		const params = new URL(String(schema?.[0]), 'http://test').searchParams;
-		expect(params.get('namespace')).toBe(encodedNamespace);
+		expect(params.getAll('namespace')).toEqual(namespace);
 		expect(params.get('table')).toBe(table);
 		await user.click(screen.getByTestId('history-back'));
 		expect(location().searchParams.get('q')).toBe('Ord');

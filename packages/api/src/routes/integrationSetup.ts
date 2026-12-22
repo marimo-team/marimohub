@@ -1,3 +1,4 @@
+import { isDataKind } from '@marimo-hub/core/ports/integrations';
 import { createRoute, z } from '@hono/zod-openapi';
 import {
 	NotFoundError,
@@ -41,10 +42,7 @@ const errors = { ...commonErrors(), ...errorResponses(400, 403, 404, 409, 422, 4
 export function setupKinds(integrations: ProjectIntegrationsService) {
 	return integrations
 		.listKinds()
-		.filter(
-			({ data_support }) =>
-				data_support.notebook || data_support.tables || data_support.objects || data_support.sql,
-		)
+		.filter(isDataKind)
 		.map((item) => item.kind);
 }
 

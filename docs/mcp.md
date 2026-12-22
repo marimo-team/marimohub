@@ -312,10 +312,10 @@ They run the same authorization checks and row, byte, and time limits as the RES
 | `get_object_metadata`          | Read metadata, tags, and an available loading snippet.                                     |
 | `preview_object`               | Preview text or rows, or describe an image.                                                |
 
-`list_integrations` requires `integration.read` (viewer or above). It returns
-[connection capabilities](./integrations.md#check-connection-capabilities) without
-contacting providers. When `next_action` is `check_connection`, call
-`get_integration_capabilities` for that connection. The matrix also covers hub
+With `integration.read` (viewer or above), `list_integrations` returns
+[capabilities](./integrations.md#check-connection-capabilities) for data connections
+without contacting providers. For `next_action: check_connection`, call
+`get_integration_capabilities`. Capabilities also cover hub
 actions outside MCP, such as object uploads.
 
 `run_query` requires `integration.manage` (manager or above). That grant also
@@ -334,21 +334,23 @@ Paged lists return `items` and `next_cursor`. To continue, pass `next_cursor` as
 `cursor` with the same filters. Project chat limits `list_integrations` to 10
 connections per page to keep the full capability matrix and cursor together.
 
-| Input                                          | Default | Maximum  |
-| ---------------------------------------------- | ------- | -------- |
-| Integration, namespace, and table list `limit` | 100     | 500      |
-| Object list `limit`                            | 50      | 100      |
-| Table or tabular object preview `limit`        | 20 rows | 100 rows |
-| Search or notebook discovery `limit`           | 20      | 50       |
-| Profile `sample_rows`                          | 20      | 100      |
+| Input                                            | Default | Maximum  |
+| ------------------------------------------------ | ------- | -------- |
+| Integration, namespace, and table list `limit`   | 100     | 500      |
+| Object list `limit`                              | 50      | 100      |
+| Table preview, profile or tabular object `limit` | 20 rows | 100 rows |
+| Search or notebook discovery `limit`             | 20      | 50       |
 
-Table search stops at 1,000 entries, 32 browse calls, or 6.5 seconds. It returns `coverage.complete` and `coverage.reason`.
-If coverage is incomplete, narrow the namespace.
-Table search allows 64 uncached pages per user per minute, separate from the browse budget.
-Cached pages do not count.
+Table search stops at 1,000 entries, 32 browse calls or 6.5 seconds.
+If `coverage.partial` is true, check `coverage.reason` and narrow the namespace.
+Each user can search 64 uncached pages per minute, separate from the browse budget.
 
-`profile_table` requires full mode. Pass `columns` to select up to 50 names.
-Counts apply only to the preview sample. `find_notebooks_using_table` also works
+In full mode, `preview_table` returns rows and `profile_table` returns statistics
+without rows. Counts apply only to the sample. Select up to 50 names with
+`columns`. [Google Sheets](./integrations.md#google-sheets) profiles use positional
+names such as `column_1` to keep header cells private.
+
+`find_notebooks_using_table` also works
 in metadata mode when notebook code search is enabled. Check `partial` and
 `coverage` for [possible references](./integrations.md#table-details). The 16 KiB
 limit can omit matches even when index coverage is complete.

@@ -2,8 +2,8 @@ import { withRequestMemo } from '../requestMemo';
 import { SearchResponse } from '../search/schema';
 import {
 	findNotebooksUsingTable,
-	profileIntegrationTable,
-	TableProfileBody,
+	sampleIntegrationTable,
+	TableSampleBody,
 	searchIntegrationTables,
 	TableSearchQuery,
 	TableSearchResult,
@@ -24,7 +24,6 @@ import {
 	listIntegrationNamespaces,
 	listIntegrationTables,
 	getIntegrationTableSchema,
-	previewIntegrationTable,
 	authorizeDataQuery,
 	requireQueryCapability,
 	queryIntegrationData,
@@ -36,9 +35,8 @@ import {
 	CATALOG_PAGE_LIMIT,
 	OBJECT_PAGE_LIMIT,
 	PreviewRowLimit,
-	TablePreviewBody,
 	NAMESPACE_JOINER,
-	NamespaceValue,
+	NamespaceParts,
 	ObjectBucketValue,
 	ObjectPrefixValue,
 	ObjectKeyValue,
@@ -96,11 +94,17 @@ const IntegrationIdParam = ProjectIdParam.extend({ iid: IidParam });
 
 // --- Data browser (read-only catalog metadata over an integration) ---
 
-const NamespaceQueryValue = NamespaceValue.openapi({
-	param: { name: 'namespace', in: 'query' },
-	description: 'Namespace parts joined by U+001F (percent-encoded as %1F).',
-	example: 'sales',
-});
+const namespaceQuery = (name: string) =>
+	z
+		.preprocess((value) => (typeof value === 'string' ? [value] : value), NamespaceParts)
+		.openapi({
+			param: { name, in: 'query', style: 'form', explode: true },
+			type: 'array',
+			items: { type: 'string', minLength: 1 },
+			minItems: 1,
+			description: 'Repeat the parameter for each namespace part in order. Dots are literal.',
+			example: ['sales', 'eu.central'],
+		});
 
 const browseLimit = (limits: { default: number; max: number }) =>
 	z.coerce
@@ -129,6 +133,9 @@ const BrowsePageQuery = z.object({
 		.openapi({ param: { name: 'fresh', in: 'query' }, example: 'false' }),
 });
 
+const legacyStatus = z
+	.boolean()
+	.openapi({ deprecated: true, description: 'Use the corresponding operation in capabilities.' });
 const BrowseCapabilitySchema = z
 	.object({
 		capabilities: IntegrationCapabilitiesSchema.optional(),
@@ -137,8 +144,8 @@ const BrowseCapabilitySchema = z
 			notebook_requirements: z.array(z.string()).optional(),
 			tables: z
 				.object({
-					available: z.boolean(),
-					preview: z.boolean(),
+					available: legacyStatus,
+					preview: legacyStatus,
 					reason: z.string().optional(),
 				})
 				.optional(),
@@ -147,10 +154,10 @@ const BrowseCapabilitySchema = z
 					provider: extensibleResponseEnum(['s3', 'gcs', 'azure_blob'], 's3'),
 					root_kind: extensibleResponseEnum(['bucket', 'container'], 'bucket'),
 					uri_scheme: extensibleResponseEnum(['s3', 'gs', 'az'], 's3'),
-					available: z.boolean(),
-					preview: z.boolean(),
-					download: z.boolean(),
-					write: z.boolean().optional(),
+					available: legacyStatus,
+					preview: legacyStatus,
+					download: legacyStatus,
+					write: legacyStatus.optional(),
 					search: extensibleResponseEnum(['none', 'bounded-key-name'], 'bounded-key-name'),
 					versions: z.boolean(),
 					preview_formats: z.array(z.string()),
@@ -159,7 +166,7 @@ const BrowseCapabilitySchema = z
 				.optional(),
 			query: z
 				.object({
-					available: z.boolean(),
+					available: legacyStatus,
 					dialect: extensibleResponseEnum(['duckdb', 'postgresql'], 'duckdb'),
 					reason: z.string().optional(),
 				})
@@ -211,11 +218,35 @@ const BrowseTableSchemaSchema = z
 	})
 	.openapi('IntegrationTableSchema');
 
-const BrowsePreviewSchema = z
+const count = z.number().int().nonnegative();
+const TableProfile = z
 	.object({
-		columns: z.array(z.string()),
-		rows: z.array(z.array(z.unknown())),
+		method: z.literal('preview_sample'),
+		rows_sampled: count,
+		sample_limit: count,
+		truncated: z.boolean(),
+		sampling: z.string(),
+		columns: z.array(
+			z.object({
+				name: z.string(),
+				null_count: count,
+				non_null_count: count,
+				distinct_count: count,
+				unsupported_count: count,
+			}),
+		),
 	})
+	.openapi('IntegrationTableProfile');
+
+const BrowsePreviewSchema = z
+	.union([
+		z.object({
+			columns: z.array(z.string()),
+			rows: z.array(z.array(z.unknown())),
+			profile: TableProfile.optional(),
+		}),
+		z.object({ profile: TableProfile }),
+	])
 	.openapi('IntegrationTablePreview');
 
 const DataQueryResultSchema = z
@@ -291,7 +322,7 @@ const browseNamespaces = createRoute({
 	request: {
 		params: IntegrationIdParam,
 		query: BrowsePageQuery.extend({
-			parent: NamespaceQueryValue.optional().openapi({ param: { name: 'parent', in: 'query' } }),
+			parent: namespaceQuery('parent').optional(),
 		}),
 	},
 	responses: {
@@ -312,7 +343,7 @@ const browseTables = createRoute({
 	summary: 'List tables in a namespace (editor or above)',
 	request: {
 		params: IntegrationIdParam,
-		query: BrowsePageQuery.extend({ namespace: NamespaceQueryValue }),
+		query: BrowsePageQuery.extend({ namespace: namespaceQuery('namespace') }),
 	},
 	responses: {
 		200: jsonContent(
@@ -331,12 +362,12 @@ const searchTables = createRoute({
 	tags: ['Integrations'],
 	summary: 'Search table names in one integration (editor or above)',
 	description:
-		'Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.complete is false, coverage.reason explains why the search stopped.',
+		'Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.partial is true, coverage.reason explains why the search stopped.',
 	request: {
 		params: IntegrationIdParam,
 		query: z.object({
 			q: TableSearchQuery,
-			namespace: NamespaceQueryValue.optional(),
+			namespace: namespaceQuery('namespace').optional(),
 			limit: browseLimit(TABLE_SEARCH_LIMIT),
 		}),
 	},
@@ -359,7 +390,7 @@ const browseTableSchema = createRoute({
 	request: {
 		params: IntegrationIdParam,
 		query: z.object({
-			namespace: NamespaceQueryValue,
+			namespace: namespaceQuery('namespace'),
 			table: z
 				.string()
 				.min(1)
@@ -390,50 +421,12 @@ const browseTablePreview = createRoute({
 	summary: "Preview a table's rows (editor or above)",
 	description:
 		'Runs a bounded read-only scan. HTTP-native integrations execute through the guarded ' +
-		'browse probe; other integrations use a fresh, isolated preview sandbox.',
-	request: { params: IntegrationIdParam, body: jsonBody(TablePreviewBody) },
+		'browse probe or an isolated preview sandbox. Profiles count nulls and distinct primitive values in up to 50 sampled columns.',
+	request: { params: IntegrationIdParam, body: jsonBody(TableSampleBody) },
 	responses: {
 		200: jsonContent(
 			z.object({ success: z.literal(true), data: BrowsePreviewSchema }),
-			'Column names and a bounded row sample',
-		),
-		...tableDetailErrors,
-	},
-});
-
-const count = z.number().int().nonnegative();
-const TableProfile = z
-	.object({
-		method: z.literal('preview_sample'),
-		rows_sampled: count,
-		sample_limit: count,
-		truncated: z.boolean(),
-		sampling: z.string(),
-		columns: z.array(
-			z.object({
-				name: z.string(),
-				null_count: count,
-				non_null_count: count,
-				distinct_count: count,
-				unsupported_count: count,
-			}),
-		),
-	})
-	.openapi('IntegrationTableProfile');
-
-const browseTableProfile = createRoute({
-	method: 'post',
-	path: '/projects/{pid}/integrations/{iid}/browse/profile',
-	operationId: 'integrations.project.browse.profile',
-	tags: ['Integrations'],
-	summary: 'Profile a bounded preview sample in full mode (editor or above)',
-	description:
-		'Counts apply only to the sampled rows. Distinct counts exclude nulls and unsupported values such as nested objects and arrays.',
-	request: { params: IntegrationIdParam, body: jsonBody(TableProfileBody) },
-	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: TableProfile }),
-			'Sample statistics for up to 50 columns',
+			'A bounded row sample, column statistics, or both',
 		),
 		...tableDetailErrors,
 	},
@@ -450,7 +443,7 @@ const browseTableNotebooks = createRoute({
 	request: {
 		params: IntegrationIdParam,
 		query: z.object({
-			namespace: NamespaceQueryValue,
+			namespace: namespaceQuery('namespace'),
 			table: TableSearchQuery,
 			limit: browseLimit(TABLE_SEARCH_LIMIT),
 		}),
@@ -530,7 +523,7 @@ const getDataQuerySchema = createRoute({
 	request: {
 		params: IntegrationIdParam,
 		query: z.object({
-			focus_namespace: z.string().min(1).optional(),
+			focus_namespace: namespaceQuery('focus_namespace').optional(),
 			focus_table: z.string().min(1).optional(),
 		}),
 	},
@@ -884,16 +877,12 @@ function browseContext(
 	};
 }
 
-function splitNamespace(value: string): string[] {
-	return value.split(NAMESPACE_JOINER);
-}
-
 const QUERY_SCHEMA_MAX_TABLES = 128;
 const QUERY_SCHEMA_MAX_COLUMNS = 2_048;
 const QUERY_SCHEMA_MAX_BYTES = 256 * 1024;
 const QUERY_SCHEMA_TIMEOUT_MS = 15_000;
 
-type QuerySchemaFocus = { focus_namespace?: string; focus_table?: string };
+type QuerySchemaFocus = { focus_namespace?: string[]; focus_table?: string };
 
 async function collectQuerySchema(
 	integrations: ProjectIntegrationsService,
@@ -909,7 +898,7 @@ async function collectQuerySchema(
 	const seen = new Set<string>();
 	let namespaceTraversalTruncated = false;
 	let workLimitReached = false;
-	const focusNamespace = focus.focus_namespace ? splitNamespace(focus.focus_namespace) : undefined;
+	const focusNamespace = focus.focus_namespace;
 	if (focusNamespace) {
 		const key = focusNamespace.join(NAMESPACE_JOINER);
 		seen.add(key);
@@ -1410,7 +1399,7 @@ app.openapi(browseCapability, async (c) => {
 	const deps = c.get('deps');
 	const { pid, iid } = c.req.valid('param');
 	const capability = await getIntegrationCapabilities(browseContext(c, { pid, iid }));
-	const querySurface = capability.surfaces.query;
+	const querySurface = 'query' in capability.surfaces ? capability.surfaces.query : undefined;
 	if (
 		deps.dataBrowser?.query === true &&
 		querySurface?.available === false &&
@@ -1441,7 +1430,6 @@ app.openapi(browseNamespaces, async (c) => {
 	const data = await listIntegrationNamespaces(browseContext(c, c.req.valid('param')), {
 		...input,
 		fresh: input.fresh === 'true',
-		parent: input.parent === undefined ? undefined : splitNamespace(input.parent),
 	});
 	return c.json({ success: true, data }, 200);
 });
@@ -1451,7 +1439,6 @@ app.openapi(browseTables, async (c) => {
 	const data = await listIntegrationTables(browseContext(c, c.req.valid('param')), {
 		...input,
 		fresh: input.fresh === 'true',
-		namespace: splitNamespace(input.namespace),
 	});
 	return c.json({ success: true, data }, 200);
 });
@@ -1459,10 +1446,7 @@ app.openapi(browseTables, async (c) => {
 app.openapi(searchTables, async (c) => {
 	c.header('Cache-Control', 'no-store');
 	const input = c.req.valid('query');
-	const data = await searchIntegrationTables(browseContext(c, c.req.valid('param')), {
-		...input,
-		namespace: input.namespace === undefined ? undefined : splitNamespace(input.namespace),
-	});
+	const data = await searchIntegrationTables(browseContext(c, c.req.valid('param')), input);
 	return c.json({ success: true, data }, 200);
 });
 
@@ -1471,7 +1455,6 @@ app.openapi(browseTableSchema, async (c) => {
 	const data = await getIntegrationTableSchema(browseContext(c, c.req.valid('param')), {
 		...input,
 		fresh: input.fresh === 'true',
-		namespace: splitNamespace(input.namespace),
 	});
 	return c.json({ success: true, data }, 200);
 });
@@ -1479,26 +1462,14 @@ app.openapi(browseTableSchema, async (c) => {
 app.openapi(browseTablePreview, async (c) => {
 	c.header('Cache-Control', 'no-store');
 	const input = c.req.valid('json');
-	const data = await previewIntegrationTable(browseContext(c, c.req.valid('param')), input);
-	return c.json({ success: true, data }, 200);
-});
-
-app.openapi(browseTableProfile, async (c) => {
-	c.header('Cache-Control', 'no-store');
-	const data = await profileIntegrationTable(
-		browseContext(c, c.req.valid('param')),
-		c.req.valid('json'),
-	);
+	const data = await sampleIntegrationTable(browseContext(c, c.req.valid('param')), input);
 	return c.json({ success: true, data }, 200);
 });
 
 app.openapi(browseTableNotebooks, async (c) => {
 	c.header('Cache-Control', 'no-store');
 	const input = c.req.valid('query');
-	const data = await findNotebooksUsingTable(browseContext(c, c.req.valid('param')), {
-		...input,
-		namespace: splitNamespace(input.namespace),
-	});
+	const data = await findNotebooksUsingTable(browseContext(c, c.req.valid('param')), input);
 	return c.json({ success: true, data }, 200);
 });
 

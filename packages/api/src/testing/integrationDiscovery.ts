@@ -17,6 +17,7 @@ import type {
 	ObjectBrowser,
 	TablePreview,
 	TableSchema,
+	TokenGrant,
 } from '@marimo-hub/core';
 import { createInitializedBucket, makeTestDeps } from './index';
 import { connectMcpClient, mcpPrincipal } from './mcp';
@@ -33,6 +34,12 @@ export const discoveryToolNames = [
 	'get_object_metadata',
 	'preview_object',
 ];
+
+export function discoveryToolArgs(name: string) {
+	return name.includes('object')
+		? { bucket: 'lake', key: 'file.txt' }
+		: { namespace: ['sales'], table: 'orders' };
+}
 
 export async function setupDiscovery(
 	dataQuery?: DataQueryService,
@@ -205,6 +212,19 @@ export async function setupDiscovery(
 		previewRows,
 		objectBrowser,
 	};
+}
+
+export async function discoveryToken(
+	world: Awaited<ReturnType<typeof setupDiscovery>>,
+	actions: TokenGrant['actions'],
+	actor = mcpPrincipal,
+) {
+	const grant = { actions, projects: [world.project.id] };
+	const { record } = await world.deps.services.tokens.create(
+		{ name: 'discovery', grant },
+		actor.id,
+	);
+	return { ...actor, credential: { kind: 'personal-access-token' as const, id: record.id, grant } };
 }
 
 export async function setupLargeDiscovery() {

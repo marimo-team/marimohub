@@ -3,7 +3,11 @@ import type { Mock } from 'vitest';
 import { ObjectBrowseError, UnavailableError, UserId } from '@marimo-hub/core';
 import type { BrowsePage, ObjectPreview } from '@marimo-hub/core';
 import { makeTestWif } from '../testing';
-import { discoveryToolNames, setupDiscovery } from '../testing/integrationDiscovery';
+import {
+	discoveryToolArgs,
+	discoveryToolNames,
+	setupDiscovery,
+} from '../testing/integrationDiscovery';
 import { connectMcpClient, mcpPrincipal, mcpRequest } from '../testing/mcp';
 
 afterEach(() => vi.restoreAllMocks());
@@ -160,14 +164,10 @@ describe('MCP discovery edge cases', () => {
 			const { call, integrations, project, catalog, listNamespaces, objectBrowser } =
 				await setupDiscovery();
 			await integrations.delete(project.id, catalog.id);
-			expect(
-				await call(name, {
-					namespace: ['sales'],
-					table: 'orders',
-					bucket: 'lake',
-					key: 'file.txt',
-				}),
-			).toMatchObject({ isError: true, structuredContent: { code: 'NOT_FOUND' } });
+			expect(await call(name, discoveryToolArgs(name))).toMatchObject({
+				isError: true,
+				structuredContent: { code: 'NOT_FOUND' },
+			});
 			expect(listNamespaces).not.toHaveBeenCalled();
 			expect(objectBrowser.listBuckets).not.toHaveBeenCalled();
 			expect(objectBrowser.previewObject).not.toHaveBeenCalled();

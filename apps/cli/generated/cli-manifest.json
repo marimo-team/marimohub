@@ -1775,9 +1775,9 @@
 					"cli_name": "parent",
 					"in": "query",
 					"required": false,
-					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"description": "Repeat the parameter for each namespace part in order. Dots are literal.",
 					"value_type": "string",
-					"repeatable": false
+					"repeatable": true
 				}
 			],
 			"destructive": false,
@@ -1823,9 +1823,9 @@
 					"cli_name": "namespace",
 					"in": "query",
 					"required": true,
-					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"description": "Repeat the parameter for each namespace part in order. Dots are literal.",
 					"value_type": "string",
-					"repeatable": false
+					"repeatable": true
 				},
 				{
 					"name": "table",
@@ -2183,7 +2183,7 @@
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/preview",
 			"summary": "Preview a table's rows (editor or above)",
-			"description": "Runs a bounded read-only scan. HTTP-native integrations execute through the guarded browse probe; other integrations use a fresh, isolated preview sandbox.",
+			"description": "Runs a bounded read-only scan. HTTP-native integrations execute through the guarded browse probe or an isolated preview sandbox. Profiles count nulls and distinct primitive values in up to 50 sampled columns.",
 			"parameters": [
 				{
 					"name": "iid",
@@ -2211,6 +2211,21 @@
 						"required": false,
 						"description": "Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call.",
 						"value_type": "boolean",
+						"repeatable": false
+					},
+					{
+						"name": "columns",
+						"cli_name": "columns",
+						"required": false,
+						"value_type": "string",
+						"repeatable": true
+					},
+					{
+						"name": "include_profile",
+						"cli_name": "include-profile",
+						"required": false,
+						"description": "Use true for rows and statistics, false or omit for rows alone, or \"only\" for statistics without raw rows. CLI values are JSON.",
+						"value_type": "object",
 						"repeatable": false
 					},
 					{
@@ -2306,78 +2321,6 @@
 			"accepts_idempotency_key": false
 		},
 		{
-			"id": "integrations.project.browse.profile",
-			"command": ["integrations", "project", "browse", "profile"],
-			"method": "POST",
-			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/profile",
-			"summary": "Profile a bounded preview sample in full mode (editor or above)",
-			"description": "Counts apply only to the sampled rows. Distinct counts exclude nulls and unsupported values such as nested objects and arrays.",
-			"parameters": [
-				{
-					"name": "iid",
-					"cli_name": "iid",
-					"in": "path",
-					"required": true,
-					"value_type": "string",
-					"repeatable": false
-				},
-				{
-					"name": "pid",
-					"cli_name": "pid",
-					"in": "path",
-					"required": true,
-					"value_type": "string",
-					"repeatable": false
-				}
-			],
-			"body": {
-				"required": true,
-				"properties": [
-					{
-						"name": "allow_warehouse_cost",
-						"cli_name": "allow-warehouse-cost",
-						"required": false,
-						"description": "Set true to accept warehouse costs. Databricks may start a stopped SQL warehouse and incur charges even on timeout. Get explicit approval for each call.",
-						"value_type": "boolean",
-						"repeatable": false
-					},
-					{
-						"name": "columns",
-						"cli_name": "columns",
-						"required": false,
-						"value_type": "string",
-						"repeatable": true
-					},
-					{
-						"name": "namespace",
-						"cli_name": "namespace",
-						"required": true,
-						"value_type": "string",
-						"repeatable": true
-					},
-					{
-						"name": "sample_rows",
-						"cli_name": "sample-rows",
-						"required": false,
-						"value_type": "integer",
-						"repeatable": false
-					},
-					{
-						"name": "table",
-						"cli_name": "table",
-						"required": true,
-						"value_type": "string",
-						"repeatable": false
-					}
-				]
-			},
-			"destructive": false,
-			"paginated": false,
-			"response_kind": "json",
-			"accepts_if_match": false,
-			"accepts_idempotency_key": false
-		},
-		{
 			"id": "integrations.project.browse.query",
 			"command": ["integrations", "project", "browse", "query"],
 			"method": "POST",
@@ -2448,8 +2391,9 @@
 					"cli_name": "focus-namespace",
 					"in": "query",
 					"required": false,
+					"description": "Repeat the parameter for each namespace part in order. Dots are literal.",
 					"value_type": "string",
-					"repeatable": false
+					"repeatable": true
 				},
 				{
 					"name": "focus_table",
@@ -2502,9 +2446,9 @@
 					"cli_name": "namespace",
 					"in": "query",
 					"required": true,
-					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"description": "Repeat the parameter for each namespace part in order. Dots are literal.",
 					"value_type": "string",
-					"repeatable": false
+					"repeatable": true
 				},
 				{
 					"name": "table",
@@ -2637,7 +2581,7 @@
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/integrations/{iid}/browse/tables/search",
 			"summary": "Search table names in one integration (editor or above)",
-			"description": "Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.complete is false, coverage.reason explains why the search stopped.",
+			"description": "Matches table names containing q, ignoring case. Set namespace to search one exact namespace. If coverage.partial is true, coverage.reason explains why the search stopped.",
 			"parameters": [
 				{
 					"name": "iid",
@@ -2668,9 +2612,9 @@
 					"cli_name": "namespace",
 					"in": "query",
 					"required": false,
-					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"description": "Repeat the parameter for each namespace part in order. Dots are literal.",
 					"value_type": "string",
-					"repeatable": false
+					"repeatable": true
 				},
 				{
 					"name": "q",
@@ -2739,9 +2683,9 @@
 					"cli_name": "namespace",
 					"in": "query",
 					"required": true,
-					"description": "Namespace parts joined by U+001F (percent-encoded as %1F).",
+					"description": "Repeat the parameter for each namespace part in order. Dots are literal.",
 					"value_type": "string",
-					"repeatable": false
+					"repeatable": true
 				}
 			],
 			"destructive": false,

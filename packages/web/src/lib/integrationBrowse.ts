@@ -1,6 +1,6 @@
-import type { IntegrationBrowseCapability, IntegrationKind } from '@/types';
+import type { IntegrationKind } from '@/types';
 
-// The API and Data links use U+001F so dots within identifiers round-trip.
+// Data links use U+001F so dots within identifiers round-trip.
 export const NAMESPACE_JOINER = '\u001f';
 
 export interface TableSelection {
@@ -16,14 +16,13 @@ export function supportsObjectBrowse(kind: Partial<IntegrationKind> | undefined)
 	return kind?.browse_surfaces?.includes('objects') ?? false;
 }
 
-export function tableBrowseCapability(
-	capability: IntegrationBrowseCapability | undefined,
-): IntegrationBrowseCapability['surfaces']['tables'] | undefined {
-	return capability?.surfaces.tables;
-}
-
-export function objectBrowseCapability(
-	capability: IntegrationBrowseCapability | undefined,
-): IntegrationBrowseCapability['surfaces']['objects'] | undefined {
-	return capability?.surfaces.objects;
+export function supportsDataOperation(
+	kind: IntegrationKind,
+	capability: keyof NonNullable<IntegrationKind['data_support']>,
+) {
+	if (kind.data_support) return kind.data_support[capability];
+	if (capability === 'sql') return !!kind.supports_sql;
+	if (capability === 'objects' || capability === 'tables')
+		return kind.browse_surfaces.includes(capability);
+	return false;
 }

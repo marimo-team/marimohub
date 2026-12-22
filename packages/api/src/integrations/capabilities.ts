@@ -1,5 +1,5 @@
 import { z } from '@hono/zod-openapi';
-import { isPersonalOAuthCredential, roleAtLeast } from '@marimo-hub/core';
+import { isDataKind, isPersonalOAuthCredential, roleAtLeast } from '@marimo-hub/core';
 import type {
 	AuthenticatedPrincipal,
 	AuthorizationDecision,
@@ -133,17 +133,18 @@ export async function integrationCapabilities(
 
 	return (
 		target: Pick<IntegrationEntry, 'kind' | 'enabled' | 'shadowed'> | BrowseCapabilityResult,
-	): z.infer<typeof IntegrationCapabilitiesSchema> => {
+	): z.infer<typeof IntegrationCapabilitiesSchema> | undefined => {
 		const live = 'integration_kind' in target ? target : undefined;
 		const kind = kinds.get('kind' in target ? target.kind : target.integration_kind);
-		const support = kind?.data_support;
+		if (!kind || !isDataKind(kind)) return;
+		const support = kind.data_support;
 		const blocked = connectionBlock(target);
 		const restricted = live?.surfaces.personal_sign_in
 			? personalSignInReason(live)
 			: 'connection_restricted';
 
 		function operation(
-			supported: boolean | undefined,
+			supported: boolean,
 			denied: Reason | undefined,
 			ready: boolean | undefined,
 			deferred: Operation = check,
@@ -157,9 +158,9 @@ export async function integrationCapabilities(
 		}
 
 		const canCheckAuth = browser && !use;
-		const notebookCheck = support?.personal_sign_in && (!live || !canCheckAuth);
+		const notebookCheck = support.personal_sign_in && (!live || !canCheckAuth);
 		const notebook = operation(
-			support?.notebook,
+			support.notebook,
 			sessionBlock,
 			notebookCheck ? undefined : !live?.surfaces.personal_sign_in,
 			canCheckAuth ? check : openEditor,
@@ -174,19 +175,19 @@ export async function integrationCapabilities(
 					? (write ?? (!integrations.putObject ? 'missing_adapter' : undefined))
 					: flag && metadata;
 			const ready = live && !!objects?.available && (!flag || !!objects[flag]);
-			return operation(support?.objects, objectBlock ?? denied, ready);
+			return operation(support.objects, objectBlock ?? denied, ready);
 		}
 		const sqlBlock = !browser?.query
 			? (metadata ?? 'sql_off')
-			: !kind?.supports_sql
+			: !kind.supports_sql
 				? 'missing_adapter'
 				: undefined;
 
 		return {
 			notebook,
-			tables: operation(support?.tables, tableBlock, live?.metadata),
+			tables: operation(support.tables, tableBlock, live?.metadata),
 			table_preview: operation(
-				support?.table_preview,
+				support.table_preview,
 				tableBlock ?? metadata ?? live?.preview_blocked,
 				live && live.metadata && live.hub_preview,
 			),
@@ -195,7 +196,7 @@ export async function integrationCapabilities(
 			object_download: objectOperation('download'),
 			object_write: objectOperation('write'),
 			sql: operation(
-				support?.sql,
+				support.sql,
 				manage ?? off ?? sqlBlock,
 				live && !!live.surfaces.query?.available,
 			),
@@ -211,6 +212,6 @@ function connectionBlock(
 	if (!target.enabled) return 'disabled';
 }
 
-function missingSurface(kind: KindDescriptor | undefined, surface: 'objects' | 'tables') {
-	return kind?.browse_surfaces.includes(surface) ? undefined : 'missing_adapter';
+function missingSurface(kind: KindDescriptor, surface: 'objects' | 'tables') {
+	return kind.browse_surfaces.includes(surface) ? undefined : 'missing_adapter';
 }

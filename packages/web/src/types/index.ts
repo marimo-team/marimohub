@@ -100,7 +100,7 @@ export type SecondarySurfaceId = NonNullable<
 export type Surface = components['schemas']['Surface'];
 export type EditorSessionState = components['schemas']['EditorSessionState'];
 /** An integration kind's catalog card + JSON Schema for its config form. */
-export type IntegrationKind = ClientIntegrationKind;
+export type IntegrationKind = Omit<ClientIntegrationKind, 'supports_browse'>;
 /** A project integration list item (no config). */
 export type IntegrationEntry = ClientIntegrationEntry;
 export type IntegrationCapabilities = components['schemas']['IntegrationCapabilities'];

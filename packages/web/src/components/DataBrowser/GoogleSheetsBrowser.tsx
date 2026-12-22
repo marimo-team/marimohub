@@ -186,6 +186,7 @@ function SheetRange({
 					</p>
 					{preview.error && <SheetError error={preview.error} />}
 					{preview.data &&
+						'rows' in preview.data &&
 						(preview.data.rows.length === 0 && preview.data.columns.length > 0 ? (
 							<div className="overflow-x-auto whitespace-pre font-mono">
 								{preview.data.columns.join('\t')}

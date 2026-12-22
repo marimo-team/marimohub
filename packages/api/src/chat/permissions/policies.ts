@@ -247,7 +247,7 @@ const ACTIONS: Record<
 			['Integration', 'integration'],
 			['Namespace', 'namespace'],
 			['Table', 'table'],
-			['Sample rows', 'sample_rows'],
+			['Sample rows', 'limit'],
 		],
 	},
 	preview_table: {

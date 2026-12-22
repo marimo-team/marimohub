@@ -11,7 +11,6 @@ const kinds = [
 		kind: 'custom_css',
 		title: 'Custom CSS',
 		category: 'other',
-		supports_browse: false,
 		browse_surfaces: [],
 		data_support: {
 			notebook: false,
@@ -26,7 +25,6 @@ const kinds = [
 		kind: 'clickhouse',
 		title: 'ClickHouse',
 		category: 'database',
-		supports_browse: true,
 		browse_surfaces: ['tables'],
 		data_support: {
 			notebook: true,
@@ -41,7 +39,6 @@ const kinds = [
 		kind: 's3',
 		title: 'S3 object storage',
 		category: 'storage',
-		supports_browse: true,
 		browse_surfaces: ['objects'],
 		data_support: {
 			notebook: true,
@@ -54,7 +51,7 @@ const kinds = [
 	},
 ] satisfies Pick<
 	IntegrationKind,
-	'kind' | 'title' | 'category' | 'supports_browse' | 'browse_surfaces' | 'data_support'
+	'kind' | 'title' | 'category' | 'browse_surfaces' | 'data_support'
 >[];
 
 const project = (project_id: string, shadowed = false) => ({
@@ -189,20 +186,24 @@ it('excludes non-data and unknown kinds from the catalog and its filters', async
 	]);
 });
 
-it('preserves a hidden override when narrowing a partial scan to one project', async () => {
-	const { select } = setup({
-		partial: true,
-		pages: [[css]],
-		scopedRows: [
-			{ ...org, projects: [project('b', true)] },
-			{ ...css, name: org.name, enabled: false, projects: [project('b')] },
-		],
-	});
-	await screen.findByText('No connections found in the scanned projects.');
-	await select('All projects Project filter', 'Research (b)');
-	await screen.findByText('Blocked by disabled override', { selector: 'span' });
-	expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
-});
+it.each([true, false])(
+	'preserves a hidden override when narrowing a partial scan with browsing enabled=%s',
+	async (data) => {
+		const { select } = setup({
+			data,
+			partial: true,
+			pages: [[css]],
+			scopedRows: [
+				{ ...org, projects: [project('b', true)] },
+				{ ...css, name: org.name, enabled: false, projects: [project('b')] },
+			],
+		});
+		await screen.findByText('No connections found in the scanned projects.');
+		await select('All projects Project filter', 'Research (b)');
+		await screen.findByText('Blocked by disabled override', { selector: 'span' });
+		expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+	},
+);
 
 it('offers a retry instead of showing an unfiltered inventory when kinds fail to load', async () => {
 	let failed = true;

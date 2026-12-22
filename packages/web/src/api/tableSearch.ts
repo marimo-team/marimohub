@@ -60,7 +60,7 @@ export function useTableRequest(pid: string, iid: string, surface: 'details' | '
 	};
 }
 
-export function useTableSearch(pid: string, iid: string, q: string, namespace?: string) {
+export function useTableSearch(pid: string, iid: string, q: string, namespace?: string[]) {
 	const request = useTableRequest(pid, iid, 'search');
 	return useQuery({
 		queryKey: ['table-search', pid, iid, q, namespace],
