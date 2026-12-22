@@ -66,6 +66,23 @@ describe('bucket schema contracts', () => {
 		}
 	});
 
+	it('keeps repository and ref required on saved task selections and paths optional', () => {
+		const { ProjectConversation } = doc.components.schemas;
+		const items = 'properties.continuation.properties.selections.properties.repositories.items';
+		expect(ProjectConversation).toHaveProperty(
+			items,
+			expect.objectContaining({
+				type: 'object',
+				required: ['repository', 'ref'],
+				properties: {
+					repository: { type: 'string' },
+					ref: { type: 'string' },
+					paths: expect.objectContaining({ type: 'array' }),
+				},
+			}),
+		);
+	});
+
 	it('keeps the token schema concrete and publishes grant uniqueness', () => {
 		const token = doc.components.schemas.Token as {
 			type: string;

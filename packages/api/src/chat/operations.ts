@@ -4,9 +4,11 @@ import {
 	ChatPermissionStore,
 	ChatTurnStoppedError,
 	ConversationService,
+	isPinnedRepository,
 } from '@marimo-hub/core/chat';
 import type {
 	ChatRepository,
+	ChatRepositorySelection,
 	ChatUpload,
 	Conversation,
 	ConsentDecision,
@@ -497,11 +499,11 @@ export async function executeTurn(input: TurnInput): Promise<{ conversation: Con
 				controller.abort();
 			}
 		};
-		const authorizeRepositories = async (pins: NonNullable<ChatSelections['repositories']>) => {
+		const authorizeRepositories = async (pins: readonly ChatRepositorySelection[]) => {
 			requireCapability(capabilities, 'repositories');
 			const signal = deadlineSignal(taskTimeoutMs, input.signal);
 			for (const pin of pins) {
-				if ('paths' in pin)
+				if (isPinnedRepository(pin))
 					await checkRepositoryAccess({ ...input, deps: withRequestMemo(deps), signal }, pin);
 				else if (!ai.chatRuntime)
 					throw new ValidationError('Select pinned repositories on the conversation');

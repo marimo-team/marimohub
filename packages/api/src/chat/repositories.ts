@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { RepositoryNavigation } from '@marimo-hub/core/ports/source-control';
-import { CHAT_LIMITS } from '@marimo-hub/core/chat';
-import type { ChatRepository } from '@marimo-hub/core/chat';
+import { CHAT_LIMITS, isPinnedRepository } from '@marimo-hub/core/chat';
+import type { ChatRepository, ChatRepositorySelection } from '@marimo-hub/core/chat';
 import { ValidationError } from '@marimo-hub/core/errors';
 import {
 	browseProjectRepository,
@@ -95,7 +95,7 @@ const directoryArgs = fileArgs.extend({
 });
 
 export function repositoryTools(
-	pins: ChatRepository[],
+	selections: readonly ChatRepositorySelection[],
 	{ pid, principal }: Pick<ConversationOperationContext, 'pid' | 'principal'>,
 	session: ToolSession,
 	signal: AbortSignal,
@@ -118,8 +118,8 @@ export function repositoryTools(
 				const args = schema.safeParse(value);
 				if (!args.success) return { status: 'invalid_arguments' };
 				const { index, path } = args.data;
-				const pin = pins[index];
-				if (!pin) return { status: 'unavailable' };
+				const pin = selections[index];
+				if (!pin || !isPinnedRepository(pin)) return { status: 'unavailable' };
 				try {
 					const deps = await session.authorizeCall(signal);
 					const input = { pid, principal, deps, signal };

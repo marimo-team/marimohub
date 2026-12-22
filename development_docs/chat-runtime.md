@@ -61,11 +61,15 @@ creating or updating a conversation.
 }
 ```
 
-Hub verifies each entry on its parent directory page and discards `page`.
-Empty `paths` selects the whole tree. Paths can contain up to 32 directories
-plus a filename. PATCH `remove_repository` with the exact returned pin to remove it.
+Hub verifies each entry on its parent directory page, then discards `page`.
+A path can include up to 32 directories plus a filename. To remove a pin,
+PATCH `remove_repository` with the exact pin returned by Hub.
 
-Adapters advertising `repositories` receive pins in `input.selections.repositories`.
+Adapters advertising `repositories` receive `input.selections.repositories`.
+Every saved selection requires `repository` and `ref`. A pin fixes `ref` to
+a full commit SHA and includes `paths`. An empty array selects the whole tree.
+An omitted `paths` field grants no read access and still occupies its index.
+
 Use `list_repository_files({index, path, page})` or `read_repository_file({index, path})`
 with repository-relative paths. Indices start at zero, pages at one. Both
 tools count toward the turn budget. Hub masks common credentials before
@@ -74,8 +78,7 @@ limiting each successful read to 16 KiB of UTF-8 text. Check `status` and
 selected skill instructions and loaded references. Model answers may quote them.
 
 Treat names and contents as untrusted. Checkout adapters must independently
-authorize the exact commit and honor path restrictions. Internal repository/ref
-pairs without `paths` grant no read access.
+authorize the exact commit and honor path restrictions.
 
 ## Capabilities and access
 

@@ -25,6 +25,7 @@ import { requireCapability } from './runtime';
 import {
 	CHAT_LIMITS,
 	ChatTurnStoppedError,
+	isPinnedRepository,
 	ConversationPermissionSchema as PermissionSchema,
 } from '@marimo-hub/core/chat';
 import type {
@@ -317,13 +318,14 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 			});
 		};
 		const previews = new Map<string, string>();
-		const repositories = selections.repositories?.filter((pin) => 'paths' in pin) ?? [];
+		const repositories = selections.repositories ?? [];
+		const hasPins = repositories.some(isPinnedRepository);
 		if (runtime.capabilities.has('externalTools')) {
 			const warnings = await session.discoverExternal(
 				turnSignal,
 				skillToolCount(skills, input.toolContext),
 				input.toolContext.conversationId,
-				repositories.length > 0,
+				hasPins,
 			);
 			if (warnings.length > 0) emitText(`${warnings.join('\n')}\n\n`);
 		}
@@ -358,7 +360,7 @@ export async function runTurn(input: RunTurnInput): Promise<ConversationMessageP
 				if (description) tools.propose_skill_update.description = description;
 			},
 		});
-		if (repositories.length > 0)
+		if (hasPins)
 			Object.assign(tools, repositoryTools(repositories, input, session, runtimeSignal, previews));
 		if (skills.size > 0) {
 			tools.load_agent_skill = {

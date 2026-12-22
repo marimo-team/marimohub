@@ -7,7 +7,13 @@ import { ACTOR } from '@marimo-hub/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { registerConversationTools } from '../mcp/conversations';
 import { connectMcpClient, mcpRequest } from '../testing/mcp';
-import { createInitializedBucket, createTestApi, expectOk, expectError } from '../testing';
+import {
+	createInitializedBucket,
+	createTestApi,
+	expectOk,
+	expectError,
+	stubSourceControl,
+} from '../testing';
 import { chatAi, chatModel, hangingStream, textStream, toolCallStream } from '../testing/chat';
 import {
 	createConversation,
@@ -823,6 +829,8 @@ it('rechecks the original pin after a follow-up and restores its repository on r
 	expect(run).toHaveBeenCalledTimes(2);
 	const skills = [{ name: skill.name, revision: await sha256Hex(skill.content) }];
 	await executeTurn({ ...resume, selections: { skills } });
+	expect(run.mock.calls[2][0].tools).not.toHaveProperty('read_repository_file');
+	expect(run.mock.calls[2][0].tools).not.toHaveProperty('list_repository_files');
 	expect(run.mock.calls[2][0]).toMatchObject({
 		continuation: { task: input.content },
 		selections: { skills, repositories },
@@ -1342,4 +1350,42 @@ it('keeps the draft tool out of noninteractive turns and chats without managemen
 	const { conversation } = await createConversation({ ...input, principal });
 	await executeTurn({ ...input, principal, cid: conversation.id, canPrompt: true });
 	expect(observed).toEqual([false, false]);
+});
+
+it('keeps repository tool indices aligned when a legacy reference precedes a pin', async () => {
+	const pin = { repository: 'https://github.com/team/demo', ref: 'a'.repeat(40), paths: [] };
+	const repositories = [{ repository: pin.repository, ref: pin.ref }, pin];
+	const results: unknown[] = [];
+	const input = await fixture({
+		capabilities: new Set(['repositories']),
+		async run({ tools }, host) {
+			results.push(
+				await tools.list_repository_files.execute({ index: 0, path: '', page: 1 }, 'list'),
+			);
+			for (const index of [0, 1])
+				results.push(
+					await tools.read_repository_file.execute({ index, path: 'README' }, String(index)),
+				);
+			return answer(host, 'Done');
+		},
+	});
+	input.deps.sourceControl = {
+		...stubSourceControl(),
+		getUserRepositoryReader: async () => ({
+			browse: async () => ({
+				path: '',
+				commit: pin.ref,
+				entries: [],
+				truncated: false,
+				next_page: null,
+			}),
+			readFile: async () => ({ status: 'ok', bytes: new TextEncoder().encode('pinned') }),
+		}),
+	};
+	await executeTurn({ ...input, selections: { repositories } });
+	expect(results).toEqual([
+		{ status: 'unavailable' },
+		{ status: 'unavailable' },
+		{ status: 'ok', text: 'pinned', truncated: false },
+	]);
 });
