@@ -1457,7 +1457,7 @@ export const RunDiagnosticSummarySchema = z
 	.min(1)
 	.max(MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES)
 	.refine((text) => /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text))
-	.refine((text) => text.isWellFormed())
+	.refine((text) => !/\p{Cs}/u.test(text))
 	.refine((text) => !/\p{Cc}/u.test(text.replaceAll(/[\t\r\n]/g, '')))
 	.refine((text) => new TextEncoder().encode(text).length <= MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES);
 
