@@ -1891,6 +1891,74 @@ paths:
       responses:
         '204':
           description: Stored.
+  /_system/job-capture-uploads/{upload_id}.json:
+    summary: Cleanup marker for a private recording PUT that can outlive its job or
+      project.
+    parameters:
+      - name: upload_id
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: immutable
+    x-owner: JobRunService
+    get:
+      operationId: read_system_job_capture_uploads_json
+      summary: Read JobCaptureUpload
+      tags:
+        - job
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCaptureUpload'
+    put:
+      operationId: write_system_job_capture_uploads_json
+      summary: Write JobCaptureUpload
+      tags:
+        - job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCaptureUpload'
+      responses:
+        '204':
+          description: Stored.
+  /_system/job-capture-cleanup-cursor.json:
+    summary: Position of the bounded sweep of unfinished job capture uploads.
+    parameters: []
+    x-mutability: cas
+    x-owner: JobRunService
+    get:
+      operationId: read_system_job_capture_cleanup_cursor_json
+      summary: Read JobCaptureCleanupCursor
+      tags:
+        - job
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCaptureCleanupCursor'
+    put:
+      operationId: write_system_job_capture_cleanup_cursor_json
+      summary: Write JobCaptureCleanupCursor
+      tags:
+        - job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCaptureCleanupCursor'
+      responses:
+        '204':
+          description: Stored.
   /_system/job-runs/{pid}/{run_id}.json:
     summary: 'Active-run marker: exists only while a run is non-terminal.'
     parameters:
@@ -3502,6 +3570,114 @@ paths:
     put:
       operationId: write_projects_notebooks_jobs_runs_output_html
       summary: Write JobRunOutputHtml
+      tags:
+        - job
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Stored.
+  /projects/{pid}/notebooks/{nid}/jobs/{job_id}/runs/{run_id}/snapshot.ndjson:
+    summary: Private source-bearing final host snapshot (marimohub.job-events.v1
+      NDJSON, up to 16 MiB).
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: immutable
+    x-owner: JobRunService
+    get:
+      operationId: read_projects_notebooks_jobs_runs_snapshot_ndjson
+      summary: Read JobRunSnapshot
+      tags:
+        - job
+      responses:
+        '200':
+          description: The stored artifact.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+    put:
+      operationId: write_projects_notebooks_jobs_runs_snapshot_ndjson
+      summary: Write JobRunSnapshot
+      tags:
+        - job
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Stored.
+  /projects/{pid}/notebooks/{nid}/jobs/{job_id}/runs/{run_id}/events.ndjson:
+    summary: Private source-bearing ordered host events (marimohub.job-events.v1
+      NDJSON, up to 16 MiB).
+    parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: nid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+    x-mutability: immutable
+    x-owner: JobRunService
+    get:
+      operationId: read_projects_notebooks_jobs_runs_events_ndjson
+      summary: Read JobRunEvents
+      tags:
+        - job
+      responses:
+        '200':
+          description: The stored artifact.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+    put:
+      operationId: write_projects_notebooks_jobs_runs_events_ndjson
+      summary: Write JobRunEvents
       tags:
         - job
       requestBody:
@@ -8419,6 +8595,49 @@ components:
     JobRun:
       type: object
       properties:
+        capture:
+          type: object
+          properties:
+            snapshot:
+              type: object
+              properties:
+                format:
+                  type: string
+                  const: marimohub.job-events.v1
+                status:
+                  type: string
+                  enum:
+                    - complete
+                    - incomplete
+                    - truncated
+                bytes:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 16777216
+              required:
+                - format
+                - status
+                - bytes
+            events:
+              type: object
+              properties:
+                format:
+                  type: string
+                  const: marimohub.job-events.v1
+                status:
+                  type: string
+                  enum:
+                    - complete
+                    - incomplete
+                    - truncated
+                bytes:
+                  type: integer
+                  exclusiveMinimum: 0
+                  maximum: 16777216
+              required:
+                - format
+                - status
+                - bytes
         scheduling_metadata:
           type: object
           properties:
@@ -8637,6 +8856,43 @@ components:
         - timeout_seconds
         - queued_at
       additionalProperties: {}
+    JobCaptureUpload:
+      type: object
+      properties:
+        notebook_id:
+          type: string
+        job_id:
+          type: string
+        run_id:
+          type: string
+        id:
+          type: string
+          format: uuid
+          pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+        project_id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - snapshot
+            - events
+      required:
+        - notebook_id
+        - job_id
+        - run_id
+        - id
+        - project_id
+        - kind
+    JobCaptureCleanupCursor:
+      type: object
+      properties:
+        after:
+          type: string
+          maxLength: 1024
+        next_at:
+          type: number
+      required:
+        - after
     JobRunMarker:
       type: object
       properties:

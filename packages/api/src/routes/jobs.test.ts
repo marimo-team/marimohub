@@ -10,7 +10,7 @@ import type {
 	SandboxProvider,
 	UserId,
 } from '@marimo-hub/core';
-import { ACTOR, uid } from '@marimo-hub/core/testing';
+import { ACTOR, uid, stageJobEvents, SOURCE_MARKER } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { DEFAULT_JOBS_CONFIG } from '../context';
 import {
@@ -73,6 +73,35 @@ describe('Job routes', () => {
 		const job = await expectOk(await who('POST', base(), body), 'jobs.create', 201);
 		return { ...job, id: JobId.parse(job.id) };
 	};
+
+	it('never serves source-bearing recordings to owners, shared readers or editors', async () => {
+		const job = await createJob({
+			name: 'recorded',
+			consumer_execution: true,
+			consumer_history: 'shared',
+		});
+		const url = `${base()}/${job.id}/runs`;
+		const owner = as(VIEWER);
+		const other = uid('other-consumer');
+		await services.projects.addMember(pid, { user_id: other }, 'app-user', ACTOR);
+		const queued = await expectOk(await owner('POST', url, {}), 'jobs.runs.trigger', 201);
+		const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
+		const { events } = await stageJobEvents(services.jobRuns, run);
+		await services.jobRuns.transition(run, 'fail', () => ({ capture: { events } }));
+		const detail = `${url}/${run.run_id}`;
+		for (const who of [owner, as(other), as(EDITOR)]) {
+			for (const path of [url, detail, `/projects/${pid}/runs`]) {
+				const response = await who('GET', path);
+				expect(response.status).toBe(200);
+				const raw = await response.text();
+				expect(raw).toContain(run.run_id);
+				expect(raw).not.toContain(SOURCE_MARKER);
+				expect(raw).not.toMatch(/"capture"|job-events|ndjson/);
+			}
+			for (const name of ['snapshot.ndjson', 'events.ndjson'])
+				expect((await who('GET', `${detail}/${name}`)).status).toBe(404);
+		}
+	});
 
 	it('isolates consumer submissions and applies current sharing and execution policies', async () => {
 		const other = uid('viewer-2');

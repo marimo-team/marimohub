@@ -1365,7 +1365,7 @@ async function readCappedBytes(
 	return readBoundedBytes(sandbox, absolutePath, MAX_ARTIFACT_BYTES);
 }
 
-async function readBoundedBytes(
+export async function readBoundedBytes(
 	sandbox: SandboxInstance,
 	path: string,
 	maxBytes: number,

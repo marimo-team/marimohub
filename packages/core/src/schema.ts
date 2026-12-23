@@ -1482,7 +1482,28 @@ export const ProjectRunIndexSchema = z.object({
 });
 export type ProjectRunIndex = z.infer<typeof ProjectRunIndexSchema>;
 
+export const JOB_CAPTURE_KINDS = ['snapshot', 'events'] as const;
+export const JobCaptureUploadSchema = ProjectRunIndexSchema.extend({
+	id: z.uuid(),
+	project_id: ProjectIdSchema,
+	kind: z.enum(JOB_CAPTURE_KINDS),
+});
+export type JobCaptureUpload = z.infer<typeof JobCaptureUploadSchema>;
+
+export const JOB_CAPTURE_MAX_BYTES = 16 * 1024 * 1024;
+export const JobCaptureFileSchema = z.object({
+	format: z.literal('marimohub.job-events.v1'),
+	status: z.enum(['complete', 'incomplete', 'truncated']),
+	bytes: z.number().int().positive().max(JOB_CAPTURE_MAX_BYTES),
+});
+
 export const JobRunSchema = z.looseObject({
+	capture: z
+		.object({
+			snapshot: JobCaptureFileSchema.optional(),
+			events: JobCaptureFileSchema.optional(),
+		})
+		.optional(),
 	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	metadata: RunMetadataSchema.optional(),
 	initial_metadata: RunMetadataSchema.optional(),

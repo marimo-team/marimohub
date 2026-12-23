@@ -1,3 +1,8 @@
+import type { CaptureKind } from './jobCapture';
+import { JobRunService } from './JobRunService';
+import { reconstruct } from '../../testing/readJobCapture';
+import { toPublicJobRun } from '../../schema';
+import { toSharedJobRunSummary } from './access';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_ARTIFACT_BYTES } from '../../constants';
 import { Millis } from '../../duration';
@@ -5,7 +10,17 @@ import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import type { ExecOptions, ExecResult, SandboxInstance } from '../../ports/sandbox';
 import type { JobDefinition, JobRun } from '../../schema';
-import { ACTOR, fakeComputeFrom, makeFakeSandbox, setupTestEnv, uid } from '../../testing';
+import {
+	ACTOR,
+	fakeComputeFrom,
+	makeFakeSandbox,
+	setupTestEnv,
+	uid,
+	captureFixture,
+	delayedCaptureUpload,
+	editTrace,
+	SOURCE_MARKER,
+} from '../../testing';
 import type { SandboxCalls } from '../../testing';
 import { listAllKeys } from '../catalog/storage';
 import { SandboxProvisioner } from '../runtime/SandboxProvisioner';
@@ -39,6 +54,7 @@ function makeJobSandbox(
 		exitCode?: number | null;
 		timedOut?: boolean;
 		html?: string;
+		capture?: Partial<Record<CaptureKind, string>>;
 		stderr?: string;
 		stdout?: string;
 		/** Where the job runs; a subtree pull source runs below the workdir. */
@@ -48,6 +64,9 @@ function makeJobSandbox(
 	const files: Record<string, string> = {};
 	if (opts.html !== undefined) {
 		files[opts.workdir ? `${opts.workdir}/__marimo__/job_output.html` : OUTPUT] = opts.html;
+	}
+	for (const [kind, text] of Object.entries(opts.capture ?? {})) {
+		files[`${opts.workdir ?? WORKDIR}/__marimo__/.job_${kind}.ndjson`] = text;
 	}
 	const { instance, calls } = makeFakeSandbox({ files });
 	const jobCommands: string[] = [];
@@ -454,6 +473,179 @@ describe('JobRunner', () => {
 		expect(sandbox.calls.destroy).toBe(1);
 	});
 
+	it('reconstructs a failed run offline after teardown and keeps both captures private', async () => {
+		const queued = await enqueue({
+			sourceVersionId: (await env.notebooks.getNotebookSource(pid, nid)).current_version_id!,
+		});
+		const snapshot = captureFixture(queued, 'snapshot');
+		const events = captureFixture(queued, 'events');
+		const sandbox = makeJobSandbox({ exitCode: 1, html: '<html/>', capture: { snapshot, events } });
+		const read = vi.spyOn(sandbox.instance, 'readFileBounded');
+		await runner(sandbox, {
+			liveRuns: true,
+			resolveSessionEnv: async () => ({ vars: { PRIVATE_TOKEN: 'credential-9203' } }),
+		}).execute(queued);
+		expect(sandbox.calls.destroy).toBe(1);
+		const run = await env.jobRuns.getRun(pid, nid, job.id, queued.run_id);
+		expect(run.status).toBe('failed');
+		const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+		for (const kind of ['snapshot', 'events'] as const) {
+			expect(read).toHaveBeenCalledWith(
+				`/workspace/__marimo__/.job_${kind}.ndjson`,
+				expect.objectContaining({ maxBytes: 16777216 }),
+			);
+			const stored = await env.bucket.get(files[kind]);
+			expect(run.capture?.[kind]).toEqual({
+				format: 'marimohub.job-events.v1',
+				status: 'complete',
+				bytes: stored!.size,
+			});
+			const text = await stored!.text();
+			expect(text).toBe(kind === 'snapshot' ? snapshot : events);
+			expect(text).not.toMatch(/credential-9203|authorization|bearer|Marimo-Attachment-Identity/i);
+			const state = reconstruct(text);
+			expect(state.order).toEqual(['a', 'b']);
+			expect([...state.outputs]).toEqual([
+				['one', '42'],
+				['two', 'unavailable'],
+			]);
+			expect(state.completeHistory).toBe(kind === 'events');
+		}
+		expect(JSON.stringify(run)).not.toContain(SOURCE_MARKER);
+		for (const view of [toPublicJobRun(run), toSharedJobRunSummary(run)])
+			expect(view).not.toHaveProperty('capture');
+		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
+		expect(await env.jobRuns.readHtml(run)).toBe('<html/>');
+	});
+
+	it('does not infer history from an unterminated summary or a missing host run', async () => {
+		const run = await enqueue();
+		const events = captureFixture(run, 'events');
+		expect(reconstruct(events.slice(0, -1)).completeHistory).toBe(false);
+		const missingHost = captureFixture(run, 'events', { host_run_id: null });
+		expect(reconstruct(missingHost).completeHistory).toBe(false);
+	});
+
+	it('retains IDs for outputs with null media and skips undecodable event payloads', async () => {
+		const run = await enqueue();
+		const withPayload = (data: string) =>
+			editTrace(run, (frames) => {
+				frames.find((frame) => frame.data.includes('gone.png'))!.data = data;
+				return frames;
+			});
+		const empty = JSON.stringify({ output: { id: 'two', execution_id: 'second', media: null } });
+		expect(reconstruct(withPayload(empty)).outputs.get('two')).toBe('unavailable');
+		expect(reconstruct(withPayload('{"output":{"value":NaN}}')).completeHistory).toBe(false);
+	});
+
+	it.each(['truncated', 'incomplete'] as const)(
+		'keeps a %s trace without a final snapshot',
+		async (status) => {
+			const queued = await enqueue();
+			const events = captureFixture(queued, 'events', {
+				status,
+				connections: status === 'incomplete' ? 2 : 1,
+				reason: status === 'incomplete' ? 'gap' : 'byte_limit',
+			});
+			const sandbox = makeJobSandbox({ html: '<html/>', capture: { events } });
+			const run = await runner(sandbox, { liveRuns: true }).execute(queued);
+			expect(sandbox.calls.destroy).toBe(1);
+			expect(run.status).toBe('succeeded');
+			expect(run.capture?.snapshot).toBeUndefined();
+			expect(run.capture?.events?.status).toBe(status);
+			const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+			const state = reconstruct(await (await env.bucket.get(files.events))!.text());
+			expect(state.completeHistory).toBe(false);
+			if (status === 'incomplete') expect([...state.outputs.keys()]).toEqual(['after-reset']);
+			else expect(state.order).toEqual(['a']);
+		},
+	);
+
+	it('sweeps a timed-out PUT after hard deletion, restart and a cleanup failure', async () => {
+		vi.useFakeTimers();
+		try {
+			const queued = await enqueue();
+			const sandbox = makeJobSandbox({
+				html: '<html/>',
+				capture: { events: captureFixture(queued, 'events') },
+			});
+			const files = paths.project(pid).notebook(nid).job(job.id).run(queued.run_id);
+			const upload = delayedCaptureUpload(env.bucket, files.events);
+			vi.spyOn(env.bucket, 'put').mockImplementation(upload.intercept);
+			const pending = runner(sandbox, { liveRuns: true }).execute(queued);
+			await vi.advanceTimersByTimeAsync(Millis.seconds(11));
+			const run = await pending;
+			expect(run.status).toBe('succeeded');
+			expect(run.capture).toBeUndefined();
+			expect(sandbox.calls.destroy).toBe(1);
+			const uploads = () => listAllKeys(env.bucket, paths.jobCaptureUploadsPrefix);
+			expect(await uploads()).toHaveLength(1);
+			await env.jobRuns.deleteMarker(run);
+			await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+			await env.jobRuns.deleteProjectLocators(pid, nid, job.id);
+			await env.jobs.finishDelete(pid, nid, job.id);
+			const sweep = () => new JobRunService(env.bucket).pruneStaleMarkers();
+			await sweep();
+			expect(await uploads()).toHaveLength(1);
+			await upload.commit();
+			expect(await env.bucket.head(files.events)).not.toBeNull();
+			const remove = env.bucket.delete.bind(env.bucket);
+			const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
+				if ([keys].flat().includes(files.events)) throw new Error('cleanup unavailable');
+				await remove(keys);
+			});
+			await sweep();
+			fault.mockRestore();
+			expect(await uploads()).toHaveLength(1);
+			await sweep();
+			expect(await env.bucket.head(files.events)).toBeNull();
+			expect(await uploads()).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('finishes with the snapshot when the event read never settles', async () => {
+		vi.useFakeTimers();
+		try {
+			const queued = await enqueue();
+			const sandbox = makeJobSandbox({
+				html: '<html/>',
+				capture: { snapshot: captureFixture(queued, 'snapshot') },
+			});
+			const read = sandbox.instance.readFileBounded!;
+			sandbox.instance.readFileBounded = (path, options) =>
+				path.endsWith('.job_events.ndjson') ? new Promise(() => {}) : read(path, options);
+			const pending = runner(sandbox, { liveRuns: true }).execute(queued);
+			await vi.advanceTimersByTimeAsync(Millis.seconds(11));
+			const run = await pending;
+			expect(run.status).toBe('succeeded');
+			expect(run.capture?.snapshot?.status).toBe('complete');
+			expect(run.capture?.events).toBeUndefined();
+			expect(sandbox.calls.destroy).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('preserves ordinary outputs when optional reads fail or exceed the transport cap', async () => {
+		const queued = await enqueue();
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const read = sandbox.instance.readFileBounded!;
+		sandbox.instance.readFileBounded = async (path, opts) => {
+			if (path.endsWith('.job_events.ndjson')) throw new Error(SOURCE_MARKER);
+			if (path.endsWith('.job_snapshot.ndjson'))
+				return { success: true, content: 'x'.repeat(opts.maxBytes + 1) };
+			return read(path, opts);
+		};
+		const run = await runner(sandbox, { liveRuns: true }).execute(queued);
+		expect(run.capture).toBeUndefined();
+		expect(run.status).toBe('succeeded');
+		expect(await env.jobRuns.readHtml(run)).toBe('<html/>');
+		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
+		expect(sandbox.calls.destroy).toBe(1);
+	});
+
 	it('runs under the live runner and records how to reattach when live runs are enabled', async () => {
 		const sandbox = makeJobSandbox({ exitCode: 1, html: '<html>partial</html>' });
 		Object.defineProperty(sandbox.instance, 'reconnectReference', { value: 'ref-1' });
@@ -544,10 +736,16 @@ describe('JobRunner', () => {
 	});
 
 	it('leaves a run unmarked when live runs are disabled', async () => {
-		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const queued = await enqueue();
+		const sandbox = makeJobSandbox({
+			html: '<html/>',
+			capture: { events: captureFixture(queued, 'events') },
+		});
 		Object.defineProperty(sandbox.instance, 'reconnectReference', { value: 'ref-1' });
 
-		const run = await runner(sandbox).execute(await enqueue());
+		const run = await runner(sandbox).execute(queued);
+		expect(run.capture).toBeUndefined();
+		expect(sandbox.calls.readFile.some((path) => path.endsWith('.ndjson'))).toBe(false);
 
 		expect(run.status).toBe('succeeded');
 		expect(run.live).toBeUndefined();

@@ -1,3 +1,6 @@
+import { sameBytes } from '../content/supportingFiles';
+import { inspectCapture } from './jobCapture';
+import type { CaptureKind } from './jobCapture';
 import { createRunCredential, hashRunCredential, parseRunCredential } from './runCredential';
 import { readRetentionCursor, writeRetentionCursor } from '../catalog/retentionCursor';
 import type { RetentionCursor } from '../catalog/retentionCursor';
@@ -21,9 +24,11 @@ import { createRunId, JobId, NotebookId, RunId } from '../../ids';
 import type { ProjectId, UserId, VersionId } from '../../ids';
 import { logOperationalError } from '../../operationalLog';
 import { paths } from '../../paths';
-import type { JobPaths } from '../../paths';
+import type { JobPaths, JobRunPaths } from '../../paths';
 import {
 	CURRENT_JOB_RUN_VERSION,
+	JOB_CAPTURE_KINDS,
+	JobCaptureUploadSchema,
 	JobOccurrenceSchema,
 	JobRunMarkerSchema,
 	JobRunSchema,
@@ -37,6 +42,7 @@ import {
 	StoredObjectError,
 } from '../../schema';
 import type {
+	JobCaptureUpload,
 	ProjectRunIndex,
 	JobDefinition,
 	JobOccurrence,
@@ -164,18 +170,21 @@ function operationHolderToken(holder: string): string {
  */
 export class JobRunService {
 	async copyForMove(source: ProjectId, destination: ProjectId, nid: NotebookId): Promise<void> {
-		await copyMovePrefix(
-			this.bucket,
-			paths.project(source).notebook(nid).jobsPrefix,
-			paths.project(destination).notebook(nid).jobsPrefix,
-			{
-				include: (key) => !key.endsWith('/job.json'),
-				transform: (key, bytes) =>
-					key.endsWith('/run.json')
-						? moveJson(bytes, (run) => ({ ...run, project_id: destination }))
-						: bytes,
+		const prefix = paths.project(source).notebook(nid).jobsPrefix;
+		await copyMovePrefix(this.bucket, prefix, paths.project(destination).notebook(nid).jobsPrefix, {
+			include: async (key) => {
+				if (key.endsWith('/job.json')) return false;
+				const kind = JOB_CAPTURE_KINDS.find((name) => key.endsWith(`/${name}.ndjson`));
+				if (!kind) return true;
+				const record = `${prefix}${key.slice(0, key.lastIndexOf('/'))}/run.json`;
+				const run = await this.loadRun(record);
+				return !!run && isTerminalRunStatus(run.status) && !!run.capture?.[kind];
 			},
-		);
+			transform: (key, bytes) =>
+				key.endsWith('/run.json')
+					? moveJson(bytes, (run) => ({ ...run, project_id: destination }))
+					: bytes,
+		});
 		const locators = await this.listProjectRunIndexs(destination, nid);
 		await mapWithConcurrency(locators, BUCKET_SCAN_CONCURRENCY, (locator) =>
 			this.putLocator(destination, locator),
@@ -255,6 +264,11 @@ export class JobRunService {
 
 	private async readRunRecord(body: { json(): Promise<unknown> }, key: string): Promise<JobRun> {
 		return this.parseRunRecord(await readStoredJson(body, key), key);
+	}
+
+	private async loadRun(key: string): Promise<JobRun | null> {
+		const object = await this.bucket.get(key);
+		return object ? this.readRunRecord(object, key) : null;
 	}
 
 	async lastJobOperation(
@@ -581,9 +595,9 @@ export class JobRunService {
 		runId: RunId,
 	): Promise<JobRun> {
 		const key = paths.project(projectId).notebook(notebookId).job(jobId).run(runId).record;
-		const obj = await this.bucket.get(key);
-		if (!obj) throw new NotFoundError(`Run ${runId} not found`);
-		return this.readRunRecord(obj, key);
+		const run = await this.loadRun(key);
+		if (!run) throw new NotFoundError(`Run ${runId} not found`);
+		return run;
 	}
 
 	async runExists(
@@ -973,12 +987,25 @@ export class JobRunService {
 		);
 	}
 
-	async deleteMarker(run: Pick<JobRun, 'project_id' | 'run_id'>): Promise<void> {
+	private async deleteUnpublishedCaptures(files: JobRunPaths, published?: JobRun['capture']) {
+		const keys = JOB_CAPTURE_KINDS.filter((kind) => !published?.[kind]).map((kind) => files[kind]);
+		if (keys.length > 0) await this.bucket.delete(keys);
+	}
+
+	async deleteMarker(
+		run: Pick<JobRun, 'project_id' | 'run_id'>,
+		beforeDelete?: (current: JobRun) => Promise<void>,
+	): Promise<void> {
 		const marker = await this.getMarker(run);
 		if (marker) {
-			const key = this.runPaths(marker).record;
-			const source = await this.bucket.get(key);
-			if (source) await this.publishProjectRun(await this.readRunRecord(source, key));
+			const files = this.runPaths(marker);
+			const current = await this.loadRun(files.record);
+			if (current) {
+				await this.publishProjectRun(current);
+				if (current.live && isTerminalRunStatus(current.status))
+					await this.deleteUnpublishedCaptures(files, current.capture);
+				await beforeDelete?.(current);
+			}
 		}
 		await this.bucket
 			.delete(paths.jobRunMarker(run.project_id, run.run_id))
@@ -1004,6 +1031,96 @@ export class JobRunService {
 		const marker = await readStored(JobRunMarkerSchema, obj, key);
 		assertRunKey(key, paths.jobRunMarker(marker.project_id, marker.run_id));
 		return marker;
+	}
+
+	async putCapture(run: JobRun, kind: CaptureKind, bytes: Uint8Array, signal?: AbortSignal) {
+		try {
+			const descriptor = inspectCapture(run, kind, bytes);
+			if (!descriptor) return;
+			const files = this.runPaths(run);
+			const current = await this.loadRun(files.record);
+			if (
+				!current?.live ||
+				current.status !== 'running' ||
+				signal?.aborted ||
+				current.attempt !== run.attempt ||
+				current.source_version_id !== run.source_version_id
+			)
+				return;
+
+			const upload = JobCaptureUploadSchema.parse({ ...current, id: crypto.randomUUID(), kind });
+			const marker = paths.jobCaptureUpload(upload.id);
+			if (!(await putIfAbsent(this.bucket, marker, JSON.stringify(upload)))) return;
+			if (signal?.aborted) {
+				await this.bucket.delete(marker);
+				return;
+			}
+			const key = files[kind];
+			const created = await putIfAbsent(this.bucket, key, bytes, {
+				httpMetadata: { contentType: 'application/x-ndjson' },
+			}).catch(() => false);
+			if (await this.reconcileCaptureUpload(upload, created)) return;
+			// A failed PUT can mean a lost acknowledgement or a different winning write.
+			if (!created) {
+				const object = await this.bucket.get(key);
+				if (!object) return;
+				if (object.size !== bytes.length || !sameBytes(await object.bytes(), bytes)) {
+					await this.bucket.delete(marker);
+					return;
+				}
+			}
+			await this.bucket.delete(marker).catch(() => {});
+			return descriptor;
+		} catch {
+			// Parsing and adapter errors can contain private event text.
+			return;
+		}
+	}
+
+	// A PUT can outlive the run, its finalization marker, and even its project.
+	private async reconcileCaptureUpload(
+		upload: JobCaptureUpload,
+		acknowledged = false,
+	): Promise<boolean> {
+		const files = this.runPaths(upload);
+		const run = await this.loadRun(files.record);
+		if (run && !isTerminalRunStatus(run.status)) return false;
+		if (!run?.capture?.[upload.kind]) {
+			const key = files[upload.kind];
+			// An absent object may still be in flight. Keep its marker for the next sweep.
+			if (!acknowledged && !(await this.bucket.head(key))) return true;
+			await this.bucket.delete(key);
+		}
+		await this.bucket.delete(paths.jobCaptureUpload(upload.id));
+		return true;
+	}
+
+	private async sweepCaptureUploads() {
+		const prefix = paths.jobCaptureUploadsPrefix;
+		const cursor = await readRetentionCursor(this.bucket, paths.jobCaptureCleanupCursor);
+		const page = await this.bucket.list({
+			prefix,
+			limit: 100,
+			startAfter: cursor.after.startsWith(prefix) ? cursor.after : undefined,
+		});
+		await mapWithConcurrency(page.objects, BUCKET_SCAN_CONCURRENCY, async ({ key }) => {
+			try {
+				const object = await this.bucket.get(key);
+				if (!object) return;
+				const upload = await readStored(JobCaptureUploadSchema, object, key);
+				assertRunKey(key, paths.jobCaptureUpload(upload.id));
+				await this.reconcileCaptureUpload(upload);
+			} catch (error) {
+				logOperationalError(
+					'job_capture_cleanup_failed',
+					{ operation: 'job.capture.cleanup', object: key },
+					error,
+				);
+			}
+		});
+		const after = page.truncated ? (page.objects.at(-1)?.key ?? '') : '';
+		if (after || cursor.after || cursor.reset)
+			await writeRetentionCursor(this.bucket, paths.jobCaptureCleanupCursor, after, cursor);
 	}
 
 	/** Write-once captured outputs; returns the byte counts to stamp on the record. */
@@ -1230,22 +1347,22 @@ export class JobRunService {
 			for (const item of page.objects) {
 				const id = this.runIdFromIndex(jobPaths.runIndexPrefix, item.key);
 				if (!id) continue;
-				const key = jobPaths.run(id).record;
+				const files = jobPaths.run(id);
 				try {
-					const object = await this.bucket.get(key);
-					if (!object) {
+					const run = await this.loadRun(files.record);
+					if (!run) {
 						if (await this.bucket.head(paths.jobRunMarker(projectId, id))) continue;
+						await this.deleteUnpublishedCaptures(files);
 						await this.bucket.delete(paths.project(projectId).runIndex(id));
 						await this.bucket.delete(item.key);
 						continue;
 					}
-					const run = await this.readRunRecord(object, key);
 					if (await this.pruneRun(run, cutoff, jobPaths, item.key)) pruned++;
 				} catch (error) {
 					if (error instanceof Error && error.name === 'AbortError') throw error;
 					logOperationalError(
 						error instanceof StoredObjectError ? 'stored_object_skipped' : 'job_run_prune_failed',
-						{ operation: 'job.run.prune', object: key },
+						{ operation: 'job.run.prune', object: files.record },
 						error,
 					);
 				}
@@ -1297,7 +1414,9 @@ export class JobRunService {
 		)
 			return false;
 		if (await this.bucket.head(paths.jobRunMarker(run.project_id, run.run_id))) return false;
-		await deleteByPrefix(this.bucket, jobPaths.run(run.run_id).base);
+		const files = jobPaths.run(run.run_id);
+		// A partial delete must leave the run discoverable for the next sweep.
+		await deleteByPrefix(this.bucket, files.base, run.live ? [files.record] : []);
 		// Keep the job index until project cleanup succeeds so bounded pruning can retry.
 		await this.bucket.delete(paths.project(run.project_id).runIndex(run.run_id));
 		await this.bucket.delete(indexKey);
@@ -1310,6 +1429,7 @@ export class JobRunService {
 			.notebook(marker.notebook_id)
 			.job(marker.job_id)
 			.runIndex(marker.run_id);
+		await this.deleteUnpublishedCaptures(this.runPaths(marker));
 		await this.bucket.delete(paths.project(marker.project_id).runIndex(marker.run_id));
 		await this.bucket.delete(index);
 		await this.deleteMarker(marker);
@@ -1341,6 +1461,7 @@ export class JobRunService {
 				);
 			}
 		}
+		await this.sweepCaptureUploads();
 		return pruned;
 	}
 }

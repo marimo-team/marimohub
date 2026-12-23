@@ -138,6 +138,9 @@ s3-bucket/
 │   ├── reconcile/
 │   │   └── orphans/
 │   │       └── {sandbox-id}.json            ← first-seen marker for an undated orphan
+│   ├── job-capture-uploads/
+│   │   └── {upload-id}.json                 ← pending capture locator (no event data)
+│   ├── job-capture-cleanup-cursor.json       ← bounded cleanup scan (CAS)
 │   ├── job-runs/
 │   │   └── {project-id}/
 │   │       └── {run-id}.json                ← execution/finalization marker (deleted after finalization)
@@ -223,7 +226,9 @@ s3-bucket/
                 │           └── {run-id}/
                 │               ├── run.json     ← run record (CAS, JobRunService)
                 │               ├── output.html  ← write-once rendered output
-                │               └── logs.txt     ← write-once stdout+stderr (capped)
+                │               ├── logs.txt     ← write-once stdout+stderr (capped)
+                │               ├── snapshot.ndjson ← optional private final host state
+                │               └── events.ndjson   ← optional private ordered host events
                 └── versions/
                     └── {version-id}/
                         ├── version.json
@@ -1189,6 +1194,45 @@ a newer one, while API inputs accept only the kinds that replica knows.
 
 Deleting a job deletes its whole prefix (after cancelling active runs);
 deleting a notebook or project reclaims the subtree with everything else.
+
+#### Private live run captures
+
+After runner exit, `JobRunner` reads `__marimo__/.job_{snapshot,events}.ndjson`
+from the workdir (0600, 16 MiB each including line feeds). The recorder limits
+SSE frames to 8 MiB on the wire. Storage rejects decoded `event`, `id` and
+`data` fields whose combined UTF-8 size alone exceeds that limit.
+
+`JobRunService` writes each file once per attempt. Trust only files listed in
+terminal `run.json` under `capture.snapshot` or `capture.events` with matching
+byte counts. Either can be absent. Capture failures leave the outcome, HTML
+and logs intact. Both files can contain source and stay out of responses,
+user metadata, logs, follow pages and public links.
+
+Finalization removes unpublished files. Moves copy only published captures,
+preserving the original project ID in their summaries. Retention and hard
+deletion remove them with the run. A PUT can outlive deletion, so
+`JobRunService` first records its IDs and kind in `_system/job-capture-uploads/`.
+Maintenance checks up to 100 markers per pass, removes late unpublished bytes
+and retains unresolved markers while a write could still arrive.
+
+Read `marimohub.job-events.v1` as UTF-8 NDJSON with a final LF. Check the
+last line’s summary against kind, count, Hub run, job, notebook, attempt
+and nullable source version.
+
+- Follow `seq` from 1, preserving duplicates. `observed_at_ms` is wall time.
+  Joined SSE `data` can contain non-finite JSON tokens.
+- `reset` clears state. Initial `snapshot` and resumed `replay` end at `ready`.
+  A complete snapshot gives final state only. A complete trace requires one
+  uninterrupted connection through `ready` and a matching live host run
+  completion. Treat reconnects, `incomplete` and `truncated` as possible gaps.
+- Track executions for `host_run_id` in first-observed order. Replace outputs
+  by ID and drop them on `output.removed`. File references may be unavailable
+  after teardown.
+
+A synthetic two-cell failure produced a 2,178-byte snapshot and 2,926-byte
+trace. Median `JobRunner.execute` time was 0.42 ms without files and 0.53 ms
+with both (100 alternating samples per case after 20 warmups). The fake
+sandbox and in-memory bucket exclude Python recording and network costs.
 
 ### 4.14 Pretty app links
 
