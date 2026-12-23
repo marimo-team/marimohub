@@ -2313,7 +2313,11 @@ export function useDeleteJob(projectId: string, notebookId: string) {
 export type RunInputs = components['schemas']['JobRunTriggerBody'];
 export type RunHistory = ReturnType<typeof useJobRunsQuery>;
 
-export function useTriggerJobRun(projectId: string, notebookId: string) {
+export function useTriggerJobRun(
+	projectId: string,
+	notebookId: string,
+	opts?: { suppressErrorToast?: boolean },
+) {
 	return useApiMutation(
 		({ jobId, inputs, key }: { jobId: string; inputs?: RunInputs; key: string }) =>
 			apiData(
@@ -2326,7 +2330,7 @@ export function useTriggerJobRun(projectId: string, notebookId: string) {
 				}),
 			),
 		({ jobId }) => [jobKeys.runs(projectId, notebookId, jobId)],
-		{ suppressErrorToast: true },
+		opts,
 		{ retry: (count, error) => count === 0 && isApiErrorCode(error, 'NETWORK_ERROR') },
 	);
 }

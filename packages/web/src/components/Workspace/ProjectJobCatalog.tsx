@@ -112,7 +112,12 @@ function JobActions({ job, stale }: { job: Job; stale: boolean }) {
 					label={`Run ${label}`}
 					tooltip="Run now"
 					isDisabled={pending}
-					onPress={() => void perform(trigger.mutateAsync({ jobId: job.id }), 'Run queued')}
+					onPress={() =>
+						void perform(
+							trigger.mutateAsync({ jobId: job.id, key: crypto.randomUUID() }),
+							'Run queued',
+						)
+					}
 					className="max-md:size-10"
 				>
 					<Play className="size-4" />

@@ -478,7 +478,7 @@ describe('Project catalog', () => {
 	});
 
 	it('resumes a schedule, runs on demand and confirms deletion separately', async () => {
-		const { user, calls } = setup({
+		const { user, calls, fetch } = setup({
 			search: catalogSearch,
 			routes: {
 				[jobs]: page([{ ...job, enabled: false }]),
@@ -492,6 +492,8 @@ describe('Project catalog', () => {
 		expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ enabled: true });
 		await user.click(screen.getByRole('button', { name: 'Run Sales' }));
 		await screen.findByText('Run queued');
+		const init = fetch.mock.calls.find(([, o]) => o?.method === 'POST')![1];
+		expect(new Headers(init?.headers).get('idempotency-key')).toBeTruthy();
 		await chooseJobAction(user, 'Delete job');
 		const dialog = await screen.findByRole('dialog');
 		expect(dialog).toHaveTextContent('also deletes its run history');

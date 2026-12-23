@@ -126,7 +126,7 @@ function useJobsPageModel(project: ProjectDetail, notebookId: string) {
 		review.close();
 	const update = useUpdateJob(projectId, notebookId);
 	const remove = useDeleteJob(projectId, notebookId);
-	const trigger = useTriggerJobRun(projectId, notebookId);
+	const trigger = useTriggerJobRun(projectId, notebookId, { suppressErrorToast: true });
 	const submitting = useRef(false);
 	const uncertain = useRef<{ signature: string; key: string } | null>(null);
 	const openReview = (run?: JobRun) => {
