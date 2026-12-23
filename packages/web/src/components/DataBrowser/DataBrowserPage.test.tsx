@@ -242,7 +242,10 @@ describe('DataBrowserPage catalog', () => {
 		expect(screen.getByRole('button', { name: 'Query' })).toBeDisabled();
 		expect(screen.queryByRole('button', { name: 'Objects' })).not.toBeInTheDocument();
 		expect(screen.getByText('Run SQL unavailable.')).toBeInTheDocument();
-		expect(screen.getByText('Broker unavailable.')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Query' })).toHaveAccessibleDescription(
+			/Broker unavailable/,
+		);
+		expect(screen.getByText('Broker unavailable.')).toBeVisible();
 		expect(screen.getByRole('link', { name: 'Open integration settings' })).toHaveAttribute(
 			'href',
 			`/projects/${PID}/integrations?iid=${IID}`,

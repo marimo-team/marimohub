@@ -14,7 +14,7 @@ import {
 	useIntegrationDirty,
 } from './IntegrationEditorGuard';
 import { Suspense, useState } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { NotebookSnippet } from '@/components/DataBrowser/NotebookActions';
 import { DOCS_BASE } from '@/lib/links';
 import { supportsDataOperation as supports } from '@/lib/integrationBrowse';
@@ -149,6 +149,7 @@ function getKindPresentation(kind: IntegrationKind | undefined) {
 type View =
 	| { mode: 'list' }
 	| { mode: 'data'; path: string }
+	| { mode: 'closeTarget' }
 	| { mode: 'catalog' }
 	| { mode: 'copy' }
 	| { mode: 'create'; kind: IntegrationKind }
@@ -172,6 +173,7 @@ export function ProjectIntegrationsPanel({
 	modalEditor?: boolean;
 }) {
 	const [params] = useSearchParams();
+	const targetId = params.get('iid') || undefined;
 	const capabilities = useCapabilitiesQuery();
 	const user = useUserQuery();
 	const orgSettings = useDialogTarget<string>();
@@ -181,10 +183,11 @@ export function ProjectIntegrationsPanel({
 	return (
 		<IntegrationEditorGuard>
 			<IntegrationsContent
+				key={targetId}
 				scope={{ pid: project.id }}
 				canManage={canManageProject(project.your_role)}
 				modalEditor={modalEditor}
-				targetId={params.get('iid') ?? undefined}
+				targetId={targetId}
 				openOrg={user.data?.is_super_admin ? orgSettings.open : undefined}
 				dataAvailable={dataAvailable}
 			/>
@@ -244,6 +247,13 @@ interface IntegrationLinks {
 	openOrg?: (iid: string) => void;
 }
 
+function CloseIntegrationTarget() {
+	const { pathname, search, hash } = useLocation();
+	const params = new URLSearchParams(search);
+	params.delete('iid');
+	return <Navigate replace to={{ pathname, search: params.toString(), hash }} />;
+}
+
 function IntegrationsContent({
 	targetId,
 	openOrg,
@@ -265,10 +275,19 @@ function IntegrationsContent({
 	const kinds = kindsQuery.data;
 	const entries = entriesQuery.data;
 	if (view.mode === 'data') return <Navigate to={view.path} />;
+	if (view.mode === 'closeTarget') return <CloseIntegrationTarget />;
+
+	const target =
+		view.mode === 'list' && scope !== 'org' && targetId
+			? entries?.find((entry) => entry.id === targetId)
+			: undefined;
+	const linkedEditor = scope !== 'org' && view.mode === 'edit' && view.entry.id === targetId;
+	if (linkedEditor && !canManage) setView({ mode: 'list' });
 
 	const closeEditor = () => {
 		guard.reset();
-		setView({ mode: 'list' });
+		// Navigate after the dirty editor's route blocker has unmounted.
+		setView({ mode: linkedEditor || target ? 'closeTarget' : 'list' });
 	};
 	const title =
 		view.mode === 'catalog'
@@ -291,12 +310,10 @@ function IntegrationsContent({
 					className="flex w-fit items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					onClick={() =>
 						guard.requestLeave(() => {
-							guard.reset();
-							setView(
-								view.mode === 'create' || view.mode === 'copy'
-									? { mode: 'catalog' }
-									: { mode: 'list' },
-							);
+							if (view.mode === 'create' || view.mode === 'copy') {
+								guard.reset();
+								setView({ mode: 'catalog' });
+							} else closeEditor();
 						})
 					}
 				>
@@ -340,6 +357,12 @@ function IntegrationsContent({
 				)}
 			</div>
 		);
+	}
+
+	// Keep the opened entry even if a list refresh removes it while the form is dirty.
+	if (target?.scope === 'project' && canManage) {
+		setView({ mode: 'edit', entry: target });
+		return null;
 	}
 
 	const editing = view.mode === 'edit' ? view.entry : undefined;
@@ -386,6 +409,8 @@ function IntegrationsContent({
 				<ListView
 					key={targetId}
 					targetId={targetId}
+					readOnlyTarget={target}
+					onCloseTarget={closeEditor}
 					openOrg={openOrg}
 					dataAvailable={dataAvailable}
 					scope={scope}
@@ -553,6 +578,8 @@ function useToggleIntegration(scope: IntegrationsScope) {
 }
 
 function ListView({
+	readOnlyTarget,
+	onCloseTarget,
 	targetId,
 	openOrg,
 	dataAvailable,
@@ -567,6 +594,8 @@ function ListView({
 	entries: IntegrationEntry[];
 	kinds: IntegrationKind[];
 	canManage: boolean;
+	readOnlyTarget?: IntegrationEntry;
+	onCloseTarget: () => void;
 	onAdd: () => void;
 	onEdit: (entry: IntegrationEntry) => void;
 }) {
@@ -579,8 +608,22 @@ function ListView({
 	const isInherited = (entry: IntegrationEntry) => scope !== 'org' && entry.scope === 'org';
 	const canView = (entry: IntegrationEntry) =>
 		canManage && isInherited(entry) && hasInheritedSettings(entry);
-	const selected = entries.find((entry) => entry.id === settings.target && canView(entry));
+	const selected =
+		readOnlyTarget ?? entries.find((entry) => entry.id === settings.target && canView(entry));
 	const kindsByName = new Map(kinds.map((kind) => [kind.kind, kind]));
+	const showInheritedSettings = selected && canView(selected);
+	const openDataLink = (entry: IntegrationEntry) =>
+		scope !== 'org' &&
+		dataAvailable &&
+		canOpenInData(kindsByName.get(entry.kind), entry) && (
+			<Link
+				to={dataPath(scope.pid, entry.id)}
+				className={ROW_LINK_CLASS}
+				aria-label={`Open ${entry.name} in Data`}
+			>
+				Open in Data
+			</Link>
+		);
 	const validationResults = validateIntegrations(entries, kinds);
 	const visibleEntries = filterBySearch(entries, query, (entry) => {
 		const kind = kindsByName.get(entry.kind);
@@ -720,15 +763,7 @@ function ListView({
 											<span aria-hidden>·</span>
 											<span className="shrink-0 tabular-nums">v{entry.current_version}</span>
 										</span>
-										{scope !== 'org' && dataAvailable && canOpenInData(kind, entry) && (
-											<Link
-												to={dataPath(scope.pid, entry.id)}
-												className={ROW_LINK_CLASS}
-												aria-label={`Open ${entry.name} in Data`}
-											>
-												Open in Data
-											</Link>
-										)}
+										{openDataLink(entry)}
 										{dataAvailable === false && kind && <NotebookSetup entry={entry} kind={kind} />}
 										{isInherited(entry) &&
 											(openOrg ? (
@@ -785,8 +820,36 @@ function ListView({
 			)}
 
 			{scope !== 'org' && selected && (
-				<DialogModal isOpen onClose={settings.close} title={selected.name} width="xl">
-					<InheritedSettings pid={scope.pid} iid={selected.id} />
+				<DialogModal
+					isOpen
+					onClose={readOnlyTarget ? onCloseTarget : settings.close}
+					title={selected.name}
+					width={showInheritedSettings ? 'xl' : 'md'}
+				>
+					{showInheritedSettings ? (
+						<InheritedSettings pid={scope.pid} iid={selected.id} />
+					) : (
+						<div className="space-y-3 text-sm">
+							<p>
+								{kindsByName.get(selected.kind)?.title ?? selected.kind} ·{' '}
+								{isInherited(selected) ? 'Organization default' : 'Project integration'} · v
+								{selected.current_version}
+							</p>
+							<p>
+								{selected.shadowed
+									? 'A project integration overrides this shared integration.'
+									: selected.enabled
+										? 'Enabled'
+										: 'Disabled'}
+							</p>
+							<p className="text-muted-foreground">
+								{isInherited(selected)
+									? 'A super admin can change this integration in Org defaults.'
+									: 'Ask a project manager to change these settings.'}
+							</p>
+							{openDataLink(selected)}
+						</div>
+					)}
 				</DialogModal>
 			)}
 			{confirm.target && (

@@ -5,12 +5,29 @@ import { S3FilePicker } from './S3FilePicker';
 import { formatBytes } from '@/lib/formatBytes';
 import { canReadProjectSource, canManageProject } from '@/lib/roles';
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- output cannot contain this status's paragraphs */
-import { lazy, Suspense, useEffect, useEffectEvent, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
+import {
+	lazy,
+	Suspense,
+	useEffect,
+	useEffectEvent,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, Database, Folder, RefreshCw, Table2 } from 'lucide-react';
-import { Button, Chip, EmptyState, Page, Skeleton, TextField } from '@/components/ui';
+import {
+	ChevronDown,
+	ChevronRight,
+	Database,
+	Folder,
+	RefreshCw,
+	Settings,
+	Table2,
+} from 'lucide-react';
+import { Button, Chip, EmptyState, PageContainer, Skeleton, TextField } from '@/components/ui';
 import {
 	refreshBrowseQueries,
 	useBrowseCapabilityQuery,
@@ -23,6 +40,7 @@ import {
 	useProjectQuery,
 	useUserQuery,
 } from '@/api/hooks';
+import { PageTitle } from '@/components/ui/PageTitle';
 import { BRAND_ICONS } from '@/components/Project/brandIcons';
 import { NAMESPACE_JOINER as NS_JOIN, supportsTableBrowse } from '@/lib/integrationBrowse';
 import type { TableSelection } from '@/lib/integrationBrowse';
@@ -419,6 +437,7 @@ export default function DataBrowserPage() {
 		);
 	}
 
+	const sqlNotice = !isS3 && queryNotice;
 	const capabilityStatus = (
 		<LoadState
 			depth={0}
@@ -429,13 +448,13 @@ export default function DataBrowserPage() {
 		/>
 	);
 	return (
-		<Page
-			title="Data"
-			context={project.name}
-			width="full"
-			scroll="panels"
-			mobileActions="inline"
-			titleActions={
+		<PageContainer width="full" scroll="panels">
+			<PageTitle>{`Data · ${project.name}`}</PageTitle>
+			<p className="mb-1 truncate text-xs font-medium text-muted-foreground" title={project.name}>
+				{project.name}
+			</p>
+			<div className="mb-4 flex h-10 shrink-0 items-center gap-2 max-md:h-14">
+				<h1 className="text-xl font-semibold tracking-tight max-[360px]:sr-only">Data</h1>
 				<BrowseSurfaceSwitcher
 					tables={hasTableMetadata}
 					objects={!!selectedObjectCapability?.available}
@@ -444,12 +463,16 @@ export default function DataBrowserPage() {
 					canOpenQuery={canOpenQuery}
 					onSelect={selectSurface}
 				/>
-			}
-			actions={
-				<div className="flex items-center gap-3">
+				<div className="ml-auto flex shrink-0 items-center gap-3 max-sm:gap-0">
 					{canReadProjectSource(project.your_role) && !listError && (
-						<Link className="text-sm underline underline-offset-2" to={settingsPath}>
-							{selected ? 'Integration settings' : 'Integrations'}
+						<Link
+							className="flex items-center justify-center text-sm underline underline-offset-2 max-sm:size-11"
+							to={settingsPath}
+						>
+							<Settings className="size-4 sm:hidden" aria-hidden />
+							<span className="max-sm:sr-only">
+								{selected ? 'Integration settings' : 'Integrations'}
+							</span>
 						</Link>
 					)}
 					{available && (
@@ -459,10 +482,7 @@ export default function DataBrowserPage() {
 						</Button>
 					)}
 				</div>
-			}
-		>
-			{!isS3 && queryNotice}
-			{refreshError && capabilityStatus}
+			</div>
 			{listError ? (
 				<EmptyState
 					icon={<Database />}
@@ -492,52 +512,65 @@ export default function DataBrowserPage() {
 					}
 				/>
 			) : (
-				<div
-					className={cn(
-						'grid min-h-0 flex-1 gap-4 text-sm max-lg:grid-cols-1 max-lg:overflow-y-auto',
-						isS3
-							? 'lg:grid-cols-[clamp(12rem,18vw,16rem)_minmax(0,1fr)] max-lg:grid-rows-[auto_1fr] max-md:gap-2'
-							: 'lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]',
-					)}
-				>
+				<div className="grid min-h-0 flex-1 gap-4 text-sm max-lg:grid-cols-1 max-lg:grid-rows-[clamp(10rem,29svh,17rem)_1fr] max-lg:overflow-y-auto max-md:gap-2 lg:grid-cols-[clamp(18rem,24vw,24rem)_minmax(0,1fr)]">
 					<ConnectionList state={state} scope={scope} openSql={openSql} />
-					<div
-						className={cn(
-							'min-h-0 min-w-0',
-							selectedSurface === 'tables' &&
-								(selection || selected?.kind === 'google_sheets') &&
-								'overflow-y-auto rounded-xl border bg-card p-4',
-						)}
-					>
-						{state.waitingForCheck ? (
-							capabilityStatus
-						) : selected && selectedSurface === 'query' ? (
-							(queryFallback ?? (
-								<Suspense fallback={loadingPanel}>
-									<SqlWorkspace
-										key={JSON.stringify([scope, state.accessRefreshedAt])}
-										storageKey={storageKey}
-										revision={state.revision}
-										projectId={pid}
-										integrationId={selected.id}
-										integrationName={selected.name}
-										selection={hasTableMetadata ? selection : null}
-										s3={s3Query}
-										aiAvailable={
-											(hasTableMetadata || isS3) && capabilities?.data_browser?.ai_query === true
-										}
-										dialect={querySurface?.dialect === 'postgresql' ? 'postgresql' : 'duckdb'}
-									/>
-								</Suspense>
-							))
-						) : (
-							<ConnectionDetail key={user?.id} state={state} openSql={openSql} />
+					<div className="flex min-h-0 min-w-0 flex-col max-lg:min-h-80">
+						<div
+							className={cn(
+								'min-h-0 min-w-0 flex-1 overflow-auto',
+								selectedSurface === 'tables' &&
+									(selection || selected?.kind === 'google_sheets') &&
+									'rounded-xl border bg-card p-4',
+							)}
+						>
+							{state.waitingForCheck ? (
+								capabilityStatus
+							) : selected && selectedSurface === 'query' ? (
+								(queryFallback ?? (
+									<Suspense fallback={loadingPanel}>
+										<SqlWorkspace
+											key={JSON.stringify([scope, state.accessRefreshedAt])}
+											storageKey={storageKey}
+											revision={state.revision}
+											projectId={pid}
+											integrationId={selected.id}
+											integrationName={selected.name}
+											selection={hasTableMetadata ? selection : null}
+											s3={s3Query}
+											aiAvailable={
+												(hasTableMetadata || isS3) && capabilities?.data_browser?.ai_query === true
+											}
+											dialect={querySurface?.dialect === 'postgresql' ? 'postgresql' : 'duckdb'}
+										/>
+									</Suspense>
+								))
+							) : (
+								<ConnectionDetail key={user?.id} state={state} openSql={openSql} />
+							)}
+						</div>
+						{(refreshError || sqlNotice) && (
+							<div className="mt-2 max-h-[35vh] overflow-y-auto wrap-anywhere">
+								{refreshError && capabilityStatus}
+								{sqlNotice}
+							</div>
 						)}
 					</div>
 				</div>
 			)}
-		</Page>
+		</PageContainer>
 	);
+}
+
+function revealConnection(item: HTMLDivElement | null) {
+	if (!item) return;
+	const list = item.offsetParent;
+	if (!list) return;
+	// Collapsing the previous tree can move the new selection above the viewport.
+	const top = item.offsetTop;
+	const bottom = top + item.offsetHeight;
+	if (top < list.scrollTop) list.scrollTop = top;
+	else if (bottom > list.scrollTop + list.clientHeight)
+		list.scrollTop = Math.max(top, bottom - list.clientHeight);
 }
 
 function ConnectionList({
@@ -552,9 +585,16 @@ function ConnectionList({
 	const { iid, pid, query, selected, selectedObjectCapability, selectedSurface, selection } = state;
 	const showTableTree =
 		selected?.kind !== 'google_sheets' && state.hasTableMetadata && selectedSurface !== 'objects';
-	return (
-		<div className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-xl border bg-card p-3 max-lg:max-h-[50vh] max-md:p-1.5">
-			{showTableTree && selected && (
+	const showPicker = selectedSurface === 'query' && openSql && selectedObjectCapability?.available;
+	const activeHeading = useRef<HTMLDivElement>(null);
+	const hasControls = showTableTree || !!showPicker;
+	useLayoutEffect(() => {
+		revealConnection(activeHeading.current);
+	}, [iid, selected?.id, hasControls]);
+
+	const controls = selected && hasControls && (
+		<>
+			{showTableTree && (
 				<TableSearch
 					key={JSON.stringify([scope, state.revision, state.project.your_role, state.refreshing])}
 					pid={pid}
@@ -563,38 +603,50 @@ function ConnectionList({
 					query={query}
 					expanded={state.expandedNamespaces}
 					onChange={state.setQuery}
-					onSelect={(namespace, table) => state.selectTable(namespace, table, true)}
+					onSelect={(namespace, table) => {
+						revealConnection(activeHeading.current);
+						state.selectTable(namespace, table, true);
+					}}
 				/>
 			)}
-			<div className="min-h-0 flex-1 overflow-y-auto">
-				{selectedSurface === 'query' &&
-					openSql &&
-					selected &&
-					selectedObjectCapability?.available && (
-						<S3FilePicker
-							key={scope}
+			{showPicker && (
+				<S3FilePicker
+					key={scope}
+					projectId={pid}
+					integrationId={selected.id}
+					searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
+					onSelect={(file) => {
+						revealConnection(activeHeading.current);
+						openSql(file);
+					}}
+				/>
+			)}
+		</>
+	);
+	return (
+		<div className="min-h-0 overflow-hidden rounded-xl border bg-card p-3 max-md:p-1.5">
+			<div className="relative h-full overflow-y-auto [overflow-anchor:none]">
+				{state.dataIntegrations.map((entry) => {
+					const active = entry.id === iid;
+					return (
+						<IntegrationSection
+							key={entry.id}
 							projectId={pid}
-							integrationId={selected.id}
-							searchAvailable={selectedObjectCapability.search === 'bounded-key-name'}
-							onSelect={openSql}
-						/>
-					)}
-				{state.dataIntegrations.map((entry) => (
-					<IntegrationSection
-						key={entry.id}
-						projectId={pid}
-						entry={entry}
-						kind={state.kindsByName.get(entry.kind)}
-						active={entry.id === iid}
-						showTree={showTableTree}
-						query={query}
-						selection={entry.id === iid ? selection : null}
-						isExpanded={state.isExpanded}
-						toggleExpanded={state.toggleExpanded}
-						onActivate={() => state.selectIntegration(entry)}
-						onSelectTable={state.selectTable}
-					/>
-				))}
+							entry={entry}
+							kind={state.kindsByName.get(entry.kind)}
+							activeHeading={active ? activeHeading : undefined}
+							showTree={showTableTree}
+							query={query}
+							selection={active ? selection : null}
+							isExpanded={state.isExpanded}
+							toggleExpanded={state.toggleExpanded}
+							onActivate={() => state.selectIntegration(entry)}
+							onSelectTable={state.selectTable}
+						>
+							{active && controls}
+						</IntegrationSection>
+					);
+				})}
 			</div>
 		</div>
 	);
@@ -733,7 +785,7 @@ function BrowseSurfaceSwitcher({
 
 	return (
 		<div
-			className="flex w-fit rounded-md border border-input p-1"
+			className="flex min-w-0 overflow-x-auto rounded-md border border-input p-1"
 			role="group"
 			aria-label="Browse surface"
 		>
@@ -743,6 +795,7 @@ function BrowseSurfaceSwitcher({
 					<Button
 						key={surface}
 						size="sm"
+						className="max-sm:px-1.5"
 						aria-pressed={selected === surface}
 						variant={selected === surface ? 'primary' : 'ghost'}
 						onPress={() => onSelect(surface)}
@@ -872,44 +925,46 @@ function IntegrationSection({
 	projectId,
 	entry,
 	kind,
-	active,
+	activeHeading,
 	showTree,
+	children,
 	onActivate,
 	...handlers
 }: {
 	projectId: string;
 	entry: IntegrationEntry;
 	kind: IntegrationKind | undefined;
-	active: boolean;
+	activeHeading?: RefObject<HTMLDivElement | null>;
 	showTree: boolean;
+	children: ReactNode;
 	onActivate: () => void;
 } & TreeHandlers) {
 	const iconSlug = kind?.brand.icon;
-	const BrandIcon = iconSlug ? BRAND_ICONS[iconSlug] : undefined;
+	const Icon = (iconSlug && BRAND_ICONS[iconSlug]) || Database;
+	const active = !!activeHeading;
 
 	return (
 		<div>
-			<button
-				type="button"
-				data-testid="browse-integration"
-				aria-current={active}
-				onClick={onActivate}
-				className={cn(
-					'flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-					active && 'bg-primary/10',
-				)}
-			>
-				{BrandIcon ? (
-					<BrandIcon className="size-4 shrink-0" style={{ color: kind?.brand.color }} aria-hidden />
-				) : (
-					<Database className="size-4 shrink-0" style={{ color: kind?.brand.color }} aria-hidden />
-				)}
-				<span className="truncate font-medium">{entry.name}</span>
-				{entry.shadowed ? <Chip>Shadowed</Chip> : !entry.enabled ? <Chip>Disabled</Chip> : null}
-				<span className="ml-auto shrink-0 text-xs text-muted-foreground">
-					{kind?.title ?? entry.kind}
-				</span>
-			</button>
+			<div ref={activeHeading} className="flow-root">
+				<button
+					type="button"
+					data-testid="browse-integration"
+					aria-current={active}
+					onClick={onActivate}
+					className={cn(
+						'flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+						active && 'bg-primary/10',
+					)}
+				>
+					<Icon className="size-4 shrink-0" style={{ color: kind?.brand.color }} aria-hidden />
+					<span className="truncate font-medium">{entry.name}</span>
+					{entry.shadowed ? <Chip>Shadowed</Chip> : !entry.enabled ? <Chip>Disabled</Chip> : null}
+					<span className="ml-auto shrink-0 text-xs text-muted-foreground">
+						{kind?.title ?? entry.kind}
+					</span>
+				</button>
+				{children && <div className="my-2 flex flex-col gap-2">{children}</div>}
+			</div>
 			{active && showTree && (
 				<NamespaceLevel
 					projectId={projectId}
