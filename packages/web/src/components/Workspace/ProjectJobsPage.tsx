@@ -2,14 +2,12 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { BookOpen, CalendarClock, History, Plus } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { notebooksQueryOptions, useCapabilitiesQuery, useProjectQuery } from '@/api/hooks';
-import { useInvalidate } from '@/api/mutation';
-import { projectJobsKey } from '@/api/projectJobs';
-import { JobFormDialog } from '@/components/Jobs/JobFormDialog';
 import { Button, DialogModal, EmptyState, Page, SearchField } from '@/components/ui';
 import { PageFallback } from '@/components/ui/PageFallback';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import type { NotebookEntry } from '@/types';
 import { canEditProject } from '@/lib/roles';
+import { ProjectJobForm } from './ProjectJobForm';
 import { ProjectJobCatalog } from './ProjectJobCatalog';
 import { ProjectJobList, useJobSearch } from './ProjectJobList';
 import { ProjectRuns } from './ProjectRuns';
@@ -69,7 +67,6 @@ export function ProjectJobsPage() {
 
 function NewJob({ pid }: { pid: string }) {
 	const dialog = useDialogTarget<{ notebook?: NotebookEntry }>();
-	const invalidate = useInvalidate();
 	return (
 		<>
 			<Button variant="primary" onPress={() => dialog.open({})}>
@@ -77,13 +74,11 @@ function NewJob({ pid }: { pid: string }) {
 				New job
 			</Button>
 			{dialog.target?.notebook ? (
-				<JobFormDialog
-					isOpen
+				<ProjectJobForm
 					projectId={pid}
 					notebookId={dialog.target.notebook.id}
 					notebookTitle={dialog.target.notebook.title || dialog.target.notebook.id}
 					onClose={dialog.close}
-					onSaved={() => invalidate(projectJobsKey(pid))}
 				/>
 			) : (
 				dialog.isOpen && (

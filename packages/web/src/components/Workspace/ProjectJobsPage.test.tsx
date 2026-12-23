@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { projectJobsKey } from '@/api/projectJobs';
 import type { RouteHandler, StubRequest } from '@/test/apiStub';
 import { stubApi } from '@/test/apiStub';
 import { deferred } from '@/test/deferred';
@@ -141,7 +142,7 @@ function setup({
 		{ capabilities: { jobs: { available }, project_alerts: { available: true } } },
 	);
 	const user = setupUser();
-	renderWithClient(
+	const { client } = renderWithClient(
 		<>
 			<Navigation />
 			<Routes>
@@ -155,7 +156,7 @@ function setup({
 		</>,
 		{ route: `/projects/p/jobs${search}`, errorBoundary: true },
 	);
-	return { user, ...api };
+	return { user, client, ...api };
 }
 
 afterEach(() => {
@@ -340,7 +341,9 @@ describe('Project catalog', () => {
 		expect(screen.getByText('First notebook')).toBeVisible();
 		await user.click(retryButton);
 		await user.click(await screen.findByText('Second notebook'));
-		expect(within(await screen.findByRole('dialog')).getByText('Second notebook')).toBeVisible();
+		expect(
+			within(await screen.findByRole('dialog', { name: 'New job' })).getByText('Second notebook'),
+		).toBeVisible();
 		expect(await screen.findByRole('button', { name: 'Create job' })).toBeVisible();
 	});
 	it('searches notebooks by title and disambiguates identical titles by ID', async () => {
@@ -358,7 +361,7 @@ describe('Project catalog', () => {
 		await user.click(await screen.findByRole('button', { name: 'New job' }));
 		await user.type(screen.getByRole('searchbox'), 'Data');
 		await user.click(await screen.findByRole('button', { name: /Data.*two/ }));
-		await user.type(screen.getByLabelText('Name'), 'Report');
+		await user.type(await screen.findByLabelText('Name'), 'Report');
 		await user.click(screen.getByRole('button', { name: 'Create job' }));
 		await waitFor(() =>
 			expect(
@@ -408,7 +411,7 @@ describe('Project catalog', () => {
 			},
 		});
 		await chooseJobAction(user, 'Duplicate');
-		const dialog = within(await screen.findByRole('dialog'));
+		const dialog = within(await screen.findByRole('dialog', { name: 'New job' }));
 		expect(dialog.getByText('Report')).toBeVisible();
 		expect(dialog.getByLabelText('Name')).toHaveValue('Sales (copy)');
 		expect(dialog.getByLabelText('Parameters')).toHaveValue('region=west');
@@ -526,6 +529,96 @@ describe('Project catalog', () => {
 		await chooseJobAction(user, 'Edit');
 		expect(queries(calls, jobs)).toEqual([{ q: 'Sale' }, { q: 'Sale', cursor: 'next' }]);
 		expect(await screen.findByLabelText('Name')).toHaveValue('Sales');
+	});
+});
+
+describe('Catalog drafts during refresh', () => {
+	const first = { ...job, id: 'first', name: 'First job' };
+	const latest = page([{ ...first, name: 'Latest job' }], 'more');
+
+	async function refreshDraft(
+		action: 'Edit' | 'Duplicate',
+		response: ReturnType<typeof page<Job>> | Response = latest,
+	) {
+		let refreshed = false;
+		const context = setup({
+			search: catalogSearch,
+			routes: {
+				[jobs]: ({ url }) => {
+					if (refreshed) return response;
+					return url.searchParams.has('cursor') ? page([job]) : page([first], 'more');
+				},
+				[`PATCH ${endpoint}`]: () => jsonError('PRECONDITION_FAILED', 'Stale', 412),
+				[`POST ${notebookJobs}`]: { ...job, id: 'copy', name: 'Unsaved draft' },
+			},
+		});
+		const { user, client, calls } = context;
+		await user.click(await screen.findByRole('button', { name: 'Load more jobs' }));
+		await chooseJobAction(user, action);
+		const name = await screen.findByLabelText('Name');
+		await user.clear(name);
+		await user.type(name, 'Unsaved draft');
+		refreshed = true;
+		act(() => {
+			client.setQueriesData({ queryKey: projectJobsKey('p') }, (data) => data, {
+				updatedAt: Date.now() - 61_000,
+			});
+		});
+		window.dispatchEvent(new Event('visibilitychange'));
+		await waitFor(() => expect(queries(calls, jobs)).toEqual([{}, { cursor: 'more' }, {}]));
+		return context;
+	}
+
+	it.each([
+		['leaves the loaded pages', latest],
+		[
+			'returns with a newer revision',
+			page([{ ...job, name: 'Latest job', updated_at: '2026-02-01T00:00:00Z' }]),
+		],
+	] as const)(
+		'keeps an edit and submits the opening revision when the job %s',
+		async (_, response) => {
+			const { user, fetch } = await refreshDraft('Edit', response);
+			await screen.findByText('Latest job');
+			expect(screen.getByLabelText('Name')).toHaveValue('Unsaved draft');
+			await user.click(screen.getByRole('button', { name: 'Save' }));
+			await screen.findByRole('button', { name: 'Reload saved job' });
+			expect(screen.getByLabelText('Name')).toHaveValue('Unsaved draft');
+			const patch = fetch.mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1];
+			expect(new Headers(patch?.headers).get('if-match')).toBe(job.updated_at);
+		},
+	);
+
+	it('creates the duplicate after its second-page row unmounts', async () => {
+		const { user, calls } = await refreshDraft('Duplicate');
+		await screen.findByText('Latest job');
+		expect(screen.getByLabelText('Name')).toHaveValue('Unsaved draft');
+		await user.click(screen.getByRole('button', { name: 'Create job' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(
+			calls.find((c) => c.url.pathname === notebookJobs && c.method === 'POST')?.body,
+		).toMatchObject({
+			name: 'Unsaved draft',
+			enabled: false,
+			consumer_history: 'private',
+		});
+	});
+
+	it.each([
+		['Edit', 'manage is denied', page([{ ...job, actions: { manage: false, trigger: true } }])],
+		['Duplicate', 'grants are missing', page([{ ...job, actions: undefined }])],
+		['Edit', 'catalog access is revoked', jsonError('FORBIDDEN', 'Access revoked', 403)],
+		['Duplicate', 'the job disappears from the complete catalog', page([first])],
+	] as const)('closes %s when %s', async (action, _, response) => {
+		const { calls } = await refreshDraft(action, response);
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(calls.some((c) => c.method === 'PATCH' || c.url.pathname === notebookJobs)).toBe(false);
+	});
+
+	it('keeps a draft on a transient catalog error', async () => {
+		await refreshDraft('Duplicate', jsonError('UNAVAILABLE', 'Unavailable', 503));
+		await screen.findByText('Could not load jobs.');
+		expect(screen.getByLabelText('Name')).toHaveValue('Unsaved draft');
 	});
 });
 
