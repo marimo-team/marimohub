@@ -33,9 +33,10 @@ GET /runs?tag_key=app&tag_value=calibration-runner&status=active&triggered_by_me
 `notebook_id`, a case-insensitive job name substring (`q`), or both.
 Identify jobs by `notebook_id` and `id`. Use `updated_at` for conditional edits.
 
-`limit` counts scanned entries (default 100, maximum 500). Empty and
-inaccessible notebooks each cost one entry. Filtering by an inaccessible
-or nonexistent notebook returns an empty page with no cursor.
+`limit` counts scanned entries (default 100, maximum 500). With
+`notebook_id`, only that notebook's jobs count toward the limit. An
+inaccessible or nonexistent notebook returns an empty page with no cursor.
+Without `notebook_id`, each empty or inaccessible notebook costs one entry.
 
 Pass `next_cursor` as `cursor` with the same filters until it is null, even
 after an empty page. Pages preserve catalog order, recheck access and skip
