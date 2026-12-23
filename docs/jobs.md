@@ -157,11 +157,31 @@ first, **Reload saved job** replaces your draft with their version.
   duration), attributed to the manual triggerer or to `system` for scheduled
   runs.
 
+## Run once and review attempts
+
+On the notebook's **Jobs** page, **Run now** uses saved defaults. Its arrow
+opens **Run with inputs**. Enter one unique `key=value` per line to replace
+defaults for this run only. Leave the field blank to send no parameters, or
+select **Use current defaults at submission** to pick up changes. Tags accept
+a JSON object of strings. Add initial [metadata](#run-metadata) under **Advanced**.
+Keep secrets out of these fields.
+
+Select an attempt to get its permalink. **Queue to start** includes retry delays
+and ends when sandbox provisioning starts. **Elapsed including provisioning**
+measures time from that point. The API does not report execution time separately.
+Retry links depend on access, retention and loaded history.
+
+- **Compare** suggests a previous success. Load older attempts for more choices.
+  With source access, you can open listed versions. They may omit workspace files.
+- **Run again** uses the latest saved source and job settings. You can edit prior
+  parameters and copy tags. Computed metadata stays with the original run.
+- **Request stop** gives a running notebook [time to respond](#cooperative-stop).
+  **Cancel immediately** skips that grace period. Results may be lost.
+
 ## Follow a run while it executes
 
-With `MARIMOHUB_JOBS_LIVE_RUNS=on`, a `running` run on the **Jobs** page shows
-each cell's output as the cell finishes. When the run ends, the page shows the
-stored output.
+With `MARIMOHUB_JOBS_LIVE_RUNS=on`, authorized editors can open **Output**
+to see cells finish. The tab switches to stored output when available.
 
 The run executes under a marimo server on the sandbox's loopback interface. The
 notebook still runs once, reads its parameters from `mo.cli_args()`, and stores
@@ -285,6 +305,7 @@ for the intended notebooks before using this configuration in production.
 | Stop a run                        | Own runs, with current access     | Yes                          |
 | Read raw logs                     | No                                | Yes                          |
 
+The table describes API access. The notebook Jobs page reserves output and live views for editors.
 All access requires current project and notebook authorization.
 Raw logs can contain environment values and tracebacks.
 

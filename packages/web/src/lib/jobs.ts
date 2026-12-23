@@ -62,7 +62,6 @@ export const RUN_STATUS_LABELS: Record<JobRunStatus, string> = {
 	unknown: 'Unknown',
 };
 
-/** Tailwind classes for the status chip: a live run pulses, an outcome is colored. */
 export function runStatusClasses(status: JobRunStatus): string {
 	switch (status) {
 		case 'succeeded':
@@ -81,18 +80,23 @@ export function runStatusClasses(status: JobRunStatus): string {
 	}
 }
 
-/** "Every day at 06:00 (Europe/Berlin)"-style summary is out of scope; show the cron verbatim. */
 export function describeSchedule(job: { schedule?: { cron: string; timezone: string } }): string {
 	if (!job.schedule) return 'Manual only';
 	return `${job.schedule.cron} · ${job.schedule.timezone}`;
 }
 
+export function hasLiveDuration(run: { status?: JobRunStatus }) {
+	return run.status === 'running' || run.status === 'provisioning';
+}
+
 export function runDurationMs(
-	run: Pick<JobRun, 'started_at' | 'finished_at'>,
+	run: Pick<JobRun, 'started_at' | 'finished_at'> & { status?: JobRunStatus },
 	now: number,
 ): number | null {
-	if (!run.started_at) return null;
+	if (!run.started_at || (!run.finished_at && run.status !== undefined && !hasLiveDuration(run)))
+		return null;
 	const end = run.finished_at ? Date.parse(run.finished_at) : now;
 	const start = Date.parse(run.started_at);
+	if (run.finished_at && end < start) return null;
 	return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : null;
 }
