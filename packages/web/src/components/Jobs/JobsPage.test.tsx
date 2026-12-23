@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
-import { projectKeys } from '@/api/queryKeys';
+import { jobKeys, projectKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
-import { Route, Routes, useLocation } from 'react-router-dom';
+import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { JobsPage } from './JobsPage';
 import type { Job, JobRun } from '@/types';
-import { jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
+import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
 
 const PID = 'proj-x';
 const NID = 'nb-1';
 
 function job(overrides: Partial<Job> = {}): Job {
 	return {
+		actions: { trigger: true, manage: true },
 		id: 'job-1',
 		notebook_id: NID,
 		project_id: PID,
@@ -28,6 +29,14 @@ function job(overrides: Partial<Job> = {}): Job {
 
 function run(overrides: Partial<JobRun> = {}): JobRun {
 	return {
+		actions: {
+			trigger: true,
+			manage: true,
+			stop: true,
+			follow: true,
+			inspect_output: true,
+			read_logs: true,
+		},
 		run_id: 'run_01',
 		job_id: 'job-1',
 		notebook_id: NID,
@@ -57,7 +66,8 @@ const runningRun = (overrides: Partial<JobRun> = {}) =>
 	});
 
 interface World {
-	role?: 'viewer' | 'editor';
+	role?: 'viewer' | 'editor' | 'app-user';
+	versionsDenied?: boolean;
 	jobs?: Job[];
 	runs?: JobRun[];
 	olderRuns?: JobRun[];
@@ -66,14 +76,17 @@ interface World {
 	logs?: string | null;
 	htmlFailures?: number;
 	logsFailures?: number;
-	/** Fail the job list request. */
 	jobsError?: boolean;
-	/** The deployment has `MARIMOHUB_JOBS=off`. */
+	jobsGate?: Promise<void>;
+	historyDenied?: boolean;
+	runError?: 429 | 503;
+	stopError?: Response;
 	jobsOff?: boolean;
 	jobsCapabilityMissing?: boolean;
-	/** Reject manual triggers with this envelope. */
 	triggerError?: Response;
 	triggerGate?: Promise<void>;
+	lostResponse?: 'network' | 'malformed';
+	forbiddenRun?: string;
 	/**
 	 * Live views a running run returns, in order: null means its server is not answering yet,
 	 * and an Error fails the request.
@@ -82,13 +95,20 @@ interface World {
 }
 
 function makeFetch(world: World = {}) {
+	installMatchMedia();
 	const jobs = world.jobs ?? [job()];
 	const runs = world.runs ?? [run()];
 	const olderRuns = world.olderRuns ?? [];
-	let olderRunFailures = world.olderRunFailures ?? 0;
+
 	let htmlFailures = world.htmlFailures ?? 0;
 	let logsFailures = world.logsFailures ?? 0;
-	const calls: { url: string; method: string; body?: unknown; ifMatch?: string }[] = [];
+	const calls: {
+		url: string;
+		method: string;
+		body?: unknown;
+		key?: string | null;
+		ifMatch?: string;
+	}[] = [];
 	const impl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = String(input);
 		const method = init?.method ?? 'GET';
@@ -97,6 +117,7 @@ function makeFetch(world: World = {}) {
 			url,
 			method,
 			body: init?.body ? JSON.parse(String(init.body)) : undefined,
+			key: new Headers(init?.headers).get('idempotency-key'),
 			ifMatch,
 		});
 
@@ -142,6 +163,11 @@ function makeFetch(world: World = {}) {
 		}
 		if (url.includes('/users'))
 			return jsonOk({ 'u-1': { id: 'u-1', email: 'ana@x.io', name: 'Ana' } });
+		if (url.endsWith('/api/v1/me')) return jsonOk({ id: 'u-1' });
+		if (url.endsWith('/versions'))
+			return world.versionsDenied
+				? jsonError('FORBIDDEN', 'No source', 403)
+				: jsonOk({ items: [{ version_id: 'ver-1' }] });
 		if (url.endsWith('/html')) {
 			if (htmlFailures > 0) {
 				htmlFailures -= 1;
@@ -162,6 +188,7 @@ function makeFetch(world: World = {}) {
 		}
 		if (method === 'POST' && url.endsWith('/runs')) {
 			await world.triggerGate;
+			if (world.lostResponse && runs[0]?.run_id === 'run_02') return jsonOk(runs[0]);
 			if (world.triggerError) return world.triggerError;
 			const queued = run({
 				run_id: 'run_02',
@@ -175,6 +202,9 @@ function makeFetch(world: World = {}) {
 				scheduled_for: undefined,
 			});
 			runs.unshift(queued);
+			if (world.lostResponse === 'malformed')
+				return Response.json({ accepted: true }, { status: 201 });
+			if (world.lostResponse) throw new TypeError('Response lost');
 			return jsonOk(queued, { status: 201 });
 		}
 		if (method === 'POST' && url.endsWith('/follow')) {
@@ -185,8 +215,18 @@ function makeFetch(world: World = {}) {
 				: jsonOk({ html: view, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
 		}
 		if (method === 'POST' && url.endsWith('/cancel')) {
+			if (world.stopError) return world.stopError;
 			const target = runs.find((r) => url.includes(r.run_id));
-			if (target) target.status = 'cancelled';
+			if (target?.status === 'running') {
+				if (init?.body) {
+					if (target.actions) target.actions.stop = false;
+					target.stop_request = {
+						requested_by: 'u-1',
+						requested_at: '2026-09-02T04:01:00Z',
+						deadline_at: '2026-09-02T04:01:30Z',
+					};
+				} else target.status = 'cancelled';
+			}
 			return jsonOk(target);
 		}
 		if (url.endsWith('/preview-schedule'))
@@ -209,18 +249,25 @@ function makeFetch(world: World = {}) {
 		}
 		const runDetail = /\/jobs\/[^/]+\/runs\/([^/?]+)$/.exec(url);
 		if (method === 'GET' && runDetail) {
+			if (world.runError === 429) return jsonError('RESOURCE_EXHAUSTED', 'Rate limited', 429);
+			if (world.runError === 503) return jsonError('UNAVAILABLE', 'Try again', 503);
+			if (world.forbiddenRun === runDetail[1]) return jsonError('FORBIDDEN', 'Access denied', 403);
 			const found = [...runs, ...olderRuns].find((item) => item.run_id === runDetail[1]);
 			return found ? jsonOk(found) : jsonError('NOT_FOUND', 'Run not found', 404);
 		}
 		if (/\/jobs\/[^/]+\/runs(\?.*)?$/.test(url)) {
+			if (world.historyDenied) return jsonError('FORBIDDEN', 'No access', 403);
 			const cursor = new URL(url, 'http://local').searchParams.get('cursor');
-			if (cursor && olderRunFailures-- > 0)
+			if (cursor && world.olderRunFailures) {
+				world.olderRunFailures -= 1;
 				return jsonError('UNAVAILABLE', 'History unavailable', 503);
+			}
 			return cursor
 				? jsonOk({ items: olderRuns, next_cursor: null })
 				: jsonOk({ items: runs, next_cursor: olderRuns.length > 0 ? 'older' : null });
 		}
 		if (new URL(url, 'http://local').pathname.endsWith(`/notebooks/${NID}/jobs`)) {
+			await world.jobsGate;
 			if (world.jobsError) return jsonError('INTERNAL_ERROR', 'boom', 500);
 			return jsonOk({ items: jobs, next_cursor: null });
 		}
@@ -229,6 +276,16 @@ function makeFetch(world: World = {}) {
 	vi.stubGlobal('fetch', impl);
 	return { impl, calls, jobs, runs };
 }
+
+async function openOutput() {
+	await setupUser().click(await screen.findByRole('tab', { name: 'Output' }));
+}
+
+const selected = '?job=job-1&run=run_01';
+const triggerCalls = (world: ReturnType<typeof makeFetch>) =>
+	world.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/runs'));
+
+const liveSelection = '?job=job-1&run=run_live';
 
 function LocationSearch() {
 	return <output aria-label="Current search">{useLocation().search}</output>;
@@ -317,6 +374,7 @@ describe('JobsPage', () => {
 
 		const row = (await screen.findAllByTestId('run-row'))[0];
 		await user.click(within(row).getByRole('button'));
+		await openOutput();
 		await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
 		const iframe = container.querySelector('iframe')!;
 		expect(iframe.getAttribute('srcdoc')).toContain('rendered');
@@ -352,7 +410,7 @@ describe('JobsPage', () => {
 	it('shows logs to editors on the Logs tab', async () => {
 		makeFetch({ logs: 'Traceback: boom' });
 		const user = setupUser();
-		renderPage('?job=job-1&run=run_01');
+		renderPage(selected);
 
 		await user.click(await screen.findByRole('tab', { name: 'Logs' }));
 		expect(await screen.findByText('Traceback: boom')).toBeInTheDocument();
@@ -366,21 +424,24 @@ describe('JobsPage', () => {
 		};
 		makeFetch(world);
 		const user = setupUser();
-		const { client } = renderPage('?job=job-1&run=run_01');
+		const { client } = renderPage(selected);
 		await user.click(await screen.findByRole('tab', { name: 'Logs' }));
 		await screen.findByText('Private traceback');
 
 		world.role = 'viewer';
 		await act(async () => client.refetchQueries({ queryKey: projectKeys.detail(PID) }));
-		await waitFor(() => expect(screen.getByRole('tab', { name: 'Logs' })).toBeDisabled());
+		await waitFor(() => expect(screen.queryByRole('tab', { name: 'Logs' })).toBeNull());
 		expect(screen.queryByText('Private traceback')).toBeNull();
-		expect(screen.getByRole('tab', { name: 'Output' })).toHaveAttribute('aria-selected', 'true');
+		expect(await screen.findByRole('tab', { name: 'Overview' })).toHaveAttribute(
+			'aria-selected',
+			'true',
+		);
 	});
 
 	it('shows an empty state when a run has no logs', async () => {
 		makeFetch({ logs: ' \n' });
 		const user = setupUser();
-		renderPage('?job=job-1&run=run_01');
+		renderPage(selected);
 
 		await user.click(await screen.findByRole('tab', { name: 'Logs' }));
 		expect(await screen.findByText('No logs were captured for this run.')).toHaveClass('italic');
@@ -389,8 +450,9 @@ describe('JobsPage', () => {
 	it('associates artifact tabs with their panel and supports arrow-key navigation', async () => {
 		makeFetch();
 		const user = setupUser();
-		renderPage('?job=job-1&run=run_01');
+		renderPage(selected);
 
+		await openOutput();
 		const outputTab = await screen.findByRole('tab', { name: 'Output' });
 		const logsTab = screen.getByRole('tab', { name: 'Logs' });
 		const panel = screen.getByRole('tabpanel');
@@ -408,8 +470,9 @@ describe('JobsPage', () => {
 	it('shows an output request error and retries it', async () => {
 		makeFetch({ htmlFailures: 1 });
 		const user = setupUser();
-		const { container } = renderPage('?job=job-1&run=run_01');
+		const { container } = renderPage(selected);
 
+		await openOutput();
 		expect(await screen.findByText('Failed to load run output.')).toBeInTheDocument();
 		await user.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
@@ -418,7 +481,7 @@ describe('JobsPage', () => {
 	it('shows a logs request error and retries it', async () => {
 		makeFetch({ logsFailures: 1, logs: 'retried logs' });
 		const user = setupUser();
-		renderPage('?job=job-1&run=run_01');
+		renderPage(selected);
 
 		await user.click(await screen.findByRole('tab', { name: 'Logs' }));
 		expect(await screen.findByText('Failed to load run logs.')).toBeInTheDocument();
@@ -426,14 +489,16 @@ describe('JobsPage', () => {
 		expect(await screen.findByText('retried logs')).toBeInTheDocument();
 	});
 
-	it('hides mutations from viewers and disables the logs tab', async () => {
+	it('hides mutations from viewers and hides protected tabs', async () => {
 		makeFetch({ role: 'viewer' });
-		renderPage('?job=job-1&run=run_01');
+		renderPage(selected);
 
 		await screen.findByRole('heading', { name: 'Nightly refresh' });
 		expect(screen.queryByRole('button', { name: /New job/ })).not.toBeInTheDocument();
 		expect(screen.queryByRole('button', { name: /Run now/ })).not.toBeInTheDocument();
-		expect(await screen.findByRole('tab', { name: 'Logs' })).toBeDisabled();
+		await screen.findByRole('tab', { name: 'Overview' });
+		expect(screen.queryByRole('tab', { name: 'Logs' })).toBeNull();
+		expect(screen.queryByRole('tab', { name: 'Output' })).toBeNull();
 	});
 
 	it('runs a job now and selects the queued run', async () => {
@@ -491,12 +556,10 @@ describe('JobsPage', () => {
 		const user = setupUser();
 		renderPage('?job=job-1&run=run_09');
 
-		await user.click(await screen.findByRole('button', { name: /Cancel run/ }));
+		await user.click(await screen.findByRole('button', { name: /Cancel immediately/ }));
 		const dialog = await screen.findByRole('dialog');
-		expect(
-			within(dialog).getByText(/Any output captured before cancellation remains available/),
-		).toBeInTheDocument();
-		await user.click(within(dialog).getByRole('button', { name: 'Cancel run' }));
+		expect(within(dialog).getByText(/Results may be lost/)).toBeInTheDocument();
+		await user.click(within(dialog).getByRole('button', { name: 'Cancel immediately' }));
 		await waitFor(() =>
 			expect(
 				world.calls.some((c) => c.method === 'POST' && c.url.endsWith('/runs/run_09/cancel')),
@@ -512,6 +575,7 @@ describe('JobsPage', () => {
 		expect(await screen.findByText('No jobs yet')).toBeInTheDocument();
 		await user.click(screen.getByRole('button', { name: /New job/ }));
 		const dialog = await screen.findByRole('dialog');
+		expect(within(dialog).getByText('Forecast')).toBeVisible();
 		await user.type(within(dialog).getByLabelText('Name'), 'Weekly report');
 		await user.selectOptions(within(dialog).getByLabelText('Schedule'), 'custom');
 		const cron = within(dialog).getByLabelText(/Cron/);
@@ -536,6 +600,39 @@ describe('JobsPage', () => {
 			});
 		});
 		expect(await screen.findByRole('heading', { name: 'Weekly report' })).toBeInTheDocument();
+	});
+
+	it('keeps saved schedule defaults separate from one-off inputs', async () => {
+		const world = makeFetch();
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Edit' }));
+		const edit = within(await screen.findByRole('dialog'));
+		expect(edit.getByText('Forecast')).toBeVisible();
+		expect(edit.getByLabelText('Schedule')).toHaveValue('daily');
+		await user.type(edit.getByLabelText('Parameters'), 'region=" eu "');
+		await waitFor(() =>
+			expect(world.calls.find((c) => c.url.endsWith('/preview-schedule'))?.body).toEqual(
+				world.jobs[0].schedule,
+			),
+		);
+		await user.click(edit.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+		await user.click(screen.getByRole('button', { name: 'Run with inputs' }));
+		const review = within(await screen.findByRole('dialog'));
+		const parameters = review.getByLabelText('Parameters');
+		await waitFor(() => expect(parameters).toHaveValue('region=" eu "'));
+		expect(review.queryByLabelText('Schedule')).toBeNull();
+		await user.clear(parameters);
+		await user.type(parameters, 'region=us');
+		await user.click(review.getByRole('button', { name: 'Queue run' }));
+		await screen.findByRole('region', { name: 'Run run_02' });
+		expect(triggerCalls(world)[0].body).toEqual({ parameters: { region: 'us' } });
+		expect(world.calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([
+			{ parameters: { region: ' eu ' } },
+		]);
+		expect(world.jobs[0].schedule).toEqual({ cron: '0 6 * * *', timezone: 'Europe/Berlin' });
 	});
 
 	it('edits a job, clearing sections the form leaves empty', async () => {
@@ -586,10 +683,11 @@ describe('JobsPage', () => {
 		expect(await screen.findByText('Failed to load jobs.')).toBeInTheDocument();
 	});
 
-	it('falls back to the first job when the linked job no longer exists', async () => {
+	it('does not switch to another job when a linked job is gone', async () => {
 		makeFetch();
-		renderPage('?job=job-gone');
-		expect(await screen.findByRole('heading', { name: 'Nightly refresh' })).toBeInTheDocument();
+		renderPage('?job=job-gone&run=run_01');
+		expect(await screen.findByText(/This job is unavailable/)).toBeVisible();
+		expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
 	});
 
 	it('shows a failed run’s sanitized error and its missing output', async () => {
@@ -608,6 +706,7 @@ describe('JobsPage', () => {
 		renderPage('?job=job-1&run=run_bad');
 		expect(await screen.findByText('NOTEBOOK_FAILED')).toBeInTheDocument();
 		expect(screen.getByText(/One or more cells failed/)).toBeInTheDocument();
+		await openOutput();
 		expect(await screen.findByText('This run produced no output.')).toBeInTheDocument();
 		expect(screen.getByText('Exit 1')).toBeInTheDocument();
 	});
@@ -616,7 +715,7 @@ describe('JobsPage', () => {
 		const world = makeFetch({
 			runs: [runningRun()],
 		});
-		renderPage('?job=job-1&run=run_live');
+		renderPage(liveSelection);
 		expect(await screen.findByText(/running in its own sandbox/)).toBeInTheDocument();
 		expect(world.calls.some((c) => c.url.endsWith('/html'))).toBe(false);
 	});
@@ -626,7 +725,8 @@ describe('JobsPage', () => {
 			follow: [null, '<html><body>live view</body></html>'],
 			runs: [runningRun({ live: true })],
 		});
-		const { container } = renderPage('?job=job-1&run=run_live');
+		const { container } = renderPage(liveSelection);
+		await openOutput();
 
 		expect(await screen.findByText(/A live view appears/)).toBeInTheDocument();
 		await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull(), {
@@ -644,7 +744,8 @@ describe('JobsPage', () => {
 			follow: [new Error('sandbox unreachable'), '<html><body>recovered view</body></html>'],
 			runs: [runningRun({ live: true })],
 		});
-		const { container } = renderPage('?job=job-1&run=run_live');
+		const { container } = renderPage(liveSelection);
+		await openOutput();
 
 		expect(await screen.findByText(/A live view appears/)).toBeInTheDocument();
 		await waitFor(() => expect(world.calls.some((c) => c.url.endsWith('/follow'))).toBe(true));
@@ -661,7 +762,8 @@ describe('JobsPage', () => {
 	it('replaces the live view with the stored output when the run finishes', async () => {
 		const live = runningRun({ live: true });
 		const world = makeFetch({ follow: ['<html><body>live view</body></html>'], runs: [live] });
-		const { container } = renderPage('?job=job-1&run=run_live');
+		const { container } = renderPage(liveSelection);
+		await openOutput();
 		await waitFor(() =>
 			expect(container.querySelector('iframe')?.getAttribute('srcdoc')).toContain('live view'),
 		);
@@ -686,9 +788,9 @@ describe('JobsPage', () => {
 		const world = makeFetch({
 			runs: [runningRun()],
 		});
-		renderPage('?job=job-1&run=run_live');
+		renderPage(liveSelection);
 
-		expect(await screen.findByText(/output appears when it finishes/)).toBeInTheDocument();
+		expect(await screen.findByText(/running in its own sandbox/)).toBeInTheDocument();
 		expect(world.calls.some((c) => c.url.endsWith('/follow'))).toBe(false);
 	});
 
@@ -709,7 +811,7 @@ describe('JobsPage', () => {
 		expect(
 			await screen.findByText(/status this version of marimohub does not recognize/),
 		).toBeInTheDocument();
-		expect(screen.queryByRole('button', { name: /Cancel run/ })).not.toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: /Cancel immediately/ })).not.toBeInTheDocument();
 		expect(world.calls.some((call) => call.url.endsWith('/html'))).toBe(false);
 	});
 
@@ -717,7 +819,7 @@ describe('JobsPage', () => {
 		makeFetch({
 			runs: [run({ trigger: 'unknown', triggered_by: 'u-1' })],
 		});
-		renderPage('?job=job-1&run=run_01');
+		renderPage(selected);
 
 		expect(await screen.findByText('Run trigger not recognized')).toBeInTheDocument();
 		expect(screen.queryByText(/Run manually/)).not.toBeInTheDocument();
@@ -754,9 +856,9 @@ describe('JobsPage', () => {
 		makeFetch({
 			runs: [run({ image: 'ghcr.io/org/gpu:1', compute_profile: 'large' })],
 		});
-		renderPage('?job=job-1&run=run_01');
-		expect(await screen.findByText('Compute large')).toBeInTheDocument();
-		expect(screen.getByTitle('ghcr.io/org/gpu:1')).toHaveTextContent('Image ghcr.io/org/gpu:1');
+		renderPage(selected);
+		expect(await screen.findByText('large')).toBeInTheDocument();
+		expect(screen.getByText('ghcr.io/org/gpu:1')).toBeVisible();
 	});
 });
 
@@ -772,4 +874,720 @@ it('keeps loaded runs visible when older history fails and allows a retry', asyn
 	await waitFor(() => expect(screen.getAllByTestId('run-row')).toHaveLength(2));
 	expect(screen.queryByText('Failed to load runs.')).not.toBeInTheDocument();
 	expect(world.calls.filter((call) => call.url.includes('cursor=older'))).toHaveLength(2);
+});
+
+it('keeps one intent through duplicate clicks and a lost response', async () => {
+	const gate = deferred();
+	const world = makeFetch({ triggerGate: gate.promise, lostResponse: 'network' });
+	const user = setupUser();
+	renderPage();
+	await user.dblClick(await screen.findByRole('button', { name: 'Run now' }));
+	expect(triggerCalls(world)).toHaveLength(1);
+	gate.resolve();
+	await screen.findByRole('region', { name: 'Run run_02' });
+	const requests = triggerCalls(world);
+	expect(requests).toHaveLength(2);
+	expect(requests[0].key).toBeTruthy();
+	expect(requests[0].key).toEqual(requests[1].key);
+	expect(requests[0].body).toBeUndefined();
+	expect(world.runs).toHaveLength(2);
+});
+
+it('reviews completed inputs against changed defaults and source without copying computed fields', async () => {
+	const world = makeFetch({
+		jobs: [job({ parameters: { region: 'eu' } })],
+		runs: [
+			run({
+				parameters: { region: 'us' },
+				tags: { batch: 'old' },
+				metadata: { result: 12 },
+				triggered_by: 'previous',
+				attempt: 2,
+				retry_of: 'gone',
+				source_version_id: 'ver-old',
+			}),
+		],
+	});
+	const user = setupUser();
+	renderPage(selected);
+	await user.click(await screen.findByRole('button', { name: 'Run again' }));
+	const dialog = within(await screen.findByRole('dialog'));
+	expect(dialog.getByText('region=eu')).toBeVisible();
+	expect(dialog.getByText(/Previous version/)).toHaveTextContent('ver-old');
+	expect(dialog.getByText(/Previous version/)).toHaveTextContent('ver-1');
+	expect(dialog.getByLabelText('Parameters')).toHaveValue('region=us');
+	expect(dialog.getByLabelText(/Tags/)).toHaveValue('');
+	await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+	await screen.findByRole('region', { name: 'Run run_02' });
+	expect(triggerCalls(world)[0].body).toEqual({ parameters: { region: 'us' } });
+	expect(world.calls.some((c) => c.method === 'PATCH')).toBe(false);
+});
+
+it.each([true, false])(
+	'distinguishes omitted parameters from an empty override, use defaults %s',
+	async (defaults) => {
+		const world = makeFetch({ jobs: [job({ parameters: { a: 'new' } })] });
+		const user = setupUser();
+		renderPage(selected);
+		await user.click(await screen.findByRole('button', { name: 'Run again' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		expect(dialog.getByText('Unavailable or empty')).toBeVisible();
+		if (defaults) await user.click(dialog.getByLabelText(/Use current defaults/));
+		await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+		await screen.findByRole('region', { name: 'Run run_02' });
+		expect(triggerCalls(world)[0].body).toEqual(defaults ? {} : { parameters: {} });
+	},
+);
+
+it.each([429, 403])('keeps the draft after validation and %s rejection', async (status) => {
+	const world = makeFetch({
+		jobs: [job({ parameters: { a: '42' } })],
+		triggerError: jsonError(
+			status === 429 ? 'RESOURCE_EXHAUSTED' : 'FORBIDDEN',
+			'Cannot queue',
+			status,
+		),
+	});
+	const user = setupUser();
+	renderPage();
+	(await screen.findByRole('button', { name: 'Run with inputs' })).focus();
+	await user.keyboard('{Enter}');
+	const dialog = within(await screen.findByRole('dialog'));
+	const tags = dialog.getByLabelText(/Tags/);
+	await user.type(tags, 'bad');
+	await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+	expect(await dialog.findByRole('alert')).toHaveTextContent(/JSON object/);
+	expect(triggerCalls(world)).toHaveLength(0);
+	await user.clear(tags);
+	await user.click(tags);
+	await user.paste('{"team":"test"}');
+	await user.click(dialog.getByText(/Advanced/));
+	await user.click(dialog.getByLabelText(/Metadata/));
+	await user.paste('{"n":2,"debug":true}');
+	await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+	expect(await dialog.findByText('Cannot queue')).toBeVisible();
+	expect(tags).toHaveValue('{"team":"test"}');
+	expect(triggerCalls(world)[0].body).toEqual({
+		parameters: { a: '42' },
+		tags: { team: 'test' },
+		metadata: { n: 2, debug: true },
+	});
+});
+
+it('withholds actions without explicit hints, including live follow', async () => {
+	const world = makeFetch({
+		jobs: [job({ actions: undefined })],
+		runs: [runningRun({ live: true, actions: undefined })],
+	});
+	renderPage(liveSelection);
+	await screen.findByRole('tab', { name: 'Overview' });
+	expect(
+		screen.queryByRole('button', { name: /Run now|Edit|Request stop|Cancel immediately/ }),
+	).toBeNull();
+	expect(screen.queryByRole('tab', { name: 'Output' })).toBeNull();
+	expect(world.calls.some((c) => c.url.endsWith('/follow'))).toBe(false);
+});
+
+it('retains a stop deadline and respects the revoked stop hint', async () => {
+	const world = makeFetch({ runs: [runningRun()] });
+	const user = setupUser();
+	renderPage(liveSelection);
+	await user.click(await screen.findByRole('button', { name: 'Request stop' }));
+	const dialog = within(await screen.findByRole('dialog'));
+	const grace = dialog.getByRole('spinbutton');
+	await user.clear(grace);
+	await user.type(grace, '301');
+	await user.click(dialog.getByRole('button', { name: 'Request stop' }));
+	expect(world.calls.some((c) => c.url.endsWith('/cancel'))).toBe(false);
+	await user.clear(grace);
+	await user.type(grace, '30');
+	await user.click(dialog.getByRole('button', { name: 'Request stop' }));
+	await screen.findByText(/Stop deadline/);
+	expect(world.calls.find((c) => c.url.endsWith('/cancel'))?.body).toEqual({ grace_seconds: 30 });
+	expect(screen.queryByRole('button', { name: 'Request stop' })).toBeNull();
+	expect(screen.queryByRole('button', { name: 'Cancel immediately' })).toBeNull();
+});
+
+it('shows completion when a run finishes during stop confirmation', async () => {
+	const world = makeFetch({ runs: [runningRun()] });
+	const user = setupUser();
+	renderPage(liveSelection);
+	await user.click(await screen.findByRole('button', { name: 'Request stop' }));
+	world.runs[0] = run({ run_id: 'run_live' });
+	await user.click(
+		within(await screen.findByRole('dialog')).getByRole('button', { name: 'Request stop' }),
+	);
+	await within(screen.getByRole('region', { name: 'Run run_live' })).findByText('Succeeded');
+	expect(screen.queryByRole('button', { name: 'Request stop' })).toBeNull();
+});
+
+it('navigates a scheduled retry, identifies backoff and hides an inaccessible predecessor', async () => {
+	const world: World = {
+		runs: [
+			run({ status: 'failed' }),
+			runningRun({
+				status: 'queued',
+				attempt: 2,
+				retry_of: 'run_01',
+				started_at: undefined,
+				eligible_at: '2099-01-01T00:00:00Z',
+			}),
+		],
+	};
+	makeFetch(world);
+	const user = setupUser();
+	const { client } = renderPage(selected);
+	await user.click(await screen.findByRole('button', { name: /Retry scheduled/ }));
+	await screen.findByText(/retry backoff/);
+	expect(screen.getByLabelText('Current search')).toHaveTextContent('run=run_live');
+	await screen.findByRole('button', { name: /Previous attempt/ });
+	world.forbiddenRun = 'run_01';
+	await act(() => client.refetchQueries({ queryKey: jobKeys.run(PID, NID, 'job-1', 'run_01') }));
+	await waitFor(() =>
+		expect(screen.queryByRole('button', { name: /Previous attempt/ })).toBeNull(),
+	);
+});
+
+it('compares with an older success and checks version availability and attempt access', async () => {
+	const world: World = {
+		runs: [
+			run({ status: 'failed', attempt: 2, parameters: { limit: '10' }, source_version_id: 'gone' }),
+		],
+		olderRuns: [
+			run({
+				run_id: 'old',
+				parameters: { limit: '12' },
+				source_version_id: 'ver-1',
+				metadata: { rows: 40 },
+			}),
+		],
+	};
+	makeFetch(world);
+	const user = setupUser();
+	const { client } = renderPage(selected);
+	await user.click(await screen.findByRole('tab', { name: 'Compare' }));
+	await user.click(await screen.findByRole('button', { name: 'Load older attempts' }));
+	await screen.findByText('gone (unavailable)');
+	expect(screen.getByRole('combobox')).toHaveValue('old');
+	expect(screen.getByRole('link', { name: 'ver-1' })).toHaveAttribute(
+		'href',
+		expect.stringMatching(/versions\/ver-1$/),
+	);
+	expect(screen.getByRole('row', { name: /limit Changed/ })).toHaveTextContent('1012');
+	expect(screen.getByRole('row', { name: /rows Changed/ })).toHaveTextContent('Missing40');
+	expect(screen.getByRole('row', { name: /Attempt Changed/ })).toBeVisible();
+	world.forbiddenRun = 'old';
+	await act(() => client.refetchQueries({ queryKey: jobKeys.run(PID, NID, 'job-1', 'old') }));
+	await screen.findByText(/Comparison unavailable/);
+	expect(screen.queryByText('40')).toBeNull();
+});
+
+it('does not treat hidden active inputs as a changed value', async () => {
+	makeFetch({ role: 'viewer', runs: [runningRun(), run({ parameters: { limit: '10' } })] });
+	const user = setupUser();
+	renderPage(liveSelection);
+	await user.click(await screen.findByRole('tab', { name: 'Compare' }));
+	const row = await screen.findByRole('row', { name: /limit Redacted/ });
+	expect(row).not.toHaveTextContent('Changed');
+});
+
+it.each([
+	'/projects/proj-x/jobs?q=report&status=failed',
+	'/projects/other/jobs?x=1',
+	'//example.org',
+])('checks the return path %s across selection changes', async (from) => {
+	makeFetch();
+	const user = setupUser();
+	renderWithClient(
+		<Routes>
+			<Route
+				path="/"
+				element={
+					<Link state={{ from }} to={`/projects/${PID}/notebooks/${NID}/jobs?job=job-1&run=gone`}>
+						Dashboard
+					</Link>
+				}
+			/>
+			<Route path="/projects/:pid/notebooks/:nid/jobs" element={<JobsPage />} />
+		</Routes>,
+		{ route: '/' },
+	);
+	await user.click(screen.getByText('Dashboard'));
+	await screen.findByText(/This run is unavailable/);
+	await user.click(await screen.findByRole('button', { name: 'Open run run_01' }));
+	await screen.findByRole('tab', { name: 'Overview' });
+	expect(screen.getByRole('link', { name: 'Back to project jobs' })).toHaveAttribute(
+		'href',
+		from.includes('proj-x') ? from : '/projects/proj-x/jobs',
+	);
+});
+
+it('allows an opted-in consumer to trigger and stop and follow their own run on demand', async () => {
+	const world = makeFetch({
+		role: 'viewer',
+		jobs: [job({ consumer_execution: true, actions: { trigger: true, manage: false } })],
+		runs: [
+			runningRun({
+				live: true,
+				triggered_by: 'u-1',
+				trigger: 'manual',
+				actions: {
+					trigger: true,
+					manage: false,
+					stop: true,
+					follow: true,
+					inspect_output: true,
+					read_logs: false,
+				},
+			}),
+		],
+	});
+	renderPage(liveSelection);
+	expect(await screen.findByRole('button', { name: 'Request stop' })).toBeVisible();
+	expect(screen.getByRole('button', { name: 'Run with inputs' })).toBeVisible();
+	expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+	expect(await screen.findByRole('tab', { name: 'Output' })).toBeVisible();
+	expect(world.calls.some((call) => call.url.endsWith('/follow'))).toBe(false);
+});
+
+it('shows the owner a plain text summary and output without granting log access', async () => {
+	makeFetch({
+		role: 'viewer',
+		runs: [
+			run({
+				status: 'failed',
+				trigger: 'manual',
+				triggered_by: 'u-1',
+				diagnostic_summary: '<b>Check the date range</b>',
+				actions: {
+					trigger: false,
+					manage: false,
+					stop: false,
+					follow: false,
+					inspect_output: true,
+					read_logs: false,
+				},
+			}),
+		],
+	});
+	renderPage('?job=job-1&run=run_01');
+	expect(await screen.findByText(/<b>Check the date range<\/b>/)).toBeVisible();
+	expect(screen.queryByRole('tab', { name: 'Logs' })).toBeNull();
+	await openOutput();
+});
+
+it('removes cached output and run actions when the detail loses access', async () => {
+	const world: World = {};
+	makeFetch(world);
+	const { client, container } = renderPage(selected);
+	await openOutput();
+	await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+	world.forbiddenRun = 'run_01';
+	await act(() => client.refetchQueries({ queryKey: jobKeys.run(PID, NID, 'job-1', 'run_01') }));
+	await screen.findByText(/This run is unavailable/);
+	expect(container.querySelector('iframe')).toBeNull();
+	expect(screen.queryByRole('button', { name: 'Run again' })).toBeNull();
+});
+
+it('distinguishes exhausted retries from a skipped overlap', async () => {
+	makeFetch({
+		jobs: [job({ retry: { max_retries: 1, backoff_seconds: 30 } })],
+		runs: [
+			run({ status: 'timed_out', attempt: 2 }),
+			run({
+				run_id: 'overlap',
+				status: 'skipped',
+				error: { code: 'CONCURRENCY_FORBIDDEN', message: 'Already running' },
+			}),
+		],
+	});
+	const user = setupUser();
+	renderPage(selected);
+	await screen.findByText(/Retries exhausted under current settings/);
+	await user.click(await screen.findByRole('button', { name: 'Open run overlap' }));
+	await screen.findByText(/Skipped due to overlap/);
+	expect(screen.queryByText(/Retries exhausted/)).toBeNull();
+});
+
+describe('run edge cases', () => {
+	it.each([false, true])(
+		'refreshes defaults before submission without replacing edits (edited %s)',
+		async (edited) => {
+			const world: World = {};
+			const { jobs, calls } = makeFetch(world);
+			const user = setupUser();
+			renderPage();
+			const open = await screen.findByRole('button', { name: 'Run with inputs' });
+			const gate = deferred();
+			world.jobsGate = gate.promise;
+			jobs[0].parameters = { limit: '99' };
+			await user.click(open);
+			const dialog = within(await screen.findByRole('dialog'));
+			const field = dialog.getByLabelText('Parameters');
+			const submit = dialog.getByRole('button', { name: 'Queue run' });
+			if (edited) await user.type(field, 'limit=10');
+			const pending = submit.hasAttribute('disabled');
+			gate.resolve();
+			await waitFor(() => expect(submit).toBeEnabled());
+			expect(field).toHaveValue(edited ? 'limit=10' : 'limit=99');
+			expect(pending).toBe(true);
+			await user.click(submit);
+			await screen.findByRole('region', { name: 'Run run_02' });
+			expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+				parameters: { limit: edited ? '10' : '99' },
+			});
+		},
+	);
+
+	it('rejects repeated parameter keys instead of silently replacing input', async () => {
+		const world = makeFetch();
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Run with inputs' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		await user.type(dialog.getByLabelText('Parameters'), 'limit=10\nlimit=20');
+		await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+		expect(await dialog.findByRole('alert')).toHaveTextContent(/duplicate.*limit/i);
+		expect(triggerCalls(world)).toHaveLength(0);
+	});
+
+	it('requests a fresh live view after leaving Output', async () => {
+		const world = makeFetch({
+			runs: [runningRun({ live: true })],
+			follow: ['original view', 'renewed view'],
+		});
+		const user = setupUser();
+		const { container } = renderPage(liveSelection);
+		await openOutput();
+		await waitFor(() =>
+			expect(container.querySelector('iframe')).toHaveAttribute('srcdoc', 'original view'),
+		);
+		await user.click(screen.getByRole('tab', { name: 'Overview' }));
+		await openOutput();
+		await waitFor(() =>
+			expect(container.querySelector('iframe')).toHaveAttribute('srcdoc', 'renewed view'),
+		);
+		expect(world.calls.filter((c) => c.url.endsWith('/follow'))).toHaveLength(2);
+	});
+
+	it('compares seconds within a minute and distinguishes metadata types', async () => {
+		makeFetch({
+			runs: [
+				run({ status: 'failed', metadata: { n: '1' } }),
+				run({ run_id: 'earlier', finished_at: '2026-09-02T04:02:31Z', metadata: { n: 1 } }),
+			],
+		});
+		const user = setupUser();
+		renderPage(selected);
+		await user.click(await screen.findByRole('tab', { name: 'Compare' }));
+		const duration = await screen.findByRole('row', { name: /Elapsed including provisioning/ });
+		expect(duration).toHaveTextContent('Changed');
+		expect(duration).toHaveTextContent('2m 1s');
+		expect(screen.getByRole('row', { name: /^n Changed/ })).toHaveTextContent('"1"');
+	});
+
+	it('hides cached history and selected output when list access is revoked', async () => {
+		const world: World = {};
+		makeFetch(world);
+		const { client, container } = renderPage(selected);
+		await openOutput();
+		await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+		world.historyDenied = true;
+		await act(() => client.refetchQueries({ queryKey: jobKeys.runs(PID, NID, 'job-1') }));
+		await screen.findByText('Failed to load runs.');
+		expect(screen.queryByTestId('run-row')).toBeNull();
+		expect(container.querySelector('iframe')).toBeNull();
+	});
+
+	it('starts with fresh pages after access is restored', async () => {
+		const world: World = { olderRuns: [run({ run_id: 'old' })] };
+		const { runs } = makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Load more runs' }));
+		await screen.findByRole('button', { name: 'Open run old' });
+		world.historyDenied = true;
+		const refresh = () => client.refetchQueries({ queryKey: jobKeys.runs(PID, NID, 'job-1') });
+		await act(refresh);
+		await screen.findByText('Failed to load runs.');
+		world.historyDenied = false;
+		runs[0] = run({ run_id: 'visible' });
+		await act(refresh);
+		await screen.findByRole('button', { name: 'Open run visible' });
+		expect(screen.queryByRole('button', { name: 'Open run old' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Open run run_01' })).toBeNull();
+	});
+
+	it('drops an active editor view and its parameters on a role downgrade', async () => {
+		const world: World = {
+			role: 'editor',
+			runs: [
+				runningRun({
+					parameters: { region: 'private-value' },
+					error: { code: 'PRIVATE', message: 'diagnostics' },
+				}),
+			],
+		};
+		const { runs } = makeFetch(world);
+		const { client } = renderPage(liveSelection);
+		await screen.findByText('private-value');
+		world.role = 'viewer';
+		runs[0] = runningRun({ actions: undefined });
+		await act(() => client.refetchQueries({ queryKey: projectKeys.detail(PID) }));
+		await waitFor(() => expect(screen.queryByText('private-value')).toBeNull());
+		await screen.findByRole('tab', { name: 'Overview' });
+		expect(screen.queryByText('PRIVATE')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Request stop' })).toBeNull();
+	});
+
+	it('reuses the key for an uncertain submission but issues a new key for a changed payload', async () => {
+		const world: World = { triggerError: jsonError('UNAVAILABLE', 'Lost confirmation', 503) };
+		const requests = makeFetch(world);
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Run with inputs' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Queue run' });
+		await user.click(submit);
+		await dialog.findByText('Lost confirmation');
+		world.triggerError = jsonError('UNAVAILABLE', 'Still unavailable', 503);
+		await user.click(submit);
+		await dialog.findByText('Still unavailable');
+		world.triggerError = undefined;
+		await user.type(dialog.getByLabelText('Parameters'), 'region=us');
+		await user.click(submit);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		const [first, retry, changed] = triggerCalls(requests);
+		expect(first.key).toBeTruthy();
+		expect(retry.key).toBe(first.key);
+		expect(changed.key).not.toBe(first.key);
+	});
+	it('lets the reader retry a temporary run lookup failure', async () => {
+		const world: World = { runError: 503 };
+		makeFetch(world);
+		const user = setupUser();
+		renderPage(selected);
+		const retry = await screen.findByRole('button', { name: 'Retry loading run' });
+		world.runError = undefined;
+		await user.click(retry);
+		await screen.findByRole('region', { name: 'Run run_01' });
+	});
+
+	it('keeps a rejected stop open, with its requested grace period', async () => {
+		const world: World = {
+			runs: [runningRun()],
+			stopError: jsonError('UNAVAILABLE', 'Could not stop', 503),
+		};
+		makeFetch(world);
+		const user = setupUser();
+		renderPage(liveSelection);
+		await user.click(await screen.findByRole('button', { name: 'Request stop' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const grace = dialog.getByRole('spinbutton');
+		await user.clear(grace);
+		await user.type(grace, '15');
+		await user.click(dialog.getByRole('button', { name: 'Request stop' }));
+		expect(await dialog.findByRole('alert')).toHaveTextContent('Could not stop');
+		expect(grace).toHaveValue(15);
+		expect(screen.queryByText(/Stop deadline/)).toBeNull();
+	});
+});
+
+describe('job access and refresh', () => {
+	it('drops shared rows and comparison choices on a filtered 200 with a continuation cursor', async () => {
+		const mine = run({ triggered_by: 'u-1', status: 'failed' });
+		const older = [run({ run_id: 'shared-old', parameters: { limit: 'private' } })];
+		const { runs, calls } = makeFetch({
+			role: 'viewer',
+			jobs: [job({ consumer_history: 'shared' })],
+			runs: [mine, run({ run_id: 'shared-head' })],
+			olderRuns: older,
+		});
+		const user = setupUser();
+		const { client } = renderPage(selected);
+		await user.click(await screen.findByRole('tab', { name: 'Compare' }));
+		await user.click(await screen.findByRole('button', { name: 'Load older attempts' }));
+		await user.selectOptions(
+			screen.getByRole('combobox'),
+			await screen.findByRole('option', { name: /shared-old/ }),
+		);
+		await screen.findByText('private');
+		runs.pop();
+		older[0] = run({ run_id: 'own-old', triggered_by: 'u-1' });
+		await act(() => client.refetchQueries({ queryKey: jobKeys.runs(PID, NID, 'job-1') }));
+		await screen.findByRole('button', { name: 'Open run own-old' });
+		expect(screen.queryByRole('button', { name: /Open run shared/ })).toBeNull();
+		expect(screen.queryByRole('option', { name: /shared/ })).toBeNull();
+		expect(screen.queryByText('private')).toBeNull();
+		expect(calls.filter((c) => c.url.includes('cursor=older'))).toHaveLength(2);
+	});
+
+	it('withholds old viewer pages if an empty filtered head is followed by a failed refresh', async () => {
+		const older = [run({ run_id: 'old' })];
+		const world: World = { role: 'viewer', olderRuns: older };
+		const { runs } = makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Load more runs' }));
+		await screen.findByRole('button', { name: 'Open run old' });
+		runs.length = 0;
+		older[0] = run({ run_id: 'own', triggered_by: 'u-1' });
+		world.olderRunFailures = 1;
+		const refresh = () => client.refetchQueries({ queryKey: jobKeys.runs(PID, NID, 'job-1') });
+		await act(refresh);
+		await screen.findByText('Failed to load runs.');
+		expect(screen.queryByTestId('run-row')).toBeNull();
+		await act(refresh);
+		await screen.findByRole('button', { name: 'Open run own' });
+		expect(screen.getAllByTestId('run-row')).toHaveLength(1);
+	});
+
+	it.each(['run', 'jobs', 'throttled'])(
+		'protects edits during a failed %s refresh and retries before submission',
+		async (source) => {
+			const world: World = {};
+			const requests = makeFetch(world);
+			const user = setupUser();
+			const { client } = renderPage(selected);
+			await user.click(await screen.findByRole('button', { name: 'Run again' }));
+			const dialog = within(await screen.findByRole('dialog'));
+			const submit = dialog.getByRole('button', { name: 'Queue run' });
+			await user.type(dialog.getByLabelText('Parameters'), 'region=eu');
+			await user.click(dialog.getByLabelText(/Tags/));
+			await user.paste('{"team":"a"}');
+			world.jobsError = source === 'jobs';
+			world.runError = source === 'run' ? 503 : source === 'throttled' ? 429 : undefined;
+			await act(() =>
+				client.refetchQueries({
+					queryKey:
+						source === 'jobs' ? jobKeys.list(PID, NID) : jobKeys.run(PID, NID, 'job-1', 'run_01'),
+				}),
+			);
+			const retry = await dialog.findByRole('button', { name: 'Retry refresh' });
+			expect(submit).toBeDisabled();
+			await user.click(submit);
+			expect(triggerCalls(requests)).toHaveLength(0);
+			world.jobsError = false;
+			world.runError = undefined;
+			await user.click(retry);
+			await waitFor(() => expect(submit).toBeEnabled());
+			await user.click(submit);
+			await screen.findByRole('region', { name: 'Run run_02' });
+			expect(triggerCalls(requests)[0].body).toEqual({
+				parameters: { region: 'eu' },
+				tags: { team: 'a' },
+			});
+		},
+	);
+
+	it('discards a draft on confirmed loss of access and does not reopen it on recovery', async () => {
+		const world: World = {};
+		makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage(selected);
+		await user.click(await screen.findByRole('button', { name: 'Run again' }));
+		await user.type(await screen.findByLabelText('Parameters'), 'region=secret');
+		const refresh = () =>
+			client.refetchQueries({ queryKey: jobKeys.run(PID, NID, 'job-1', 'run_01') });
+		world.forbiddenRun = 'run_01';
+		await act(refresh);
+		await screen.findByText(/This run is unavailable/);
+		expect(screen.queryByDisplayValue('region=secret')).toBeNull();
+		world.forbiddenRun = undefined;
+		await act(refresh);
+		await screen.findByRole('button', { name: 'Run again' });
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('retries a malformed 201 with the key of the already queued run', async () => {
+		const world = makeFetch({ lostResponse: 'malformed' });
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Run with inputs' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Queue run' });
+		await user.click(submit);
+		await dialog.findByText(/201.*malformed response envelope/);
+		await user.click(submit);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		const [first, retry] = triggerCalls(world);
+		expect(first.key).toBeTruthy();
+		expect(retry.key).toBe(first.key);
+		expect(world.runs).toHaveLength(2);
+	});
+
+	it('uses a fresh key after a definitive rejection', async () => {
+		const world: World = { triggerError: jsonError('FORBIDDEN', 'Not allowed', 403) };
+		const requests = makeFetch(world);
+		const user = setupUser();
+		renderPage();
+		const button = await screen.findByRole('button', { name: 'Run now' });
+		await user.click(button);
+		await screen.findByText('Not allowed');
+		world.triggerError = undefined;
+		await user.click(button);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		const [first, retry] = triggerCalls(requests);
+		expect(retry.key).not.toBe(first.key);
+	});
+
+	it('treats absent fields on a viewer’s own active attempt as missing', async () => {
+		const owned = { triggered_by: 'u-1', trigger: 'manual' as const, actions: undefined };
+		makeFetch({
+			role: 'viewer',
+			runs: [
+				runningRun(owned),
+				run({ ...owned, compute_profile: 'large', parameters: { limit: '10' } }),
+			],
+		});
+		const user = setupUser();
+		renderPage(liveSelection);
+		await user.click(await screen.findByRole('tab', { name: 'Compare' }));
+		expect(await screen.findByRole('row', { name: /limit Changed/ })).toHaveTextContent(
+			'Missing10',
+		);
+		expect(screen.getByRole('row', { name: /Profile Changed/ })).toHaveTextContent('Missinglarge');
+		expect(screen.queryByText('Redacted')).toBeNull();
+	});
+
+	it.each(['available', 'denied', 'app-user'])(
+		'checks version access for a non-editor (%s)',
+		async (access) => {
+			const { calls } = makeFetch({
+				role: access === 'app-user' ? 'app-user' : 'viewer',
+				versionsDenied: access === 'denied',
+				runs: [run({ source_version_id: 'ver-1', actions: undefined })],
+			});
+			renderPage(selected);
+			if (access === 'available') {
+				expect(await screen.findByRole('link', { name: 'ver-1' })).toHaveAttribute(
+					'href',
+					expect.stringMatching(/versions\/ver-1$/),
+				);
+			} else {
+				await screen.findByText(access === 'denied' ? 'ver-1 (unavailable)' : 'ver-1');
+				expect(screen.queryByRole('link', { name: /ver-1/ })).toBeNull();
+				if (access === 'app-user')
+					expect(calls.some((c) => c.url.endsWith('/versions'))).toBe(false);
+			}
+		},
+	);
+
+	it('labels time spent on a failed sandbox as elapsed time', async () => {
+		makeFetch({
+			runs: [
+				run({
+					status: 'failed',
+					exit_code: undefined,
+					error: { code: 'PROVISION_FAILED', message: 'No sandbox' },
+				}),
+			],
+		});
+		renderPage(selected);
+		expect(
+			(await screen.findByText('Elapsed including provisioning')).nextElementSibling,
+		).toHaveTextContent('2m 0s');
+		expect(screen.getByText('Queue to start').nextElementSibling).toHaveTextContent('25s');
+		expect(screen.queryByText('Execution')).toBeNull();
+	});
 });
