@@ -1,3 +1,9 @@
+import { JOB_CAPTURE_FILES, MAX_JOB_CAPTURE_BYTES } from './liveCapture';
+import type { CaptureKind } from './jobCapture';
+import { JobRunService } from './JobRunService';
+import { reconstruct } from '../../testing/readJobCapture';
+import { JOB_CAPTURE_KINDS, toPublicJobRun } from '../../schema';
+import { toSharedJobRunSummary } from './access';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_ARTIFACT_BYTES } from '../../constants';
 import { Millis } from '../../duration';
@@ -5,7 +11,17 @@ import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import type { ExecOptions, ExecResult, SandboxInstance } from '../../ports/sandbox';
 import type { JobDefinition, JobRun } from '../../schema';
-import { ACTOR, fakeComputeFrom, makeFakeSandbox, setupTestEnv, uid } from '../../testing';
+import {
+	ACTOR,
+	fakeComputeFrom,
+	makeFakeSandbox,
+	setupTestEnv,
+	uid,
+	captureFixture,
+	delayedCaptureUpload,
+	editTrace,
+	SOURCE_MARKER,
+} from '../../testing';
 import type { SandboxCalls } from '../../testing';
 import { listAllKeys } from '../catalog/storage';
 import { SandboxProvisioner } from '../runtime/SandboxProvisioner';
@@ -29,12 +45,17 @@ interface JobSandbox {
 	jobCommands: string[];
 }
 
+function unquoteLaunch(sandbox: JobSandbox) {
+	return sandbox.jobCommands[0].replaceAll("'\\''", "'");
+}
+
 /** A fake sandbox whose export command answers with the given exit status and output. */
 function makeJobSandbox(
 	opts: {
 		exitCode?: number | null;
 		timedOut?: boolean;
 		html?: string;
+		capture?: Partial<Record<CaptureKind, string>>;
 		stderr?: string;
 		stdout?: string;
 		/** Where the job runs; a subtree pull source runs below the workdir. */
@@ -44,6 +65,11 @@ function makeJobSandbox(
 	const files: Record<string, string> = {};
 	if (opts.html !== undefined) {
 		files[opts.workdir ? `${opts.workdir}/__marimo__/job_output.html` : OUTPUT] = opts.html;
+	}
+	for (const kind of JOB_CAPTURE_KINDS) {
+		const text = opts.capture?.[kind];
+		if (text !== undefined)
+			files[`${opts.workdir ?? WORKDIR}/__marimo__/${JOB_CAPTURE_FILES[kind]}`] = text;
 	}
 	const { instance, calls } = makeFakeSandbox({ files });
 	const jobCommands: string[] = [];
@@ -228,7 +254,7 @@ describe('JobRunner', () => {
 		expect(run.error).toBeUndefined();
 		expect(run.status).toBe('succeeded');
 		expect(sandbox.jobCommands[0]).toContain(`cd '${WORKDIR}/python'`);
-		expect(sandbox.jobCommands[0]).toContain("marimo export html 'app.py'");
+		expect(unquoteLaunch(sandbox)).toContain("marimo export html 'app.py'");
 		// The synced version ships a packed archive, so the layout comes from the extractor arguments.
 		const extract = sandbox.calls.exec.find((command) => command.startsWith('python3 '));
 		expect(extract).toMatch(/ '\/workspace' 1 'python'$/);
@@ -292,7 +318,9 @@ describe('JobRunner', () => {
 	it('runs the export headlessly, captures the output, and destroys the sandbox', async () => {
 		const log = vi.spyOn(console, 'log');
 		const sandbox = makeJobSandbox({ html: '<html>rendered</html>' });
-		const queued = await enqueue({ parameters: { name: "O'Brien" } });
+		const queued = await enqueue({
+			parameters: { name: "O'Brien", count: '-2', note: '--extra=1', expression: 'a=b', empty: '' },
+		});
 		const workspaceBefore = await listAllKeys(
 			env.bucket,
 			paths.project(pid).notebook(nid).workspacePrefix,
@@ -315,13 +343,15 @@ describe('JobRunner', () => {
 		expect(await env.jobRuns.readHtml(run)).toBe('<html>rendered</html>');
 		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
 
-		// The export command: copy-only sandbox, marimo export html, quoted cli args after `--`.
 		expect(sandbox.jobCommands).toHaveLength(1);
-		const command = sandbox.jobCommands[0];
+		const command = unquoteLaunch(sandbox);
 		expect(command).toContain(`cd '${WORKDIR}'`);
 		expect(command).toContain("marimo export html 'notebook.py' -o '__marimo__/job_output.html'");
-		expect(command).toContain(`-- --name 'O'\\''Brien'`);
+		expect(command).toContain(
+			`-- '--name=O'\\''Brien' '--count=-2' '--note=--extra=1' '--expression=a=b' '--empty='`,
+		);
 		expect(command).toContain('timeout -k 30 900');
+		expect(command).not.toContain('MARIMOHUB_JOB_DEADLINE=');
 		expect(sandbox.calls.mountBucket).toHaveLength(0);
 		expect(sandbox.calls.startProcess).toHaveLength(0);
 		expect(sandbox.calls.exposePort).toHaveLength(0);
@@ -449,6 +479,227 @@ describe('JobRunner', () => {
 		expect(sandbox.calls.destroy).toBe(1);
 	});
 
+	it('reconstructs a failed run offline after teardown and keeps both captures private', async () => {
+		const queued = await enqueue({
+			sourceVersionId: (await env.notebooks.getNotebookSource(pid, nid)).current_version_id!,
+		});
+		const snapshot = captureFixture(queued, 'snapshot');
+		const events = captureFixture(queued, 'events');
+		const sandbox = makeJobSandbox({ exitCode: 1, html: '<html/>', capture: { snapshot, events } });
+		const read = vi.spyOn(sandbox.instance, 'readFileBounded');
+		await runner(sandbox, {
+			liveRuns: true,
+			resolveSessionEnv: async () => ({ vars: { PRIVATE_TOKEN: 'credential-9203' } }),
+		}).execute(queued);
+		expect(sandbox.calls.destroy).toBe(1);
+		const run = await env.jobRuns.getRun(pid, nid, job.id, queued.run_id);
+		expect(run.status).toBe('failed');
+		const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+		for (const kind of JOB_CAPTURE_KINDS) {
+			expect(read).toHaveBeenCalledWith(
+				`/workspace/__marimo__/.job_${kind}.ndjson`,
+				expect.objectContaining({ maxBytes: MAX_JOB_CAPTURE_BYTES }),
+			);
+			const stored = await env.bucket.get(files[kind]);
+			expect(run.capture?.[kind]).toEqual({
+				format: 'marimohub.job-events.v1',
+				status: 'complete',
+				bytes: stored!.size,
+			});
+			const text = await stored!.text();
+			expect(text).toBe(kind === 'snapshot' ? snapshot : events);
+			expect(text).not.toMatch(/credential-9203|authorization|bearer|Marimo-Attachment-Identity/i);
+			const state = reconstruct(text);
+			expect(state.order).toEqual(['a', 'b']);
+			expect([...state.outputs]).toEqual([
+				['one', '42'],
+				['two', 'unavailable'],
+			]);
+			expect(state.completeHistory).toBe(kind === 'events');
+		}
+		expect(JSON.stringify(run)).not.toContain(SOURCE_MARKER);
+		for (const view of [toPublicJobRun(run), toSharedJobRunSummary(run)])
+			expect(view).not.toHaveProperty('capture');
+		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
+		expect(await env.jobRuns.readHtml(run)).toBe('<html/>');
+	});
+
+	it('uses execution order even when the host queues the batch in reverse order', async () => {
+		const trace = editTrace(await enqueue(), (frames) => {
+			const queued = frames
+				.filter((frame) => frame.event === 'execution')
+				.reverse()
+				.map((frame) => {
+					const { execution } = JSON.parse(frame.data);
+					execution.state = { status: 'queued' };
+					return { ...frame, data: JSON.stringify({ execution }) };
+				});
+			frames.splice(frames.findIndex((frame) => frame.event === 'ready') + 1, 0, ...queued);
+			return frames;
+		});
+		const state = reconstruct(trace);
+		expect(state.completeHistory).toBe(true);
+		expect(state.order).toEqual(['a', 'b']);
+		expect([...state.failedCells]).toEqual(['b']);
+	});
+
+	it('does not infer history from an unterminated summary or a missing host run', async () => {
+		const run = await enqueue();
+		const events = captureFixture(run, 'events');
+		expect(reconstruct(events.slice(0, -1)).completeHistory).toBe(false);
+		const missingHost = captureFixture(run, 'events', { host_run_id: null });
+		expect(reconstruct(missingHost).completeHistory).toBe(false);
+	});
+
+	it('retains IDs for outputs with null media and skips undecodable event payloads', async () => {
+		const run = await enqueue();
+		const withPayload = (data: string) =>
+			editTrace(run, (frames) => {
+				frames.find((frame) => frame.data.includes('gone.png'))!.data = data;
+				return frames;
+			});
+		const empty = JSON.stringify({ output: { id: 'two', execution_id: 'second', media: null } });
+		expect(reconstruct(withPayload(empty)).outputs.get('two')).toBe('unavailable');
+		expect(reconstruct(withPayload('{"output":{"value":NaN}}')).completeHistory).toBe(false);
+	});
+
+	it.each(['truncated', 'incomplete'] as const)(
+		'keeps a %s trace without a final snapshot',
+		async (status) => {
+			const queued = await enqueue();
+			const events = captureFixture(queued, 'events', {
+				status,
+				connections: status === 'incomplete' ? 2 : 1,
+				reason: status === 'incomplete' ? 'gap' : 'byte_limit',
+			});
+			const sandbox = makeJobSandbox({ html: '<html/>', capture: { events } });
+			const run = await runner(sandbox, { liveRuns: true }).execute(queued);
+			expect(sandbox.calls.destroy).toBe(1);
+			expect(run.status).toBe('succeeded');
+			expect(run.capture?.snapshot).toBeUndefined();
+			expect(run.capture?.events?.status).toBe(status);
+			const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+			const state = reconstruct(await (await env.bucket.get(files.events))!.text());
+			expect(state.completeHistory).toBe(false);
+			if (status === 'incomplete') expect([...state.outputs.keys()]).toEqual(['after-reset']);
+			else expect(state.order).toEqual(['a']);
+		},
+	);
+
+	it.each([0, 8])(
+		'sweeps a PUT arriving %i days after hard deletion despite restart and a cleanup failure',
+		async (days) => {
+			vi.useFakeTimers();
+			try {
+				const queued = await enqueue();
+				const sandbox = makeJobSandbox({
+					html: '<html/>',
+					capture: { events: captureFixture(queued, 'events') },
+				});
+				const files = paths.project(pid).notebook(nid).job(job.id).run(queued.run_id);
+				const upload = delayedCaptureUpload(env.bucket, files.events);
+				vi.spyOn(env.bucket, 'put').mockImplementation(upload.intercept);
+				const pending = runner(sandbox, { liveRuns: true }).execute(queued);
+				await vi.advanceTimersByTimeAsync(Millis.seconds(11));
+				const run = await pending;
+				expect(run.status).toBe('succeeded');
+				expect(run.capture).toBeUndefined();
+				expect(sandbox.calls.destroy).toBe(1);
+				const uploads = () => listAllKeys(env.bucket, paths.jobCaptureUploadsPrefix);
+				expect(await uploads()).toHaveLength(1);
+				await env.jobRuns.deleteMarker(run);
+				await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+				await env.jobRuns.deleteProjectLocators(pid, nid, job.id);
+				await env.jobs.finishDelete(pid, nid, job.id);
+				const sweep = () => new JobRunService(env.bucket).pruneStaleMarkers();
+				vi.setSystemTime(Date.now() + Millis.days(days));
+				await sweep();
+				expect(await uploads()).toHaveLength(days === 0 ? 1 : 0);
+				await upload.commit();
+				expect(await env.bucket.head(files.events)).not.toBeNull();
+				const remove = env.bucket.delete.bind(env.bucket);
+				const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
+					if ([keys].flat().includes(files.events)) throw new Error('cleanup unavailable');
+					await remove(keys);
+				});
+				await sweep();
+				fault.mockRestore();
+				expect(await env.bucket.head(files.events)).not.toBeNull();
+				expect(await uploads()).toHaveLength(days === 0 ? 1 : 0);
+				await sweep();
+				expect(await env.bucket.head(files.events)).toBeNull();
+				expect(await uploads()).toHaveLength(0);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.each([500, 2500])('reserves terminal publication time with %i ms left', async (remaining) => {
+		vi.useFakeTimers();
+		try {
+			const queued = await enqueue();
+			const sandbox = makeJobSandbox({ html: '<html/>' });
+			const read = vi.spyOn(sandbox.instance, 'readFileBounded');
+			const put = env.jobRuns.putOutputs.bind(env.jobRuns);
+			vi.spyOn(env.jobRuns, 'putOutputs').mockImplementation(async (run, output) => {
+				const result = await put(run, output);
+				vi.setSystemTime(Date.parse(run.deadline_at!) - remaining);
+				return result;
+			});
+			const run = await runner(sandbox, { liveRuns: true }).execute(queued);
+			expect(run.status).toBe('succeeded');
+			expect(run.capture).toBeUndefined();
+			const reads = read.mock.calls.filter(([path]) => path.endsWith('.ndjson'));
+			expect(reads).toHaveLength(remaining < 1000 ? 0 : 2);
+			for (const [, options] of reads) expect(options.timeoutMs).toBe(remaining - 1000);
+			expect(sandbox.calls.destroy).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('finishes with the snapshot when the event read never settles', async () => {
+		vi.useFakeTimers();
+		try {
+			const queued = await enqueue();
+			const sandbox = makeJobSandbox({
+				html: '<html/>',
+				capture: { snapshot: captureFixture(queued, 'snapshot') },
+			});
+			const read = sandbox.instance.readFileBounded!;
+			sandbox.instance.readFileBounded = (path, options) =>
+				path.endsWith(JOB_CAPTURE_FILES.events) ? new Promise(() => {}) : read(path, options);
+			const pending = runner(sandbox, { liveRuns: true }).execute(queued);
+			await vi.advanceTimersByTimeAsync(Millis.seconds(11));
+			const run = await pending;
+			expect(run.status).toBe('succeeded');
+			expect(run.capture?.snapshot?.status).toBe('complete');
+			expect(run.capture?.events).toBeUndefined();
+			expect(sandbox.calls.destroy).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('preserves ordinary outputs when optional reads fail or exceed the transport cap', async () => {
+		const queued = await enqueue();
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const read = sandbox.instance.readFileBounded!;
+		sandbox.instance.readFileBounded = async (path, opts) => {
+			if (path.endsWith(JOB_CAPTURE_FILES.events)) throw new Error(SOURCE_MARKER);
+			if (path.endsWith(JOB_CAPTURE_FILES.snapshot))
+				return { success: true, content: 'x'.repeat(opts.maxBytes + 1) };
+			return read(path, opts);
+		};
+		const run = await runner(sandbox, { liveRuns: true }).execute(queued);
+		expect(run.capture).toBeUndefined();
+		expect(run.status).toBe('succeeded');
+		expect(await env.jobRuns.readHtml(run)).toBe('<html/>');
+		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
+		expect(sandbox.calls.destroy).toBe(1);
+	});
+
 	it('runs under the live runner and records how to reattach when live runs are enabled', async () => {
 		const sandbox = makeJobSandbox({ exitCode: 1, html: '<html>partial</html>' });
 		Object.defineProperty(sandbox.instance, 'reconnectReference', { value: 'ref-1' });
@@ -460,7 +711,8 @@ describe('JobRunner', () => {
 			}
 			return exec(cmd, options);
 		};
-		const queued = await enqueue({ parameters: { day: 'monday' } });
+		const sourceVersionId = (await env.notebooks.getNotebookSource(pid, nid)).current_version_id!;
+		const queued = await enqueue({ parameters: { day: 'monday' }, sourceVersionId });
 
 		const run = await runner(sandbox, {
 			liveRuns: true,
@@ -476,11 +728,16 @@ describe('JobRunner', () => {
 			live: { workdir: WORKDIR },
 			reconnect_reference: 'ref-1',
 		});
-		const command = sandbox.jobCommands[0];
+		const command = unquoteLaunch(sandbox);
 		expect(command).toContain('uv run --no-sync python -c ');
 		expect(command).toContain('marimo_state_dir');
+		expect(command).toContain('MARIMOHUB_JOB_DEADLINE=');
+		expect(command).toContain(queued.run_id);
+		expect(command).toContain(sourceVersionId);
 		expect(command).toContain("-o '__marimo__/job_output.html' --asset-url");
-		expect(command).toContain("--asset-url 'https://hub.example/_marimo/{version}' -- --day");
+		expect(command).toContain(
+			"--asset-url 'https://hub.example/_marimo/{version}' -- '--day=monday'",
+		);
 		expect(command).not.toContain('marimo export html');
 		expect(run).toMatchObject({
 			status: 'failed',
@@ -489,6 +746,18 @@ describe('JobRunner', () => {
 			error: { code: 'NOTEBOOK_FAILED' },
 			output: { html_bytes: 20 },
 		});
+	});
+
+	it('fits live jobs with 44 KB of valid parameters in one Linux shell argument', async () => {
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const parameters = Object.fromEntries(
+			Array.from({ length: 11 }, (_, i) => [`p${i}`, 'x'.repeat(4000)]),
+		);
+		const run = await runner(sandbox, { liveRuns: true }).execute(await enqueue({ parameters }));
+		expect(run.status).toBe('succeeded');
+		const [command] = sandbox.jobCommands;
+		expect(Buffer.byteLength(command)).toBeLessThan(128 * 1024);
+		expect(command.match(/class Follower:/g)).toHaveLength(1);
 	});
 
 	it('gives the live runner the job client launcher instead of wrapping an export', async () => {
@@ -504,8 +773,8 @@ describe('JobRunner', () => {
 		}).execute(await enqueue({ parameters: { day: 'monday' } }));
 
 		expect(run).toMatchObject({ status: 'succeeded', live: { workdir: WORKDIR } });
-		expect(sandbox.jobCommands[0]).toMatch(
-			/-o '__marimo__\/job_output\.html' --launcher '[^']*marimo-bridge\.py' -- --day 'monday'/,
+		expect(unquoteLaunch(sandbox)).toMatch(
+			/-o '__marimo__\/job_output\.html' --launcher '[^']*marimo-bridge\.py' -- '--day=monday'/,
 		);
 		expect(sandbox.jobCommands[0]).toContain('uv run --no-sync python -c ');
 	});
@@ -523,10 +792,16 @@ describe('JobRunner', () => {
 	});
 
 	it('leaves a run unmarked when live runs are disabled', async () => {
-		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const queued = await enqueue();
+		const sandbox = makeJobSandbox({
+			html: '<html/>',
+			capture: { events: captureFixture(queued, 'events') },
+		});
 		Object.defineProperty(sandbox.instance, 'reconnectReference', { value: 'ref-1' });
 
-		const run = await runner(sandbox).execute(await enqueue());
+		const run = await runner(sandbox).execute(queued);
+		expect(run.capture).toBeUndefined();
+		expect(sandbox.calls.readFile.some((path) => path.endsWith('.ndjson'))).toBe(false);
 
 		expect(run.status).toBe('succeeded');
 		expect(run.live).toBeUndefined();
@@ -1176,12 +1451,17 @@ describe('JobRunner provenance', () => {
 });
 
 describe('jobShellCommand', () => {
-	it('bounds the command, echoes the exit status, and quotes parameters', () => {
-		const command = jobShellCommand('/w', 'uv run marimo export html', 30, { k: 'v w' });
+	it('bounds the command, echoes the exit status, and quotes parameters', async () => {
+		const command = await jobShellCommand(
+			makeFakeSandbox().instance,
+			'/w',
+			'uv run marimo export html',
+			{ timeout_seconds: 30, parameters: { k: 'v w' } },
+		);
 		expect(command).toContain("cd '/w'");
 		expect(command).toContain("rm -f '__marimo__/job_output.html'");
-		expect(command).toContain('timeout -k 30 30 sh -c');
-		expect(command).toContain('uv run marimo export html -- --k');
+		expect(command).toContain('timeout -k 30 30 "$@"');
+		expect(command.replaceAll("'\\''", "'")).toContain("uv run marimo export html -- '--k=v w'");
 		expect(command).toContain("'__marimo__/.job_exit_status'");
 		expect(command).toContain('case "$status" in 124|137) outcome=timeout');
 		expect(command).toMatch(/printf '\\n__MARIMOHUB_JOB_EXIT__ %s %s\\n' "\$status" "\$outcome"$/);

@@ -262,6 +262,30 @@ describe('MCP job definitions', () => {
 		expect((await call('run_job')).isError).not.toBe(true);
 	});
 
+	it('uses the same typed parameters for create_job and run_job', async () => {
+		const parameter_schema = {
+			fields: { count: { type: 'number', required: true }, publish: { type: 'boolean' } },
+		};
+		const name = 'Typed';
+		expect((await call('create_job', { name, parameter_schema })).isError).toBe(true);
+		const created = await call('create_job', {
+			name,
+			parameter_schema,
+			parameters: { count: '0.0', publish: 'false', note: '' },
+		});
+		expect(created.structuredContent).toMatchObject({
+			job: { parameter_schema, parameters: { count: '0', publish: 'false', note: '' } },
+		});
+		expect((await call('run_job', { job: name, parameters: { count: '1e-400' } })).isError).toBe(
+			true,
+		);
+		expect((await call('run_job', { job: name, parameters: { count: 0 } })).isError).toBe(true);
+		expect((await call('run_job', { job: name, parameters: {} })).isError).toBe(true);
+		expect(
+			(await call('run_job', { job: name, parameters: { count: '2.0' } })).structuredContent,
+		).toMatchObject({ run: { parameters: { count: '2' } } });
+	});
+
 	it('creates manual and scheduled jobs with the existing defaults, without enqueuing', async () => {
 		const created = await client.callTool({
 			name: 'create_job',
@@ -488,12 +512,19 @@ describe('MCP run execution and authorization', () => {
 		expect(response.structuredContent?.links).not.toHaveProperty('logs');
 	});
 	it('allows shared viewer reads but denies mutations and artifact links', async () => {
-		const run = await finish(await enqueue());
+		const run = await enqueue();
+		const summary = 'Choose a shorter date range.';
+		await deps.services.jobRuns.setDiagnosticSummary(run, summary);
+		await finish(run);
 		const ownerRead = await call('get_job_run', { run_id: run.run_id });
+		expect(ownerRead.structuredContent?.run).toMatchObject({ diagnostic_summary: summary });
 		expect(ownerRead.structuredContent?.links).toHaveProperty('logs');
 		client = await connectMcpClient(deps, VIEWER, requestContext);
 		expect((await call('list_jobs')).isError).not.toBe(true);
 		const viewerRead = await call('get_job_run', { run_id: run.run_id });
+		expect(viewerRead.structuredContent?.run).toMatchObject({ run_id: run.run_id });
+		expect(viewerRead.structuredContent?.run).not.toHaveProperty('diagnostic_summary');
+		expect(JSON.stringify(viewerRead.content)).not.toContain(summary);
 		expect(viewerRead.structuredContent?.links).not.toHaveProperty('html');
 		expect(viewerRead.structuredContent?.links).not.toHaveProperty('logs');
 		expect(

@@ -128,16 +128,30 @@ MARIMO_INTEGRATION_PYTHON="$PWD/.context/marimo-test/bin/python" \
 
 ## Live job run integration tests
 
-These tests run and follow notebooks with the live job runner. They need a marimo
-release that serves the host protocol:
+Use a marimo release that emits `analysis` events. To include export fallback,
+set `MARIMO_LEGACY_INTEGRATION_PYTHON` to an interpreter without the host protocol.
 
 ```bash
-MARIMO_HOST_INTEGRATION_PYTHON="/path/to/python-with-host-protocol-marimo" \
-  pnpm --filter @marimo-hub/core test src/services/jobs/liveRunner.integration.test.ts
+uv venv --python 3.12 .context/tmp/host-0261
+uv pip install --python .context/tmp/host-0261/bin/python marimo==0.26.1
+export MARIMO_HOST_INTEGRATION_PYTHON="$PWD/.context/tmp/host-0261/bin/python"
+pnpm --filter @marimo-hub/core test run src/services/jobs/liveRunner.integration.test.ts
 ```
 
-For the export fallback, point `MARIMO_LEGACY_INTEGRATION_PYTHON` at an interpreter
-with a pre-host-protocol marimo release. The default test run skips this suite.
+The suite runs a synthetic notebook without a viewer, stores its private
+`__marimo__/.job_events.ndjson` and `__marimo__/.job_snapshot.ndjson` files,
+then removes the workdir. The offline reader compares execution order, failures
+and surviving outputs with the final snapshot. Keep both files out of logs
+and shared fixtures. See [capture limits and retention](https://github.com/marimo-team/marimohub/blob/main/development_docs/bucket_spec.md#private-live-run-captures).
+
+To measure recording overhead, run the benchmark separately on an idle machine.
+It alternates recording on and off for ten pairs after one warmup pair.
+It prints runner wall times in seconds and file sizes in bytes.
+
+```bash
+MARIMO_CAPTURE_BENCH=1 pnpm --filter @marimo-hub/core exec vp test run \
+  src/services/jobs/liveRunner.integration.test.ts -t 'measures live recording'
+```
 
 ## Thumbnail and app security tests
 

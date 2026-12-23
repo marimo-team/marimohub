@@ -34,12 +34,12 @@ def call(url, token, method="GET", body=None, headers=None, timeout=30):
     return OPENER.open(request, timeout=timeout)
 
 
-def frames(response):
+def frames(response, *, errors="replace"):
     """Yield (event, id, data) per SSE frame. Data stays text: marimo emits non-finite numbers
     that a JSON round trip would corrupt."""
     event, data = {}, []
     for line in response:
-        line = line.decode(errors="replace").rstrip("\r\n")
+        line = line.decode(errors=errors).rstrip("\r\n")
         if not line:
             if "event" in event:
                 yield event["event"], event.get("id"), "\n".join(data)

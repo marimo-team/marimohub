@@ -52,7 +52,7 @@ export async function copyMovePrefix(
 	options: {
 		/** Only private, unpublished generations permit unconditional multipart completion. */
 		freshWorkspace?: boolean;
-		include?: (relative: string) => boolean;
+		include?: (relative: string) => boolean | Promise<boolean>;
 		transform?: (relative: string, bytes: Uint8Array) => Uint8Array;
 	} = {},
 ): Promise<void> {
@@ -63,7 +63,7 @@ export async function copyMovePrefix(
 			concurrency: MOVE_COPY_CONCURRENCY,
 			run: async (object) => {
 				const relative = object.key.slice(source.length);
-				if (options.include && !options.include(relative)) return;
+				if (options.include && !(await options.include(relative))) return;
 				if (options.freshWorkspace && object.size > WORKSPACE_BUFFER_LIMIT) {
 					const stream = await bucket.getStream?.(object.key);
 					if (!stream) throw new ConflictError('Large workspace move requires streaming storage');

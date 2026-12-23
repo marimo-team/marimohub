@@ -5,6 +5,7 @@ import type { Bucket, BucketListResult } from '../../ports/bucket';
 import { noopMetrics } from '../../ports/metrics';
 import type { Metrics } from '../../ports/metrics';
 import {
+	BadRequestError,
 	ConflictError,
 	NotFoundError,
 	NotInitializedError,
@@ -14,7 +15,7 @@ import {
 import { sleep } from '../../duration';
 import { Semaphore } from '../../concurrency';
 import { createSnapshotId } from '../../ids';
-import type { NotebookId, ProjectId, UserId } from '../../ids';
+import type { NotebookId, ProjectId, SnapshotId, UserId } from '../../ids';
 import { paths } from '../../paths';
 import { memberRefMatchesSubject } from '../../identityMatch';
 import {
@@ -244,17 +245,30 @@ export class CatalogService {
 	}
 
 	private readSnapshotEntry(catalog: Catalog) {
-		return this.cache.read(
+		return this.loadSnapshotEntry(
 			catalog.current_snapshot_key,
+			() =>
+				new NotInitializedError(
+					`Catalog recovery required: snapshot ${catalog.current_snapshot_id} not found`,
+				),
+		);
+	}
+
+	// Historical snapshots provide scan order only. Resolve permissions and data live.
+	getPaginationSnapshotEntry(id: SnapshotId) {
+		return this.loadSnapshotEntry(
+			paths.snapshot(id),
+			() => new BadRequestError('Pagination cursor expired. Restart from the first page.'),
+		);
+	}
+
+	private loadSnapshotEntry(key: string, missing: () => Error) {
+		return this.cache.read(
+			key,
 			async () => {
-				const object = await this.bucket.get(catalog.current_snapshot_key);
-				if (!object)
-					throw new NotInitializedError(
-						`Catalog recovery required: snapshot ${catalog.current_snapshot_id} not found`,
-					);
-				return upgradeSnapshot(
-					await readStored(SnapshotSchema, object, catalog.current_snapshot_key),
-				);
+				const object = await this.bucket.get(key);
+				if (!object) throw missing();
+				return upgradeSnapshot(await readStored(SnapshotSchema, object, key));
 			},
 			this.metrics,
 		);

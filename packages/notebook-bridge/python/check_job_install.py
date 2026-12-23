@@ -33,6 +33,7 @@ def main():
     assert sys.argv[1:3] == ['export', 'html']
     from marimohub.jobs import Run
     assert callable(Run.patch_metadata)
+    assert callable(Run.set_diagnostic_summary)
     assert callable(Run.acknowledge_stop)
     print('export with Run')
 ''')

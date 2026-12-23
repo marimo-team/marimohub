@@ -23,7 +23,7 @@ import {
 	queryOptions,
 	keepPreviousData,
 } from '@tanstack/react-query';
-import type { InfiniteData, QueryClient, QueryFunctionContext } from '@tanstack/react-query';
+import type { QueryClient, QueryFunctionContext } from '@tanstack/react-query';
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
 	apiClient,
@@ -49,14 +49,12 @@ import {
 	jobKeys,
 	appKeys,
 } from './queryKeys';
-import { isTerminalRun } from '../lib/jobs';
 import type { AuditLogFilters, CatalogIntegration } from './queryKeys';
 import type {
 	AssignableProjectRole,
 	AdminUser,
 	IntegrationBrowseCapability,
 	IntegrationEntry,
-	JobRun,
 	JobCreateBody,
 	JobUpdateBody,
 	NotebookDetail,
@@ -76,10 +74,6 @@ import type {
 
 /** How often the notebook table re-polls runtime status, in ms. */
 const SESSIONS_POLL_INTERVAL_MS = 30_000;
-/** Refresh cadence for job history and active run details. */
-const RUNS_POLL_INTERVAL_MS = 5_000;
-const IDLE_RUNS_POLL_INTERVAL_MS = 60_000;
-const HISTORICAL_RUN_REFRESH_LIMIT = 4;
 
 /**
  * Deployment-scoped facts (identity, version, capabilities): fixed for the life
@@ -2227,6 +2221,7 @@ export function useRestoreVersion(projectId: string, notebookId: string) {
 export function useJobsQuery(projectId: string, notebookId: string, enabled = true) {
 	return useQuery({
 		queryKey: jobKeys.list(projectId, notebookId),
+		staleTime: 0,
 		queryFn: () =>
 			listAllCursorPages(
 				(cursor) =>
@@ -2269,7 +2264,7 @@ export function useCreateJob(projectId: string, notebookId: string) {
 					body,
 				}),
 			),
-		() => [jobKeys.list(projectId, notebookId)],
+		() => [jobKeys.list(projectId, notebookId), jobKeys.project(projectId)],
 	);
 }
 
@@ -2285,7 +2280,7 @@ export function useUpdateJob(projectId: string, notebookId: string) {
 					body,
 				}),
 			),
-		() => [jobKeys.list(projectId, notebookId)],
+		() => [jobKeys.list(projectId, notebookId), jobKeys.project(projectId)],
 	);
 }
 
@@ -2301,299 +2296,11 @@ export function useDeleteJob(projectId: string, notebookId: string) {
 				}),
 			),
 		({ jobId }) => [
+			jobKeys.project(projectId),
 			jobKeys.list(projectId, notebookId),
 			jobKeys.runs(projectId, notebookId, jobId),
 		],
 	);
-}
-
-/** Enqueue a run now; the scheduler picks it up within one tick. */
-export function useTriggerJobRun(projectId: string, notebookId: string) {
-	return useApiMutation(
-		({ jobId, parameters }: { jobId: string; parameters?: Record<string, string> }) =>
-			apiData(
-				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs', {
-					params: { path: { pid: projectId, nid: notebookId, jid: jobId } },
-					...(parameters ? { body: { parameters } } : {}),
-				}),
-			),
-		({ jobId }) => [jobKeys.runs(projectId, notebookId, jobId)],
-	);
-}
-
-function mergeJobRuns(...groups: JobRun[][]): JobRun[] {
-	const runs = new Map<string, JobRun>();
-	for (const group of groups) {
-		for (const run of group) {
-			const current = runs.get(run.run_id);
-			// A stale page must not undo a terminal result from a detail request.
-			if (!current || (!isTerminalRun(current) && isTerminalRun(run))) runs.set(run.run_id, run);
-		}
-	}
-	return [...runs.values()].sort((a, b) => Date.parse(b.queued_at) - Date.parse(a.queued_at));
-}
-
-function jobRunQueryOptions(projectId: string, notebookId: string, jobId: string, runId: string) {
-	return queryOptions({
-		queryKey: jobKeys.run(projectId, notebookId, jobId, runId),
-		queryFn: ({ signal }) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs/{rid}', {
-					params: { path: { pid: projectId, nid: notebookId, jid: jobId, rid: runId } },
-					signal,
-				}),
-			),
-		staleTime: RUNS_POLL_INTERVAL_MS,
-	});
-}
-
-/** Poll even an empty history: scheduled and externally triggered runs can arrive at any time. */
-export function useJobRunsQuery(projectId: string, notebookId: string, jobId: string | null) {
-	const client = useQueryClient();
-	const runKey = jobKeys.runs(projectId, notebookId, jobId ?? '');
-	const latestKey = [...runKey, 'latest'];
-	const historyKey = [...runKey, 'history'];
-	const fetchPage = (cursor: string | null, signal: AbortSignal) =>
-		apiData(
-			apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs', {
-				params: {
-					path: { pid: projectId, nid: notebookId, jid: jobId ?? '' },
-					query: { limit: 100, ...(cursor ? { cursor } : {}) },
-				},
-				signal,
-			}),
-		);
-	type RunPage = Awaited<ReturnType<typeof fetchPage>>;
-	type RunPoll = RunPage & { observed: JobRun[]; refreshQueue: string[] };
-	const historyRuns = () =>
-		client
-			.getQueryData<InfiniteData<RunPage, string | null>>(historyKey)
-			?.pages.map((page) => page.items) ?? [];
-	const latest = useQuery({
-		queryKey: latestKey,
-		queryFn: async ({ signal }): Promise<RunPoll> => {
-			const page = await fetchPage(null, signal);
-			signal.throwIfAborted();
-			if (!page.next_cursor) {
-				if (client.getQueryData(historyKey)) {
-					// The head now contains every run. The next expansion must use its own cursor.
-					await client.resetQueries({ queryKey: historyKey, exact: true });
-					signal.throwIfAborted();
-				}
-				return { ...page, observed: page.items, refreshQueue: [] };
-			}
-			const previous = client.getQueryData<RunPoll>(latestKey);
-			const observed = mergeJobRuns(page.items, previous?.observed ?? [], ...historyRuns()).map(
-				(run) => {
-					const detail = client.getQueryData<JobRun>(
-						jobKeys.run(projectId, notebookId, jobId ?? '', run.run_id),
-					);
-					return detail && isTerminalRun(detail) ? detail : run;
-				},
-			);
-			const headIds = new Set(page.items.map((run) => run.run_id));
-			const activeIds = new Set<string>();
-			for (const run of observed) {
-				if (!headIds.has(run.run_id) && !isTerminalRun(run)) activeIds.add(run.run_id);
-			}
-			// Rotate a bounded batch so large histories cannot create request fan-out.
-			const queue = [...new Set([...(previous?.refreshQueue ?? []), ...activeIds])].filter((id) =>
-				activeIds.has(id),
-			);
-			const batch = queue.slice(0, HISTORICAL_RUN_REFRESH_LIMIT);
-			const results = await Promise.allSettled(
-				batch.map((runId) =>
-					client.fetchQuery({
-						...jobRunQueryOptions(projectId, notebookId, jobId ?? '', runId),
-						retry: false,
-					}),
-				),
-			);
-			signal.throwIfAborted();
-			const updates = new Map<string, JobRun>();
-			for (const result of results) {
-				if (result.status === 'fulfilled') updates.set(result.value.run_id, result.value);
-			}
-			if (
-				page.next_cursor &&
-				previous?.observed.length &&
-				!previous.observed.some((run) => headIds.has(run.run_id)) &&
-				client.getQueryData(historyKey)
-			) {
-				// A burst larger than one page can leave a gap ahead of the old history cursor.
-				await client.cancelQueries({ queryKey: historyKey, exact: true });
-				signal.throwIfAborted();
-				client.setQueryData(historyKey, { pages: [page], pageParams: [null] });
-			}
-			return {
-				...page,
-				observed: observed.map((run) => updates.get(run.run_id) ?? run),
-				refreshQueue: [...queue.slice(batch.length), ...batch],
-			};
-		},
-		enabled: !!jobId,
-		refetchInterval: (query) =>
-			mergeJobRuns(query.state.data?.observed ?? [], ...historyRuns()).some(
-				(run) => !isTerminalRun(run),
-			)
-				? RUNS_POLL_INTERVAL_MS
-				: IDLE_RUNS_POLL_INTERVAL_MS,
-	});
-	const history = useInfiniteQuery({
-		queryKey: historyKey,
-		queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal),
-		initialPageParam: null as string | null,
-		getNextPageParam: (page) => page.next_cursor,
-		enabled: false,
-		staleTime: Infinity,
-	});
-	return {
-		isPending: latest.isPending,
-		refetch: latest.refetch,
-		data:
-			latest.data &&
-			mergeJobRuns(latest.data.observed, ...(history.data?.pages.map((page) => page.items) ?? [])),
-		latestRuns: latest.data?.items,
-		isError: latest.isError || history.isError,
-		hasNextPage: history.data ? history.hasNextPage : !!latest.data?.next_cursor,
-		isFetchingNextPage: history.isFetching,
-		fetchNextPage: () => {
-			if (!jobId || (!latest.data?.next_cursor && !history.hasNextPage)) return Promise.resolve();
-			if (!history.data && latest.data) {
-				const { items, next_cursor } = latest.data;
-				client.setQueryData(historyKey, { pages: [{ items, next_cursor }], pageParams: [null] });
-			}
-			return history.fetchNextPage();
-		},
-	};
-}
-
-export function useJobRunQuery(
-	projectId: string,
-	notebookId: string,
-	jobId: string | null,
-	runId: string | null,
-	enabled: boolean,
-) {
-	return useQuery({
-		...jobRunQueryOptions(projectId, notebookId, jobId ?? '', runId ?? ''),
-		enabled: enabled && !!jobId && !!runId,
-		refetchInterval: (query) =>
-			query.state.data && !isTerminalRun(query.state.data) ? RUNS_POLL_INTERVAL_MS : false,
-	});
-}
-
-export function useCancelJobRun(projectId: string, notebookId: string) {
-	return useApiMutation(
-		({ jobId, runId }: { jobId: string; runId: string }) =>
-			apiData(
-				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs/{rid}/cancel', {
-					params: { path: { pid: projectId, nid: notebookId, jid: jobId, rid: runId } },
-				}),
-			),
-		({ jobId, runId }) => [
-			jobKeys.runs(projectId, notebookId, jobId),
-			jobKeys.run(projectId, notebookId, jobId, runId),
-		],
-	);
-}
-
-async function fetchRunArtifact(
-	projectId: string,
-	notebookId: string,
-	jobId: string,
-	runId: string,
-	artifact: 'html' | 'logs',
-): Promise<string | null> {
-	const res = await fetch(
-		`${notebookPath(projectId, notebookId)}/jobs/${encodeURIComponent(jobId)}/runs/${encodeURIComponent(runId)}/${artifact}`,
-	);
-	if (res.status === 404) {
-		const error = await apiErrorFromResponse(res, 'Run not found');
-		if (isApiErrorCode(error, 'NO_RUN_OUTPUT')) return null;
-		throw error;
-	}
-	if (!res.ok)
-		throw await apiErrorFromResponse(res, `Failed to load run ${artifact} (HTTP ${res.status})`);
-	return res.text();
-}
-
-/** A finished run's rendered output (null while none is captured). Write-once, so cached forever. */
-export function useJobRunHtmlQuery(
-	projectId: string,
-	notebookId: string,
-	jobId: string,
-	runId: string | null,
-	enabled = true,
-) {
-	return useQuery({
-		queryKey: jobKeys.runHtml(projectId, notebookId, jobId, runId ?? ''),
-		queryFn: () => fetchRunArtifact(projectId, notebookId, jobId, runId ?? '', 'html'),
-		enabled: enabled && !!runId,
-		staleTime: Number.POSITIVE_INFINITY,
-	});
-}
-
-/** A finished run's captured logs (editor-only on the server). */
-export function useJobRunLogsQuery(
-	projectId: string,
-	notebookId: string,
-	jobId: string,
-	runId: string | null,
-	enabled = true,
-) {
-	return useQuery({
-		queryKey: jobKeys.runLogs(projectId, notebookId, jobId, runId ?? ''),
-		queryFn: () => fetchRunArtifact(projectId, notebookId, jobId, runId ?? '', 'logs'),
-		enabled: enabled && !!runId,
-		staleTime: Number.POSITIVE_INFINITY,
-	});
-}
-
-const RUN_FOLLOW_RETRY_MS = 2000;
-/** Replace the view this long before its credential expires. */
-const RUN_FOLLOW_RENEW_MARGIN_MS = 60_000;
-
-/**
- * The live view of a run that is executing, or null while its notebook server is not
- * answering yet. The view embeds a short-lived credential, so it is never reused from cache.
- */
-export function useJobRunFollowQuery(
-	projectId: string,
-	notebookId: string,
-	jobId: string,
-	runId: string,
-	enabled: boolean,
-) {
-	return useQuery({
-		queryKey: jobKeys.runFollow(projectId, notebookId, jobId, runId),
-		queryFn: async () => {
-			try {
-				return await apiData(
-					apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs/{rid}/follow', {
-						params: { path: { pid: projectId, nid: notebookId, jid: jobId, rid: runId } },
-					}),
-				);
-			} catch (error) {
-				if (isApiErrorCode(error, 'RUN_NOT_FOLLOWABLE')) return null;
-				throw error;
-			}
-		},
-		enabled,
-		gcTime: 0,
-		staleTime: Number.POSITIVE_INFINITY,
-		// A new view remounts the frame, so refetch only when the current one must be replaced.
-		refetchOnWindowFocus: false,
-		refetchOnReconnect: false,
-		refetchInterval: (query) => {
-			const view = query.state.data;
-			if (!view) return RUN_FOLLOW_RETRY_MS;
-			return Math.max(
-				Date.parse(view.expires_at) - Date.now() - RUN_FOLLOW_RENEW_MARGIN_MS,
-				RUN_FOLLOW_RETRY_MS,
-			);
-		},
-	});
 }
 
 // Sessions

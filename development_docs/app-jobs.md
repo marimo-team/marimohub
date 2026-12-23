@@ -37,6 +37,17 @@ and 404 for a run from another notebook.
 
 For per-visitor limits, see [Queue admission and capacity](../docs/jobs.md#queue-admission-and-capacity).
 
+## Explaining a failure
+
+Display the [diagnostic summary](../docs/jobs.md#diagnostic-summaries) as
+plain text. Fall back to the sanitized error, then the run status.
+
+```python
+if run["status"] in {"failed", "timed_out", "skipped"}:
+    message = run.get("diagnostic_summary") or run.get("error", {}).get("message")
+    print(message or run["status"])
+```
+
 ## Project runs
 
 `jobs.list_project_runs(tag_key="app", tag_value="demo", limit=20)` reads across notebooks

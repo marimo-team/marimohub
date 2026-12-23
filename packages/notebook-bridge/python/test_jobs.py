@@ -21,6 +21,14 @@ def visitor(token, endpoint="https://hub.test/api/app-jobs/v1"):
     return Jobs.from_request(visitor_request(token, endpoint))
 
 
+def execution_run():
+    with patch.dict("os.environ", {
+        "MARIMOHUB_RUN_URL": "https://hub.test/api/job-execution/v1",
+        "MARIMOHUB_RUN_CREDENTIAL": "run-secret",
+    }):
+        return Run()
+
+
 class JobsTest(unittest.TestCase):
     def test_execution_flush_and_acknowledgement_use_only_run_credential(self):
         calls = []
@@ -29,21 +37,38 @@ class JobsTest(unittest.TestCase):
             calls.append((request.full_url, request.headers["Authorization"], json.loads(request.data)))
             return io.BytesIO(b'{"success":true,"data":{}}')
 
-        with patch.dict("os.environ", {"MARIMOHUB_RUN_URL": "https://hub.test/api/job-execution/v1", "MARIMOHUB_RUN_CREDENTIAL": "run-secret"}):
-            run = Run()
+        run = execution_run()
         with patch("jobs.build_opener", return_value=SimpleNamespace(open=respond)):
             run.get_run()
             run.patch_metadata({"report": "s3://results/report", "obsolete": None})
+            run.set_diagnostic_summary("Check the date column.")
             run.acknowledge_stop()
-        self.assertEqual([url.rsplit("/", 1)[1] for url, _, _ in calls], ["get_run", "patch_metadata", "acknowledge_stop"])
+        self.assertEqual(
+            [url.rsplit("/", 1)[1] for url, _, _ in calls],
+            ["get_run", "patch_metadata", "set_diagnostic_summary", "acknowledge_stop"],
+        )
         self.assertTrue(all(token == "Bearer run-secret" for _, token, _ in calls))
+        self.assertEqual(calls[2][2], {"summary": "Check the date column."})
         self.assertEqual(calls[1][2], {"report": "s3://results/report", "obsolete": None})
+
+    def test_diagnostic_failure_is_propagated_without_retry(self):
+        run = execution_run()
+        for error in [
+            HTTPError("https://hub.test", 400, "invalid", {}, None),
+            HTTPError("https://hub.test", 409, "finished", {}, None),
+            TimeoutError("response lost"),
+        ]:
+            with self.subTest(error=error), patch("jobs.build_opener") as opener:
+                opener.return_value.open.side_effect = error
+                with self.assertRaises(type(error)) as raised:
+                    run.set_diagnostic_summary("Check the input.")
+                self.assertIs(raised.exception, error)
+                opener.return_value.open.assert_called_once()
 
     def test_failed_flush_does_not_continue_to_acknowledgement(self):
         for status in [403, 409, 503]:
             with self.subTest(status=status):
-                with patch.dict("os.environ", {"MARIMOHUB_RUN_URL": "https://hub.test/api/job-execution/v1", "MARIMOHUB_RUN_CREDENTIAL": "secret"}):
-                    run = Run()
+                run = execution_run()
                 error = HTTPError("https://hub.test", status, "failure", {}, None)
                 opener = SimpleNamespace(open=Mock(side_effect=error))
                 with patch("jobs.build_opener", return_value=opener):

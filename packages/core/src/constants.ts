@@ -109,6 +109,9 @@ export const MAX_WORKSPACE_BYTES = 100 * 1024 * 1024; // 100MB
 /** Files retained in one mutable local workspace mirror. Directory markers do not count. */
 export const MAX_WORKSPACE_FILES = 1000;
 
+export const MAX_JOB_CAPTURE_BYTES = 16 * 1024 * 1024;
+export const JOB_CAPTURE_FORMAT = 'marimohub.job-events.v1';
+
 /**
  * Per-file cap for session artifacts read off the sandbox on teardown (marimo's
  * rendered HTML and session JSON, plus the source files). An artifact beyond

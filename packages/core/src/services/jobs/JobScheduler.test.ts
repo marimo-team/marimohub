@@ -7,7 +7,7 @@ import type { ProjectAlertDispatcher } from '../../ports/projectAlerts';
 import { paths } from '../../paths';
 import type { SandboxInstance } from '../../ports/sandbox';
 import type { JobRun } from '../../schema';
-import { ACTOR, RecordingCompute, setupTestEnv } from '../../testing';
+import { ACTOR, RecordingCompute, setupTestEnv, startLiveRun } from '../../testing';
 import type { CreateJobInput } from './JobsService';
 import { admit, JobScheduler } from './JobScheduler';
 import type { JobSchedulerConfig, JobSchedulerDeps } from './JobScheduler';
@@ -124,6 +124,59 @@ describe('JobScheduler', () => {
 		await s.drain();
 	};
 
+	it('isolates invalid stored defaults before claiming an occurrence and retries after repair', async () => {
+		const job = await createJob({
+			parameters: { count: '1' },
+			parameter_schema: { fields: { count: { type: 'number', min: 1 } } },
+		});
+		const other = await createJob({ name: 'healthy' });
+		const head = paths.project(pid).notebook(nid).job(job.id).head;
+		await env.bucket.put(head, JSON.stringify({ ...job, parameters: { count: '0' } }));
+		const claim = vi.spyOn(env.jobRuns, 'claimOccurrence');
+		const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		expect(await clock.tick()).toMatchObject({ errors: 1, fired: 1 });
+		expect(claim).toHaveBeenCalledOnce();
+		expect(await env.jobRuns.listRuns(pid, nid, other.id)).toHaveLength(1);
+		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toHaveLength(0);
+		await env.bucket.put(head, JSON.stringify(job));
+		expect(await clock.tick()).toMatchObject({ errors: 0, fired: 1 });
+		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
+			{ parameters: { count: '1' } },
+		]);
+	});
+
+	it('schedules canonical defaults and keeps accepted parameters across schema changes', async () => {
+		const job = await createJob({
+			parameters: { count: '00.0', publish: 'false' },
+			parameter_schema: {
+				fields: { count: { type: 'number', required: true }, publish: { type: 'boolean' } },
+			},
+		});
+		const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		expect(await clock.tick()).toMatchObject({ fired: 1, errors: 0 });
+		const [run] = await env.jobRuns.listRuns(pid, nid, job.id);
+		expect(run.parameters).toEqual({ count: '0', publish: 'false' });
+		const current = await env.jobs.updateJob(
+			pid,
+			nid,
+			job.id,
+			{
+				parameters: { count: '1' },
+				parameter_schema: { fields: { count: { type: 'number', min: 1 } } },
+			},
+			ACTOR,
+		);
+		const attempt = {
+			job: current,
+			parameters: run.parameters,
+			trigger: run.trigger,
+			timeoutSeconds: 600,
+		};
+		await expect(env.jobRuns.enqueue(attempt)).rejects.toThrow('at least 1');
+		const retry = await env.jobRuns.enqueue({ ...attempt, retryOf: run.run_id, attempt: 2 });
+		expect(retry.parameters).toEqual(run.parameters);
+	});
+
 	it.each(['acknowledge', 'deadline'] as const)(
 		'reclaims a stop after restart through %s and retains failed cleanup',
 		async (mode) => {
@@ -216,9 +269,11 @@ describe('JobScheduler', () => {
 			trigger: 'manual',
 			timeoutSeconds: 600,
 			metadata: { seed: 'original' },
+			triggeredBy: ACTOR,
 		});
 		await env.jobRuns.transition(run, 'provision');
 		await env.jobRuns.transition(run, 'start');
+		await env.jobRuns.setDiagnosticSummary(run, 'First attempt failed');
 		await env.jobRuns.patchMetadata(run, { seed: 'computed', report: 'failed-attempt' });
 		await env.jobRuns.transition(run, 'fail');
 		await scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG }).tick();
@@ -226,6 +281,11 @@ describe('JobScheduler', () => {
 			(item) => item.retry_of === run.run_id,
 		);
 		expect(retry?.metadata).toEqual({ seed: 'original' });
+		expect(retry?.triggered_by).toBe(ACTOR);
+		expect(retry?.diagnostic_summary).toBeUndefined();
+		expect((await env.jobRuns.getRun(pid, nid, job.id, run.run_id)).diagnostic_summary).toBe(
+			'First attempt failed',
+		);
 	});
 
 	it('memoizes completed occurrences across the catch-up window without hiding the next occurrence', async () => {
@@ -348,6 +408,29 @@ describe('JobScheduler', () => {
 		},
 	);
 
+	it.each([
+		{ cron: '0 8 * * *', timezone: '+02:00', nextDay: 1 },
+		{ cron: 'Wed Sep 2 2026 06:00', timezone: 'UTC', nextDay: 0 },
+	])(
+		'preserves and fires a saved $cron in $timezone after a rename',
+		async ({ nextDay, ...schedule }) => {
+			const job = await createJob();
+			const key = paths.project(pid).notebook(nid).job(job.id).head;
+			await env.bucket.put(key, JSON.stringify({ ...job, schedule }));
+			const renamed = await env.jobs.updateJob(pid, nid, job.id, { name: 'Renamed' }, ACTOR);
+			expect(renamed.schedule).toEqual(schedule);
+			const clock = scheduler(fakeRunner(env, 'succeed', () => now));
+			expect(await clock.tick()).toMatchObject({ fired: 1, errors: 0 });
+			expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
+				{ scheduled_for: '2026-09-02T06:00:00.000Z' },
+			]);
+			await settle(clock);
+			now += DAY;
+			expect((await clock.tick()).fired).toBe(nextDay);
+			await settle(clock);
+		},
+	);
+
 	it('evaluates snapshot schedules in their configured timezone', async () => {
 		const due = await createJob({
 			schedule: { cron: '0 23 * * *', timezone: 'America/Los_Angeles' },
@@ -387,6 +470,37 @@ describe('JobScheduler', () => {
 		expect(await clock.tick()).toMatchObject({ fired: 0, repaired: 0, skipped: 0, errors: 0 });
 		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
 			{ scheduled_for: occurrence },
+		]);
+	});
+
+	it.each([
+		{ cron: '30 1 * * *', start: '2026-04-04T14:29Z', minutes: [1] },
+		{ cron: '25,40 2 * * *', start: '2026-10-03T15:29Z', minutes: [11, 26] },
+	])('dispatches $cron once per due instant in Lord Howe', async ({ cron, start, minutes }) => {
+		await createJob({ schedule: { cron, timezone: 'Australia/Lord_Howe' } });
+		const runner = fakeRunner(env, 'succeed', () => now);
+		const clock = scheduler(runner);
+		for (let minute = 0; minute <= 45; minute += 5) {
+			now = Date.parse(start) + minute * MINUTE;
+			expect(await clock.tick()).toMatchObject({ errors: 0 });
+			await settle(clock);
+		}
+		expect(runner.executed.map((run) => run.scheduled_for)).toEqual(
+			minutes.map((m) => new Date(Date.parse(start) + m * MINUTE).toISOString()),
+		);
+	});
+
+	it('fires a shifted spring occurrence with the normal ten-minute catch-up window', async () => {
+		const job = await createJob({ schedule: { cron: '30 2 * * *', timezone: 'Europe/Berlin' } });
+		const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		now = Date.parse('2026-03-29T01:29Z');
+		expect(await clock.tick()).toMatchObject({ fired: 0, errors: 0 });
+		now += 5 * MINUTE;
+		expect(await clock.tick()).toMatchObject({ fired: 1, errors: 0 });
+		now += 5 * MINUTE;
+		expect(await clock.tick()).toMatchObject({ fired: 0, errors: 0 });
+		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
+			{ scheduled_for: '2026-03-29T01:30:00.000Z' },
 		]);
 	});
 
@@ -1092,6 +1206,30 @@ describe('JobScheduler', () => {
 		await s.tick();
 		expect(deliver).toHaveBeenCalledTimes(2);
 		expect(await env.bucket.head(paths.jobRunMarker(pid, run.run_id))).toBeNull();
+	});
+
+	it('retries abandoned capture cleanup before sending the completion alert', async () => {
+		const deliver = vi.fn(async () => 'delivered' as const);
+		const job = await createJob({ schedule: undefined, notifications: { on: ['success'] } });
+		const run = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		await startLiveRun(env.jobRuns, run);
+		const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+		await env.bucket.put(files.events, 'partial');
+		await env.jobRuns.transition(run, 'succeed');
+		const remove = env.bucket.delete.bind(env.bucket);
+		const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
+			if ([keys].flat().includes(files.events)) throw new Error('cleanup unavailable');
+			await remove(keys);
+		});
+		const s = scheduler(fakeRunner(env), { projectAlerts: { deliver, test: vi.fn() } });
+		await s.tick();
+		fault.mockRestore();
+		expect(await env.jobRuns.getMarker(run)).not.toBeNull();
+		expect(deliver).not.toHaveBeenCalled();
+		await s.tick();
+		expect(deliver).toHaveBeenCalledOnce();
+		expect(await env.jobRuns.getMarker(run)).toBeNull();
+		expect(await env.bucket.head(files.events)).toBeNull();
 	});
 
 	it('publishes the project locator before alerting so a failed write does not repeat alerts', async () => {

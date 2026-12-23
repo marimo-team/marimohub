@@ -27,18 +27,18 @@ Editors configure two independent settings in **New job** or **Edit job**, or th
 
 Disabling app execution does not change history sharing.
 
-Scoped credentials need `job.trigger` plus source access (`app.read` or `project.read`) to invoke an opted-in job.
-The `run` token preset includes `job.trigger`; the `read` preset does not.
-Existing `notebook.write` credentials retain editor execution without a separate read grant.
-Signed-in consumers still need current source access and the job's execution opt-in.
+To start a consumer run, a scoped token needs `job.trigger` and either
+`app.read` or `project.read`. Use the `run` preset for both grants.
+Editors can start runs with `notebook.write` alone.
 
-Shared summaries include run/source identity, status, triggerer, timestamps, tags,
-metadata, and completed parameters. Active parameters, diagnostics, and rendered output stay
-restricted to the triggerer and editors. Raw logs remain editor-only.
+Shared history shows run and source IDs, status, who started the run,
+timestamps, tags, metadata, and completed parameters. Only editors and the
+person who started the run can see active parameters, the sanitized failure
+message, or rendered output.
+Tags filter history and never grant access.
 
-Every request checks current project and notebook access. Disabling sharing restricts
-future reads but cannot recall viewed data. Deleted sources are unavailable.
-Tags only filter history: matching tags never grant access or combine job policies.
+The hub checks current project and notebook access on every request.
+Sharing changes apply to future reads. Deleted notebooks are unavailable.
 
 To reuse completed inputs, submit their parameters to the current job.
 The new run records the current caller and source version. It continues after the
@@ -66,28 +66,127 @@ lists the methods and the credential rules.
 [`examples/app-jobs/`](https://github.com/marimo-team/marimohub/tree/main/examples/app-jobs) is a
 complete app.
 
+## Project jobs
+
+Open **Jobs** in the project sidebar. **Runs** shows recent attempts across
+notebooks. Combine **Mine** with **Active**, **Failed**, or another status.
+Use **Filters** to match an exact user ID or a case-sensitive tag key and
+value. A user ID replaces **Mine**.
+
+Select a job name to inspect an attempt. Browser **Back** restores your
+filters and position. Each refresh checks up to three pages, starting with
+the newest runs. The selected attempt stays visible if it still matches.
+Use **Load more runs** to find older retries, even after an empty page.
+
+On the **Jobs** tab, search by name and open a job’s menu to edit or
+duplicate it. Your draft stays open when the list refreshes. Scheduled
+times use each job’s time zone. Capacity limits can delay the start.
+
+- **Pause schedule** keeps history and allows manual runs.
+- **Duplicate** copies parameters, retries, timeout, and overlap settings
+  into a private draft. Scheduling, app execution, and alerts start off.
+- **Delete job** removes the job and its run history.
+
 ## Create a schedule
 
-1. Open **Jobs & schedules** from the notebook’s actions menu.
-2. Select **New job** and enter a name.
-3. Enable **Run on a schedule**, then enter a cron expression and time zone.
-4. Select **Create job**.
+1. Open project **Jobs**, select **New job**, and choose a notebook. You can
+   also select **New job** from a saved notebook’s title menu.
+2. Name the job. For a weekday report at 09:00 in Berlin, choose **Weekdays**,
+   set **Time** to **09:00**, and search for **Europe/Berlin**.
+3. Compare the next five occurrences in Berlin and your local time zone.
+   The preview refreshes as each time passes.
+4. Enter defaults as one `key=value` per line or [define typed inputs](#typed-job-inputs).
+   Select **Create job**.
+
+Repeated times run once, on the first pass. Missing times shift forward by the
+clock change. In Berlin, 02:30 becomes 03:30 on the spring transition day.
+Queue delays, overlap rules, and catch-up can affect dispatch. The reference
+Workers deployment checks every five minutes and can miss intervening occurrences.
+
+To edit a job, open **Jobs & schedules** from the notebook title menu. Expressions
+outside the presets open unchanged in **Custom cron**. If a saved schedule
+can’t be previewed, you can still edit other settings.
+
+If an access check fails temporarily, **Retry refresh** keeps your schedule
+and input edits.
+If another editor saves first, **Reload saved job** replaces your draft with
+their version. If the job changes while you’re confirming deletion, the dialog
+closes. Review the updated job before selecting **Delete** again.
 
 <figure class="doc-screenshot doc-screenshot--narrow">
-  <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday cron schedule at 09:00 UTC (new tab)">
-    <img src="/screenshots/job-schedule.png" alt="New job form with a weekday cron schedule at 09:00 UTC" width="670" height="334" loading="lazy" decoding="async" />
+  <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 in Berlin (new tab)">
+    <img src="/screenshots/job-schedule.png" alt="New job form with a weekday schedule at 09:00 in Berlin" width="670" height="908" loading="lazy" decoding="async" />
   </a>
-  <figcaption>This schedule runs the notebook at 09:00 UTC, Monday through Friday.</figcaption>
+  <figcaption>When Berlin enters daylight saving time, 09:00 in Berlin shifts from 01:00 to midnight in Los Angeles.</figcaption>
 </figure>
+
+## Typed job inputs
+
+In **New job** or **Edit job**, choose **Define typed inputs**. Existing defaults
+start as text fields. Add a key and open **Input settings** to choose a type,
+set bounds or choices, and mark a field as required. **Remove input rules**
+returns to free-form editing and keeps your values.
+
+Use **Omit** to leave out an optional text field or **Send empty** to pass
+an empty string.
+
+In the API, `parameters` holds string defaults and `parameter_schema` validates
+both defaults and run overrides.
+
+```json
+{
+	"name": "Forecast",
+	"parameters": { "region": "Europe", "weeks": "0", "publish": "false", "note": "" },
+	"parameter_schema": {
+		"unknown_keys": "reject",
+		"fields": {
+			"region": {
+				"type": "choice",
+				"label": "Sales region",
+				"help": "Select a market for the forecast.",
+				"required": true,
+				"choices": ["Europe", "North America", "Asia Pacific"]
+			},
+			"weeks": { "type": "number", "min": 0, "max": 52 },
+			"publish": { "type": "boolean" },
+			"note": { "type": "string" }
+		}
+	}
+}
+```
+
+Use the same fields with REST or MCP `create_job`. For `mohub jobs create` and
+`mohub jobs update`, pass each JSON object to `--parameters` or `--parameter-schema`.
+To remove rules and keep defaults, PATCH with `{"parameter_schema": null}`.
+
+Scheduled runs and manual triggers use the saved defaults. Supplying `parameters`
+**replaces the whole map**. For example, `jobs.trigger(job_id, parameters={"region": "Europe"})`
+passes only `region`. Passing `{}` fails here because `region` is required.
+
+You can define up to 32 fields and supply up to 32 values. An omitted field
+doesn't count toward the value limit. Extra keys are allowed unless `unknown_keys`
+is `"reject"`. Each field can have a `label` (120 characters), `help` (500 characters)
+and `required`. Required fields need nonempty values in both defaults and overrides.
+
+| Type      | Accepted strings                                                                                            |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `string`  | Preserves whitespace. Optional text can be empty.                                                           |
+| `choice`  | Exact match from 1–50 distinct, nonempty, single-line choices of up to 128 characters each.                 |
+| `boolean` | `"true"` or `"false"`.                                                                                      |
+| `number`  | Finite decimals, including exponents. Bounds are inclusive. Nonzero values that round to zero are rejected. |
+
+Numbers use JavaScript precision and `String(number)` formatting. For example,
+`"1.50"` becomes `"1.5"` and `"-0"` becomes `"0"`. A `string` field preserves
+the original digits in the stored job and run.
+
+Keep secrets out of rules and values. Project members with access to the job or
+its run history can read them.
 
 ## How it works
 
-- **A job belongs to a notebook.** Open **Jobs & schedules** from the notebook's
-  actions menu. On the notebook page, it is in the notebook menu. Click the
-  notebook title to open that menu. Define jobs there: a
-  name, an optional cron schedule with an IANA time zone, parameters, a
-  timeout, a retry policy, and what to do when the previous run is still active.
-  A job without a schedule is manual-only.
+- **A job belongs to one notebook.** Choose **Manual only** to run on demand.
+  For scheduled runs, select an hourly, daily, weekday, or weekly preset, or
+  enter a five-field cron expression and an IANA time zone.
 - **Runs pin notebook source and [Studio views](./persistence.md#studio-views).**
   Each run uses a fresh sandbox. Git-synced notebooks copy the complete workspace
   from the pinned version. Local notebooks use that version's entrypoint,
@@ -95,12 +194,11 @@ complete app.
   values when execution starts. Runs pinned before a folder entered version
   history omit that folder. HTML and logs belong to the run and never advance
   the notebook version.
-- **Parameters reach the notebook as `mo.cli_args()`.** Each `key=value`
-  becomes `--key value` after `--` on the run command, so
-  `mo.cli_args().get("region")` reads it. Values are strings and are never
-  shell-interpolated. A manual run can override the job's stored parameters
-  for that run only. Parameters are visible to project members who can read the
-  job and run history, so they must not contain secrets.
+- **Read parameters with `mo.cli_args()`.** The hub stores values as strings
+  and passes each as one shell-quoted `--key=value` argument after `--`.
+  marimo converts numeric and boolean strings even for `string` and `choice`
+  fields. For example, `mo.cli_args().get("code")` returns `1` for `"001"`,
+  and `"false"` becomes Python's `False`.
 - **Node dispatches from the maintenance replica.** The replica running
   `MARIMOHUB_RUN_MAINTENANCE=true` evaluates schedules every
   `MARIMOHUB_JOBS_TICK_SECONDS`, dispatches queued runs under the concurrency
@@ -148,15 +246,43 @@ complete app.
   duration), attributed to the manual triggerer or to `system` for scheduled
   runs.
 
+## Run once and review attempts
+
+On the notebook's **Jobs** page, **Run now** uses saved defaults. Its arrow
+opens **Run with inputs**. Review the typed fields or enter one unique
+`key=value` per line for a free-form job. Your values replace all defaults
+for this run only. Select **Use current defaults at submission** to pick up
+changes instead. Tags accept a JSON object of strings. Add initial
+[metadata](#run-metadata) under **Advanced**. Keep secrets out of these fields.
+
+Select an attempt to get its permalink. **Queue to start** includes retry delays
+and ends when sandbox provisioning starts. **Elapsed including provisioning**
+measures time from that point. The API does not report execution time separately.
+Retry links depend on access, retention and loaded history.
+
+- **Compare** suggests a previous success. Load older attempts for more choices.
+  With source access, you can open listed versions. They may omit workspace files.
+- **Run again** compares previous parameters with current defaults and uses
+  the latest saved source and rules. Replace outdated choices and omit any
+  disallowed keys before queuing. You can copy tags. Computed metadata stays
+  with the original run.
+- **Request stop** gives a running notebook [time to respond](#cooperative-stop).
+  **Cancel immediately** skips that grace period. Results may be lost.
+
 ## Follow a run while it executes
 
-With `MARIMOHUB_JOBS_LIVE_RUNS=on`, a `running` run on the **Jobs** page shows
-each cell's output as the cell finishes. When the run ends, the page shows the
-stored output.
+With `MARIMOHUB_JOBS_LIVE_RUNS=on`, editors and the person who started the run can open **Output**
+to see cells finish. The tab switches to stored output when available.
 
 The run executes under a marimo server on the sandbox's loopback interface. The
 notebook still runs once, reads its parameters from `mo.cli_args()`, and stores
 the same HTML output and logs.
+
+Live runs also try to save the final session snapshot and ordered host events
+with each attempt. These private files can contain notebook source and outputs.
+They expire with the run and are unavailable through the Jobs API and live view.
+Each file is limited to 16 MiB. A recording can be incomplete or missing even
+when the run succeeds.
 
 Requirements:
 
@@ -180,16 +306,17 @@ A live run differs from other runs:
 Limits of the live view:
 
 - It is read-only. Table search, pagination, and other kernel calls do not work.
-- The live HTML includes notebook source. Console output is available to editors on the
-  **Logs** tab after the run ends.
+- Editors can read console output on the **Logs** tab after the run ends.
 - Outputs over 4 MiB, and outputs that reference kernel-served files, appear
   only in the stored output.
 - Each open view runs one sandbox command per event batch. An API
   replica serves at most eight views of a run.
 
-Following requires access to the run’s output. The view expires at the earliest of one hour,
-the run deadline, or the caller’s credential or entitlement expiry. Before sending more
-events, the hub rechecks access, including PAT revocation, if 10 seconds have elapsed.
+The live view lasts at most one hour and ends at the run deadline or when
+the caller’s credential or entitlement expires, whichever comes first.
+The hub checks access and personal access token (PAT) revocation on every
+connection, including reconnects. On an open stream, it repeats the check
+before sending the next event after 10 seconds.
 
 ## Run states
 
@@ -204,10 +331,9 @@ events, the hub rechecks access, including PAT revocation, if 10 seconds have el
 | `cancelled`    | Stopped by its triggerer or an editor. Sandbox cleanup can still be pending.           |
 | `skipped`      | A scheduled fire declined because the previous run was still active (`forbid` policy). |
 
-When a cell raises, marimo still writes the rendered HTML, so a `failed` run
-usually has output showing where it stopped. The run's `error` carries a
-sanitized code (`NOTEBOOK_FAILED`, `RUN_TIMED_OUT`, …) — never provider
-messages or secrets. Editors can read the captured logs.
+A failed run usually includes rendered HTML showing where execution stopped.
+The triggerer and editors can read the sanitized `error.code` and `error.message`
+and any [diagnostic summary](#diagnostic-summaries). Only editors can read raw logs.
 
 Applications can read run status through the API and recover active runs after
 reconnecting. Closing a browser or app session does not cancel accepted runs.
@@ -270,14 +396,19 @@ for the intended notebooks before using this configuration in production.
 | See job definitions               | Yes                               | Yes                          |
 | See run history                   | Own runs, or shared history       | Yes                          |
 | Open rendered output              | Own runs                          | Yes                          |
-| Follow a running run              | Own runs                          | Yes                          |
+| Follow a live run                 | Own runs                          | Yes                          |
 | Create, configure, or delete jobs | No                                | Yes                          |
 | Trigger a run                     | With `consumer_execution` enabled | Yes                          |
 | Stop a run                        | Own runs, with current access     | Yes                          |
 | Read raw logs                     | No                                | Yes                          |
 
-All access requires current project and notebook authorization.
-Raw logs can contain environment values and tracebacks.
+Unfiltered live and stored output requires both source access (`project.read`)
+and log access (`notebook.write`). Viewers and app users see rendered results,
+including charts, without code, console messages, or tracebacks, even on runs
+they started. The hub withholds exports it cannot safely filter.
+
+Keep secrets out of displayed results. Raw logs may contain environment
+values and tracebacks.
 
 > **Security note.** A run executes the notebook's code with the project's
 > resolved [integration secrets](./integration-secrets.md) and federated
@@ -304,12 +435,13 @@ See [MCP jobs](./mcp.md#run-and-schedule-jobs) for inputs and examples.
 ## API
 
 The paths below are relative to `/api/v1/projects/{pid}/notebooks/{nid}/jobs`.
-HTML and logs return raw content on success. Other responses use the standard envelope.
+HTML and logs return `text/html` and `text/plain` on success. Other responses use the standard envelope.
 Job creation and manual triggers accept an `Idempotency-Key`.
 
 | Method   | Path                       | Notes                                                    |
 | -------- | -------------------------- | -------------------------------------------------------- |
 | `GET`    | `/`                        | List jobs, oldest first, with cursor pagination.         |
+| `POST`   | `/preview-schedule`        | Preview up to five occurrences without creating a job.   |
 | `POST`   | `/`                        | Create; validates cron/time zone/timeout.                |
 | `GET`    | `/{jid}`                   | Read (ETag = `updated_at`).                              |
 | `PATCH`  | `/{jid}`                   | Partial update; `null` clears an optional field.         |
@@ -319,16 +451,25 @@ Job creation and manual triggers accept an `Idempotency-Key`.
 | `GET`    | `/{jid}/runs/{rid}`        | One run.                                                 |
 | `POST`   | `/{jid}/runs/{rid}/cancel` | Cancel (runs are history; never deleted individually).   |
 | `GET`    | `/{jid}/runs/{rid}/html`   | Rendered output, raw `text/html`.                        |
-| `POST`   | `/{jid}/runs/{rid}/follow` | Live view of a running run; see below.                   |
+| `POST`   | `/{jid}/runs/{rid}/follow` | Live view during execution.                              |
 | `GET`    | `/{jid}/runs/{rid}/logs`   | Captured logs, raw `text/plain`, editor-only.            |
+
+`POST /preview-schedule` requires `notebook.write`. As with create and update,
+use recurring five-field cron and an IANA zone, for example
+`{ "cron": "0 9 * * 1-5", "timezone": "Europe/Berlin" }`.
+The response gives the server time in `evaluated_at` and up to five later UTC
+timestamps in `occurrences`. For an enabled job, the catalog’s `next_scheduled_at`
+matches the first occurrence at the same evaluation time. An impossible date
+such as February 31 yields an empty preview and no next scheduled time.
 
 The CLI exposes the same operations under `jobs …`, except `follow`.
 
 `follow` returns `{ html, expires_at }` for a `running` run with `live: true`.
-The HTML embeds a credential for the caller and the run. Show it in a frame with
-`sandbox="allow-scripts"`, and request a new view before `expires_at`. Any other
-run answers 409 with code `RUN_NOT_FOLLOWABLE`. So does a live run in its first
-seconds; retry while it is running.
+The HTML embeds a credential scoped to the caller, run, and permitted output.
+Use a frame with `sandbox="allow-scripts"` and request a new view before
+`expires_at`. If the stream rejects the credential, request a fresh view.
+A run that cannot be followed returns 409 with code `RUN_NOT_FOLLOWABLE`.
+During startup, retry while the run is still active.
 
 ## Run metadata
 
@@ -360,11 +501,36 @@ The server checks the merged map against the same limits.
 Finish updates before the notebook exits: terminal runs and expired deadlines reject writes.
 Retries inherit the original initial metadata and parameters, without computed results from the previous attempt.
 
+## Diagnostic summaries
+
+Use the [execution client](#run-metadata) to tell the triggerer how to fix a problem.
+
+```python
+from marimohub.jobs import Run
+
+if "date" not in columns:
+    Run().set_diagnostic_summary("Add a date column to the CSV and try again.")
+    raise ValueError("Missing date column")
+```
+
+Use nonblank, well-formed Unicode text up to 2,048 UTF-8 bytes. Only tabs and
+line breaks are allowed as control characters.
+
+Each write replaces the current attempt’s summary. Writes close when the run
+finishes, its deadline passes, or the stop grace period ends, whichever comes
+first. Retries start without a summary.
+
+Shared history hides `diagnostic_summary` and `error` from other consumers.
+The hub does not redact your message. Never include secrets, raw exceptions,
+stdout, or stderr.
+
 ## Cooperative stop
 
-Editors can stop any run. With current source access, users can stop their own runs
-even after consumer execution is disabled. Scoped credentials need `job.trigger` or
-`notebook.write` to stop a run.
+Editors can stop any run. People who still have access to the app or notebook
+can stop their own runs even after an editor disables consumer execution.
+A scoped token also needs `job.trigger` or `notebook.write`. A read-only token
+cannot stop a run, even for the person who started it.
+
 Call `jobs.stop(job_id, run_id, grace_seconds=30)`, or send `grace_seconds` to the REST cancel operation.
 Grace accepts integers from 1 through 300, capped by the execution deadline.
 Without grace, cancellation is immediate. Queued and provisioning runs always cancel immediately.

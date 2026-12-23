@@ -1,4 +1,7 @@
-export { JobsService } from './JobsService';
+export { renderedEventData } from './renderedEvents';
+export { renderedRunHtml } from './renderedOutput';
+export { JOB_PREVIEW_LIMIT, previewJobSchedule } from './cron';
+export { JobsService, nextScheduledAt } from './JobsService';
 export type { CreateJobInput, JobLimits, UpdateJobInput } from './JobsService';
 export { JobRunService } from './JobRunService';
 export type { EnqueueRunInput } from './JobRunService';
@@ -16,7 +19,13 @@ export {
 	signRunFollowToken,
 	verifyRunFollowToken,
 } from './runFollow';
-export type { LiveJobRun, RunFollowBatch, RunFollowEvent, RunFollowTokenClaims } from './runFollow';
+export type {
+	LiveJobRun,
+	RunFollowBatch,
+	RunFollowEvent,
+	RunFollowMode,
+	RunFollowTokenClaims,
+} from './runFollow';
 
 export { jobCapabilities, MAX_ACTIVE_CONSUMER_RUNS_PER_JOB, toSharedJobRunSummary } from './access';
 export type { JobCapabilities } from './access';

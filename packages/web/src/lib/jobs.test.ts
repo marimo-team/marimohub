@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	describeSchedule,
+	parseJobParameters,
 	isTerminalRun,
 	RUN_STATUS_LABELS,
 	runDurationMs,
@@ -43,9 +44,36 @@ describe('lib/jobs', () => {
 		);
 	});
 
+	it('rejects duplicate parameter keys across blank lines and Windows line endings', () => {
+		expect(() => parseJobParameters('region=us\r\n\nregion=eu')).toThrow(
+			'Duplicate parameter "region"',
+		);
+	});
+
+	it.each(['succeeded', 'failed', 'cancelled', 'unknown'] as const)(
+		'does not advance a %s attempt without a finish time',
+		(status) => {
+			expect(
+				runDurationMs(
+					{ status, started_at: '2026-09-02T10:00:00Z' },
+					Date.parse('2026-09-02T10:01:00Z'),
+				),
+			).toBeNull();
+		},
+	);
+
 	it('measures a run against its end, or the live clock while running', () => {
 		const now = Date.parse('2026-09-02T10:05:00Z');
 		expect(runDurationMs({}, now)).toBeNull();
+		expect(runDurationMs({ status: 'provisioning', started_at: '2026-09-02T10:04:55Z' }, now)).toBe(
+			5000,
+		);
+		expect(
+			runDurationMs(
+				{ started_at: '2026-09-02T10:02:00Z', finished_at: '2026-09-02T10:01:00Z' },
+				now,
+			),
+		).toBeNull();
 		expect(runDurationMs({ started_at: '2026-09-02T10:00:00Z' }, now)).toBe(5 * 60_000);
 		expect(
 			runDurationMs(

@@ -2096,6 +2096,46 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/jobs': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/**
+		 * List job definitions across a project
+		 * @description Includes paused, manual and never-run jobs. The scan limit (default 100, maximum 500) counts empty notebooks. Follow next_cursor even on empty pages. Restart on cursor expiry (400) or to refresh definitions.
+		 */
+		get: operations['projects.jobs.list'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
+	'/api/v1/projects/{pid}/notebooks/{nid}/jobs/preview-schedule': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		get?: never;
+		put?: never;
+		/**
+		 * Preview the next five occurrences of a notebook schedule
+		 * @description Returns UTC instants strictly after the server evaluation time. Does not save a job or predict queue admission, overlap handling or catch-up.
+		 */
+		post: operations['jobs.previewSchedule'];
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/notebooks/{nid}/jobs': {
 		parameters: {
 			query?: never;
@@ -2137,7 +2177,7 @@ export interface paths {
 		head?: never;
 		/**
 		 * Update a job
-		 * @description Partial update. `null` clears an optional field (schedule, parameters, retry, timeout, notifications).
+		 * @description Partial update. `null` clears an optional field (schedule, parameters, parameter_schema, retry, timeout, notifications).
 		 */
 		patch: operations['jobs.update'];
 		trace?: never;
@@ -2212,7 +2252,7 @@ export interface paths {
 		};
 		/**
 		 * Rendered notebook output of a run
-		 * @description Serves the HTML the run exported, raw. 404 with code `NO_RUN_OUTPUT` when the run captured none (still running, cancelled, or failed before exporting).
+		 * @description Returns rendered HTML. The full export requires both source and log access. Returns 404 with code `NO_RUN_OUTPUT` if output is missing or cannot be safely rendered.
 		 */
 		get: operations['jobs.runs.html'];
 		put?: never;
@@ -5709,6 +5749,17 @@ export interface components {
 		};
 		Job: {
 			id: string;
+			notebook_title?: string;
+			/** @description Caller-specific permissions. Treat absent actions as unavailable. */
+			actions?: {
+				trigger: boolean;
+				manage: boolean;
+			};
+			/**
+			 * Format: date-time
+			 * @description Next scheduled instant for an enabled schedule, when known.
+			 */
+			next_scheduled_at?: string;
 			notebook_id: string;
 			project_id: string;
 			name: string;
@@ -5722,6 +5773,7 @@ export interface components {
 			enabled: boolean;
 			schedule?: components['schemas']['JobSchedule'];
 			parameters?: components['schemas']['JobParameters'];
+			parameter_schema?: components['schemas']['JobParameterSchema'];
 			retry?: components['schemas']['JobRetryPolicy'];
 			timeout_seconds?: number;
 			/**
@@ -5750,13 +5802,52 @@ export interface components {
 			timezone: string;
 		};
 		/**
-		 * @description String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.
+		 * @description Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.
 		 * @example {
 		 *       "region": "eu-west-1"
 		 *     }
 		 */
 		JobParameters: {
 			[key: string]: string;
+		};
+		/** @description Rules for saved defaults and complete replacement maps. Unknown keys are allowed unless unknown_keys is reject. Use lowercase true or false and finite decimal strings. Never include secrets. */
+		JobParameterSchema: {
+			fields: {
+				[key: string]:
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'string';
+					  }
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'boolean';
+					  }
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'choice';
+							choices: string[];
+					  }
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'number';
+							min?: number;
+							max?: number;
+					  };
+			};
+			/** @enum {string} */
+			unknown_keys?: 'allow' | 'reject';
 		};
 		JobRetryPolicy: {
 			max_retries: number;
@@ -5781,6 +5872,7 @@ export interface components {
 			enabled: boolean;
 			schedule?: components['schemas']['JobSchedule'];
 			parameters?: components['schemas']['JobParameters'];
+			parameter_schema?: components['schemas']['JobParameterSchema'];
 			retry?: components['schemas']['JobRetryPolicy'];
 			/**
 			 * @description Run deadline in seconds; capped by MARIMOHUB_JOBS_MAX_TIMEOUT_SECONDS.
@@ -5819,6 +5911,44 @@ export interface components {
 			parameters?: {
 				[key: string]: string;
 			} | null;
+			parameter_schema?: {
+				fields: {
+					[key: string]:
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'string';
+						  }
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'boolean';
+						  }
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'choice';
+								choices: string[];
+						  }
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'number';
+								min?: number;
+								max?: number;
+						  };
+				};
+				/** @enum {string} */
+				unknown_keys?: 'allow' | 'reject';
+			} | null;
 			retry?: {
 				max_retries: number;
 				/** @default 60 */
@@ -5852,6 +5982,17 @@ export interface components {
 				[key: string]: string;
 			};
 			run_id: string;
+			notebook_title?: string;
+			job_name?: string;
+			/** @description Actions available to this caller for this attempt. Treat absent actions as unavailable. */
+			actions?: {
+				trigger: boolean;
+				manage: boolean;
+				stop: boolean;
+				inspect_output: boolean;
+				follow: boolean;
+				read_logs: boolean;
+			};
 			job_id: string;
 			notebook_id: string;
 			project_id: string;
@@ -5917,7 +6058,9 @@ export interface components {
 			deadline_at?: string;
 			/** @description Process exit code when the run command reported one. */
 			exit_code?: number;
-			/** @description Sanitized failure detail, present on failed, timed-out, or skipped runs. */
+			/** @description App-authored plain text for this attempt, up to 2048 UTF-8 bytes. Visible to the triggerer and editors. Fall back to error.message when absent. */
+			diagnostic_summary?: string;
+			/** @description Sanitized failure detail for the triggerer and editors on failed, timed-out, or skipped runs. */
 			error?: {
 				code: string;
 				message: string;
@@ -21597,6 +21740,223 @@ export interface operations {
 			};
 			/** @description Conflict */
 			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'projects.jobs.list': {
+		parameters: {
+			query?: {
+				limit?: number;
+				cursor?: string;
+				notebook_id?: string;
+				/** @description Case-insensitive substring of the job name. */
+				q?: string;
+			};
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Authorized jobs */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: components['schemas']['JobPage'];
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'jobs.previewSchedule': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path: {
+				pid: string;
+				nid: string;
+			};
+			cookie?: never;
+		};
+		requestBody: {
+			content: {
+				'application/json': {
+					/**
+					 * @description Five-field cron expression (minute hour day-of-month month day-of-week).
+					 * @example 0 6 * * 1-5
+					 */
+					cron: string;
+					/**
+					 * @description IANA time zone the cron fields are evaluated in.
+					 * @example Europe/Berlin
+					 */
+					timezone: string;
+				};
+			};
+		};
+		responses: {
+			/** @description Upcoming occurrences, empty if the schedule never matches */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: {
+							/** Format: date-time */
+							evaluated_at: string;
+							occurrences: string[];
+						};
+					};
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
 				headers: {
 					[name: string]: unknown;
 				};

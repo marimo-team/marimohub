@@ -1,4 +1,7 @@
+import { cachedRead } from '@marimo-hub/core/async';
 import {
+	isLiveRun,
+	nextScheduledAt,
 	isTerminalRunStatus,
 	jobCapabilities,
 	MAX_ACTIVE_CONSUMER_RUNS_PER_JOB,
@@ -6,6 +9,8 @@ import {
 } from '@marimo-hub/core/jobs';
 import type { JobCapabilities } from '@marimo-hub/core/jobs';
 import {
+	BUCKET_SCAN_CONCURRENCY,
+	mapWithConcurrency,
 	RunIdSchema,
 	BadRequestError,
 	ForbiddenError,
@@ -27,23 +32,34 @@ import type {
 	ProjectId,
 	RunId,
 } from '@marimo-hub/core';
+import type { MiddlewareHandler } from 'hono';
 import type { z } from 'zod';
-import type { ApiDeps, JobsConfig } from '../context';
+import type { ApiDeps, HonoEnv, JobsConfig } from '../context';
+import { withRequestMemo } from '../requestMemo';
 import { idempotentOperation } from '../idempotency';
 import { appendAudit } from '../log';
 import { decodeCursor, DEFAULT_PAGE_SIZE, encodeCursor, MAX_PAGE_SIZE } from '../pagination';
 import {
 	authorizationService,
+	assertProjectActionOn,
 	assertProjectRole,
+	authorizeNotebookMeta,
+	delegatedPrincipalFailure,
 	loadAuthorizedNotebookMeta,
 	loadSessionProject,
 } from '../shared';
-import type { CreateJobBody, TriggerRunBody, UpdateJobBody } from './schemas';
+import type { CreateJobBody, TriggerRunBody, UpdateJobBody, JobResponseSchema } from './schemas';
 
 export function requireJobs(deps: ApiDeps): JobsConfig {
 	if (!deps.jobs) throw new NotFoundError('Notebook jobs are not enabled on this deployment');
 	return deps.jobs;
 }
+
+export const jobsMiddleware: MiddlewareHandler<HonoEnv> = async (c, next) => {
+	c.header('Cache-Control', 'private, no-store');
+	requireJobs(c.get('deps'));
+	await next();
+};
 
 function jobLimits(deps: ApiDeps) {
 	const config = requireJobs(deps);
@@ -78,6 +94,10 @@ export async function authorizeJobNotebook(
 export type JobNotebookAction = 'project.read' | 'notebook.write';
 export type JobAction = JobNotebookAction | 'job.trigger';
 
+function isAccessDenied(error: unknown) {
+	return error instanceof ForbiddenError || error instanceof NotFoundError;
+}
+
 export async function resolveJobAccess<T>(
 	action: JobAction,
 	resolve: (action: JobNotebookAction) => Promise<T>,
@@ -87,7 +107,7 @@ export async function resolveJobAccess<T>(
 	try {
 		return { target: await resolve('notebook.write'), action: 'notebook.write' };
 	} catch (error) {
-		if (!(error instanceof ForbiddenError || error instanceof NotFoundError)) throw error;
+		if (!isAccessDenied(error)) throw error;
 		return { target: await resolve('project.read'), action: 'project.read' };
 	}
 }
@@ -217,7 +237,7 @@ export async function triggerJobRun(
 				job: current,
 				trigger: 'manual',
 				triggeredBy: user.id,
-				parameters: body?.parameters ?? current.parameters,
+				parameters: body?.parameters,
 				tags: body?.tags,
 				metadata: body?.metadata,
 				sourceVersionId:
@@ -261,20 +281,42 @@ export async function loadJobRun(deps: ApiDeps, job: JobDefinition, rid: RunId) 
 	return run;
 }
 
-/** A run whose rendered output the user may read. Anything else is a 404. */
+type RunIds = [pid: ProjectId, nid: NotebookId, jid: JobId, rid: RunId];
+
 export async function loadReadableRun(
 	deps: ApiDeps,
 	user: AuthenticatedPrincipal,
-	pid: ProjectId,
-	nid: NotebookId,
-	jid: JobId,
-	rid: RunId,
+	...[pid, nid, jid, rid]: RunIds
 ) {
 	const target = await loadAuthorizedJob(deps, user, pid, nid, jid);
 	const run = await loadJobRun(deps, target.job, rid);
-	if (!(await getJobCapabilities(deps, target, target.job, run)).canReadHtml)
-		throw new NotFoundError('Run output not found');
-	return { target, run };
+	const capabilities = await getJobCapabilities(deps, target, target.job, run);
+	if (!capabilities.canReadHtml) throw new NotFoundError('Run output not found');
+	return { target, run, capabilities };
+}
+
+export async function loadRunView(deps: ApiDeps, user: AuthenticatedPrincipal, ...ids: RunIds) {
+	const { target, run, capabilities } = await loadReadableRun(deps, user, ...ids);
+	// Unfiltered exports and live events can contain both code and diagnostics.
+	const unfiltered =
+		capabilities.canReadLogs &&
+		(await authorizationService(deps).authorize(user, 'project.read', jobResource(target))).allowed;
+	return { user, run, unfiltered };
+}
+
+export type RunViewAccess = Awaited<ReturnType<typeof loadRunView>>;
+
+export async function recheckRunView(deps: ApiDeps, user: AuthenticatedPrincipal, ...ids: RunIds) {
+	if (await delegatedPrincipalFailure(deps, user)) throw new NotFoundError('Run not found');
+	return loadRunView(withRequestMemo(deps), user, ...ids);
+}
+
+function jobResource(target: AuthorizedNotebook) {
+	return {
+		kind: 'project' as const,
+		project: target.project,
+		notebookLabels: target.notebook.security_labels ?? null,
+	};
 }
 
 export async function getJobCapabilities(
@@ -283,21 +325,121 @@ export async function getJobCapabilities(
 	job: JobDefinition,
 	run?: JobRun,
 ): Promise<JobCapabilities> {
+	return jobCapabilities({ ...(await jobPermissions(deps, target)), job, run });
+}
+
+async function jobPermissions(deps: ApiDeps, target: AuthorizedNotebook) {
 	const authz = authorizationService(deps);
-	const resource = {
-		kind: 'project' as const,
-		project: target.project,
-		notebookLabels: target.notebook.security_labels ?? null,
-	};
+	const resource = jobResource(target);
 	const editor = await authz.authorize(target.user, 'notebook.write', resource);
 	const trigger = await authz.authorize(target.user, 'job.trigger', resource);
-	return jobCapabilities({
-		job,
-		run,
-		userId: target.user.id,
-		editor: editor.allowed,
-		triggerAllowed: trigger.allowed,
+	return { userId: target.user.id, editor: editor.allowed, triggerAllowed: trigger.allowed };
+}
+
+export async function jobProjection(deps: ApiDeps, target: AuthorizedNotebook, now = Date.now()) {
+	const permissions = await jobPermissions(deps, target);
+	const { project, notebook, user } = target;
+	const manage =
+		notebook.security_labels === undefined
+			? permissions.editor
+			: await permits(async () => {
+					await assertProjectActionOn(project, user, 'notebook.write', deps);
+					await authorizeNotebookMeta(deps, project, notebook, user, 'notebook.write');
+				});
+	const deleting = new Map<JobId, Promise<boolean>>();
+	const isDeleting = (id: JobId) =>
+		cachedRead(deleting, id, () =>
+			deps.services.jobs.isDeleting({
+				project_id: project.id,
+				notebook_id: notebook.id,
+				id,
+			}),
+		);
+	const actions = (caps: JobCapabilities, blocked: boolean) => ({
+		trigger: caps.canTrigger && !blocked,
+		manage: manage && !blocked,
 	});
+	return {
+		async job(job: z.infer<typeof JobResponseSchema>, { published }: { published?: boolean } = {}) {
+			const blocked = published === undefined ? await isDeleting(JobId.parse(job.id)) : !published;
+			return {
+				...job,
+				notebook_title: notebook.title,
+				next_scheduled_at: blocked ? undefined : nextScheduledAt(job, now),
+				actions: actions(jobCapabilities({ ...permissions, job }), blocked),
+			};
+		},
+		async run(job: JobDefinition, run: JobRun, surface: 'rest' | 'app' = 'rest') {
+			const caps = jobCapabilities({ ...permissions, job, run });
+			const visible = projectJobRun(run, caps);
+			if (!visible || surface === 'app') return visible;
+			const output = caps.canReadHtml;
+			return {
+				...visible,
+				notebook_title: notebook.title,
+				job_name: job.name,
+				actions: {
+					...actions(caps, await isDeleting(job.id)),
+					stop: caps.canStop === true && !isTerminalRunStatus(run.status),
+					inspect_output: output && (run.output?.html_bytes ?? 0) > 0,
+					follow:
+						output &&
+						!!deps.jobs?.liveRuns?.signingSecret &&
+						!!deps.compute.connectExisting &&
+						isLiveRun(run) &&
+						(!run.deadline_at || Date.parse(run.deadline_at) > now),
+					read_logs: manage && caps.canReadLogs && run.output?.logs_bytes !== undefined,
+				},
+			};
+		},
+	};
+}
+
+export async function projectJobAccess(
+	deps: ApiDeps,
+	user: AuthenticatedPrincipal,
+	pid: ProjectId,
+) {
+	requireJobs(deps);
+	const project = await loadSessionProject(deps.services.projects, pid, user, deps);
+	const action = authorizationService(deps).appReadAction(user, project);
+	const now = Date.now();
+	const projections = new Map<NotebookId, ReturnType<typeof jobProjection>>();
+	const load = (nid: NotebookId) => loadAuthorizedNotebookMeta(deps, project, nid, user, action);
+	return {
+		canRead: (nid: NotebookId) => permits(() => load(nid)),
+		projection: (nid: NotebookId) =>
+			cachedRead(projections, nid, async () => {
+				// Revalidate after the scan in case a move or label change raced hydration.
+				const notebook = await load(nid);
+				return jobProjection(deps, { project, notebook, user }, now);
+			}),
+	};
+}
+
+async function permits(check: () => Promise<unknown>) {
+	try {
+		await check();
+		return true;
+	} catch (error) {
+		if (isAccessDenied(error)) return false;
+		throw error;
+	}
+}
+
+export async function mapVisibleJobs<T, R>(
+	items: readonly T[],
+	project: (item: T) => Promise<R | null>,
+) {
+	const results = await mapWithConcurrency(items, BUCKET_SCAN_CONCURRENCY, async (item) => {
+		try {
+			return await project(item);
+		} catch (error) {
+			if (isAccessDenied(error)) return null;
+			throw error;
+		}
+	});
+	return results.filter((item) => item !== null);
 }
 
 export async function requestJobRunStop(

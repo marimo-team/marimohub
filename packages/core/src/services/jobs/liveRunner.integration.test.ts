@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
@@ -7,7 +7,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SandboxInstance } from '../../ports/sandbox';
-import { JOB_LIVE_RUNNER } from './liveRunner';
+import { makeFakeSandbox } from '../../testing';
+import { shellQuote } from '../runtime/shell';
+import { jobShellCommand, JOB_OUTPUT_FILE, parseExitCode } from './JobRunner';
+import { paths } from '../../paths';
+import { CURRENT_JOB_RUN_VERSION, JOB_CAPTURE_KINDS } from '../../schema';
+import type { JobRun } from '../../schema';
+import { MemoryBucket } from '../../testing/MemoryBucket';
+import { reconstruct } from '../../testing/readJobCapture';
+import type { CaptureKind } from './jobCapture';
+import { JobRunService } from './JobRunService';
+import { JOB_CAPTURE_FILES, MAX_JOB_CAPTURE_BYTES } from './liveCapture';
+import { identity, liveRunner, runnerFixture } from './liveRunner.fixture';
 import { readRunEvents, readRunFollowShell } from './runFollow';
 import type { LiveJobRun, RunFollowEvent } from './runFollow';
 
@@ -16,6 +27,10 @@ import type { LiveJobRun, RunFollowEvent } from './runFollow';
 const python = process.env.MARIMO_HOST_INTEGRATION_PYTHON;
 // Optional: an interpreter whose marimo predates the host protocol, for the fallback path.
 const legacyPython = process.env.MARIMO_LEGACY_INTEGRATION_PYTHON;
+
+function runnerWith(setup: string) {
+	return `${runnerFixture}\n${setup}\nsys.exit(main())`;
+}
 
 const cell = (body: string, signature = '_()') =>
 	`@app.cell\ndef ${signature}:\n${body
@@ -55,6 +70,25 @@ def _(mo):
 if __name__ == "__main__":
     app.run()
 `;
+
+const RECORDED = notebook(
+	`@app.cell
+def seed():
+    import marimo as mo
+    import time
+    value = 21
+    mo.md("initial result")
+    return mo, time, value
+`,
+	cell(
+		`mo.output.replace(mo.md("intermediate"))
+time.sleep(0.2)
+mo.output.clear()
+mo.md(f"final result {value * 2}")`,
+		'update(mo, time, value)',
+	),
+	cell('raise RuntimeError(f"synthetic failure {value}")', 'failure(value)'),
+);
 
 const SLOW = `import marimo
 
@@ -100,6 +134,7 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 	interface RunOptions {
 		file?: string;
 		interpreter?: string;
+		runner?: string;
 		/** Called once the runner process exists. */
 		started?: (child: ReturnType<typeof spawn>) => void;
 	}
@@ -108,8 +143,8 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		const file = options.file ?? 'notebook.py';
 		await mkdir(join(root, file, '..'), { recursive: true });
 		await writeFile(join(root, file), source);
-		const output = '__marimo__/job_output.html';
-		const args = ['-c', JOB_LIVE_RUNNER, file, '-o', output, ...parameters];
+		const output = JOB_OUTPUT_FILE;
+		const args = ['-c', options.runner ?? liveRunner, file, '-o', output, ...parameters];
 		const started = Date.now();
 		const result = await new Promise<{
 			code: number | null;
@@ -132,13 +167,44 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 			});
 			options.started?.(child);
 		});
+		const seconds = (Date.now() - started) / 1000;
 		const html = await readFile(join(root, output), 'utf8').catch(() => null);
 		return {
 			...result,
 			html,
-			seconds: (Date.now() - started) / 1000,
+			seconds,
 			files: await readdir(join(root, '__marimo__')),
 		};
+	}
+
+	async function capture(kind: CaptureKind, status: string | string[] = 'complete') {
+		const path = join(root, '__marimo__', JOB_CAPTURE_FILES[kind]);
+		const info = await stat(path);
+		expect(info.mode & 0o777).toBe(0o600);
+		expect(info.size).toBeLessThanOrEqual(MAX_JOB_CAPTURE_BYTES);
+		const text = await readFile(path, 'utf8');
+		const lines = text.trimEnd().split('\n');
+		const summary = JSON.parse(lines.pop()!);
+		expect(
+			[status].flat(),
+			`${kind} stopped after ${summary.count} events (${summary.reason})`,
+		).toContain(summary.status);
+		expect(summary).toMatchObject({
+			...identity,
+			format: 'marimohub.job-events.v1',
+			type: 'summary',
+			kind,
+			count: lines.length,
+		});
+		const events = lines.map((line, index) => {
+			const item = JSON.parse(line) as { event: string; data: string; seq: number };
+			expect(item.seq).toBe(index + 1);
+			expect(item.event).not.toBe('console');
+			return item;
+		});
+		if (kind === 'events' && summary.status !== 'complete')
+			expect(reconstruct(text).completeHistory).toBe(false);
+		return { summary, events, size: info.size };
 	}
 
 	const exec = (command: string, args: string[]) =>
@@ -189,6 +255,166 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 			socket.once('error', () => resolve(false));
 		});
 
+	it.each(['export', 'live'])(
+		'passes each job parameter as one argument through the %s runner',
+		async (mode) => {
+			const received = join(root, 'received.json');
+			const source = notebook(
+				cell(`import json
+from pathlib import Path
+import marimo as mo
+Path(${JSON.stringify(received)}).write_text(json.dumps(mo.cli_args().to_dict()))`),
+			);
+			await writeFile(join(root, 'notebook.py'), source);
+			const runner = mode === 'live' ? `-c ${shellQuote(liveRunner)}` : '-m marimo export html';
+			const start = `${shellQuote(python!)} ${runner} notebook.py -o ${JOB_OUTPUT_FILE}`;
+			const text = {
+				note: '--extra=1',
+				expression: 'a=b=c',
+				empty: '',
+				raw: "  O'Brien $HOME; $(echo changed)  ",
+				separator: '--',
+				lines: 'one\n--extra=two',
+			};
+			const command = await jobShellCommand(makeFakeSandbox().instance, root, start, {
+				timeout_seconds: 60,
+				live: mode === 'live' ? { workdir: root } : undefined,
+				parameters: {
+					...text,
+					count: '-2',
+					code: '001',
+					publish: 'false',
+					ratio: '-1.25',
+				},
+			});
+			const { stdout, stderr } = await exec('sh', ['-c', command]);
+			expect(parseExitCode(stdout), stderr).toBe(0);
+			expect(stderr).not.toContain('exporting without a live view');
+			expect(JSON.parse(await readFile(received, 'utf8'))).toEqual({
+				...text,
+				count: -2,
+				code: 1,
+				publish: false,
+				ratio: -1.25,
+			});
+		},
+	);
+
+	it('reconstructs a failed attempt from private bucket objects after host teardown', async () => {
+		// Check real credentials in memory without writing them to a fixture or test output.
+		const runner = runnerWith(String.raw`
+tokens = set()
+request, publish = call, Capture.publish
+
+def remember(url, token, *args, **kwargs):
+    tokens.add(token.encode())
+    return request(url, token, *args, **kwargs)
+
+def checked_publish(self, lines, summary):
+    if not tokens or any(token in line for token in tokens for line in [*lines, summary]):
+        return
+    publish(self, lines, summary)
+
+call, Capture.publish = remember, checked_publish`);
+		const result = await run(RECORDED, [], { runner });
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain('synthetic failure 21');
+		expect(result.files).not.toContain('.job_host.json');
+
+		const bucket = new MemoryBucket();
+		const runs = new JobRunService(bucket);
+		const attempt: JobRun = {
+			...identity,
+			schema_version: CURRENT_JOB_RUN_VERSION,
+			trigger: 'manual',
+			status: 'running',
+			live: { workdir: root },
+			timeout_seconds: 120,
+			queued_at: new Date().toISOString(),
+		};
+		const files = paths
+			.project(attempt.project_id)
+			.notebook(attempt.notebook_id)
+			.job(attempt.job_id)
+			.run(attempt.run_id);
+		await bucket.put(files.record, JSON.stringify(attempt));
+		const descriptors: JobRun['capture'] = {};
+		for (const kind of JOB_CAPTURE_KINDS) {
+			const bytes = await readFile(join(root, '__marimo__', JOB_CAPTURE_FILES[kind]));
+			descriptors[kind] = await runs.putCapture(attempt, kind, bytes);
+			expect(descriptors[kind]).toMatchObject({ status: 'complete', bytes: bytes.length });
+		}
+		const { run: terminal } = await runs.transition(attempt, 'fail', () => ({
+			capture: descriptors,
+		}));
+		expect(terminal.capture).toEqual(descriptors);
+		await rm(root, { recursive: true });
+		async function retained(kind: CaptureKind) {
+			const text = await (await bucket.get(files[kind]))!.text();
+			expect(
+				/authorization|bearer|marimo-attachment|idempotency-key|marimo-session-id|last-event-id/i.test(
+					text,
+				),
+			).toBe(false);
+			return text;
+		}
+		const trace = await retained('events');
+		const final = await retained('snapshot');
+		const history = reconstruct(trace);
+		const snapshot = reconstruct(final);
+		expect(history.completeHistory).toBe(true);
+		expect(snapshot.completeHistory).toBe(false);
+		expect(history.order).toHaveLength(3);
+		expect(history.order).toEqual(snapshot.order);
+		expect([...history.failedCells]).toEqual([history.order[2]]);
+		expect(history.failedCells).toEqual(snapshot.failedCells);
+		expect(history.outputs).toEqual(snapshot.outputs);
+		expect(history.outputs.size).toBe(2);
+		const values = [...history.outputs.values()].join('');
+		expect(values).toContain('initial result');
+		expect(values).toContain('final result 42');
+		expect(values).not.toContain('intermediate');
+		expect(
+			trace
+				.split('\n')
+				.some((line) => line.includes('"event":"output"') && line.includes('intermediate')),
+		).toBe(true);
+	});
+
+	it.runIf(process.env.MARIMO_CAPTURE_BENCH === '1')(
+		'measures live recording overhead',
+		{ timeout: 300_000 },
+		async () => {
+			const off = runnerWith(
+				'from contextlib import nullcontext\nCapture = lambda *_: nullcontext()',
+			);
+			const timings: Record<'on' | 'off' | CaptureKind, number[]> = {
+				off: [],
+				on: [],
+				events: [],
+				snapshot: [],
+			};
+			for (let pair = -1; pair < 10; pair++) {
+				for (const enabled of [pair % 2 === 0, pair % 2 !== 0]) {
+					const result = await run(RECORDED, [], { runner: enabled ? liveRunner : off });
+					expect(result.code).toBe(1);
+					expect(result.stderr).toContain('synthetic failure 21');
+					expect(result.html?.includes('final result 42')).toBe(true);
+					if (pair >= 0) timings[enabled ? 'on' : 'off'].push(result.seconds);
+					for (const kind of JOB_CAPTURE_KINDS) {
+						if (!enabled) {
+							expect(result.files).not.toContain(JOB_CAPTURE_FILES[kind]);
+							continue;
+						}
+						const { size } = await capture(kind);
+						if (pair >= 0) timings[kind].push(size);
+					}
+				}
+			}
+			console.log(JSON.stringify(timings));
+		},
+	);
+
 	it('runs every cell once, forwards parameters, and writes the export', async () => {
 		const result = await run(NOTEBOOK, ['--', '--value', '42']);
 
@@ -197,6 +423,16 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		expect(result.stdout).toBe('value: 42\n');
 		expect(result.html).toContain('rendered 42');
 		expect(result.html).toContain('independent');
+		const snapshot = await capture('snapshot');
+		const trace = await capture('events');
+		expect(snapshot.events.at(-1)?.event).toBe('ready');
+		expect(snapshot.events.map((item) => item.event)).toEqual(
+			expect.arrayContaining(['cell', 'analysis', 'execution', 'output']),
+		);
+		expect(snapshot.summary.host_run_id).toEqual(expect.any(String));
+		expect(snapshot.summary.host_run_id).not.toBe(identity.run_id);
+		expect(trace.summary.host_run_id).toBe(snapshot.summary.host_run_id);
+		expect(trace.events.at(-1)?.data).toContain(snapshot.summary.host_run_id);
 		// The follower descriptor carries the host token and must not outlive the server.
 		expect(result.files).not.toContain('.job_host.json');
 	});
@@ -207,7 +443,122 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		expect(result.code).toBe(1);
 		expect(result.stdout).toBe('value: 7\n');
 		expect(result.stderr).toContain('RuntimeError: boom');
+		for (const kind of ['events', 'snapshot'] as const) {
+			const { events } = await capture(kind);
+			expect(events.some((e) => e.event === 'execution' && e.data.includes('boom'))).toBe(true);
+		}
 		expect(result.html).toContain('independent');
+	});
+
+	it('retains intermediate outputs without a viewer and leaves final state in the snapshot', async () => {
+		const result = await run(
+			notebook(
+				cell(`import marimo as mo
+import time
+mo.output.replace(mo.md("intermediate"))
+time.sleep(0.2)
+mo.output.clear()
+time.sleep(0.2)
+mo.md("final state")`),
+			),
+		);
+		expect(result.code).toBe(0);
+		const outputs = async (kind: CaptureKind) =>
+			(await capture(kind)).events.filter((e) => e.event === 'output').map((e) => e.data);
+		const trace = await outputs('events');
+		const snapshot = await outputs('snapshot');
+		expect(trace.join('')).toContain('intermediate');
+		expect(snapshot.join('')).not.toContain('intermediate');
+		expect(snapshot.join('')).toContain('final state');
+		expect(trace.at(-1)).toContain('final state');
+	});
+
+	it('keeps a full snapshot after transient outputs exhaust the recording budget', async () => {
+		const result = await run(
+			notebook(
+				cell(`import marimo as mo
+import time
+for letter in "abcd":
+    mo.output.replace(mo.plain_text(letter * 5_000_000))
+    time.sleep(0.3)
+mo.md("small final output")`),
+			),
+		);
+		expect(result.code).toBe(0);
+		expect(result.html).toContain('small final output');
+		expect((await capture('events', 'truncated')).summary.reason).toBe('byte_limit');
+		const snapshot = await capture('snapshot');
+		expect(
+			snapshot.events.some((e) => e.event === 'output' && e.data.includes('small final output')),
+		).toBe(true);
+	});
+
+	it('records a missing file error without losing the export', async () => {
+		const result = await run(notebook(cell('open("missing.csv")')));
+		expect(result.code).toBe(1);
+		expect(result.html).toContain('<html');
+		expect(
+			(await capture('snapshot')).events.some(
+				(e) => e.event === 'execution' && e.data.includes('FileNotFoundError'),
+			),
+		).toBe(true);
+	});
+
+	async function expectSuccessfulExport(runner: string) {
+		const result = await run(NOTEBOOK, ['--', '--value', '5'], { runner });
+		expect(result.code).toBe(0);
+		expect(result.stdout).toBe('value: 5\n');
+		expect(result.stderr).toBe('');
+		expect(result.html).toContain('rendered 5');
+	}
+
+	it('keeps the trace and HTML when the final connection closes before ready', async () => {
+		const runner = runnerWith(String.raw`
+original = Capture.consume
+
+def interrupt(self, response):
+    if self.kind == "snapshot":
+        for line in bounded_lines(response):
+            if line in (b"\n", b"\r\n"):
+                response.close()
+                raise EOFError()
+    return original(self, response)
+
+Capture.consume = interrupt`);
+		await expectSuccessfulExport(runner);
+		expect((await capture('snapshot', 'incomplete')).summary.reason).toBe('disconnected');
+		await capture('events');
+	});
+
+	it('preserves a failed run and trace when the snapshot cannot be published', async () => {
+		await mkdir(join(root, '__marimo__', JOB_CAPTURE_FILES.snapshot));
+		const result = await run(NOTEBOOK, ['--', '--value', '7', '--fail', 'yes']);
+		expect(result.code).toBe(1);
+		expect(result.stdout).toBe('value: 7\n');
+		expect(result.stderr).toContain('RuntimeError: boom');
+		expect(result.stderr).not.toContain('.job_snapshot');
+		expect(result.html).toContain('independent');
+		expect(result.files.some((name) => name.startsWith('tmp'))).toBe(false);
+		await capture('events');
+	});
+
+	it.each(['events', 'snapshot'] as const)('exports once when %s never connects', async (kind) => {
+		const runner = runnerWith(String.raw`
+original = Capture.stream
+
+def stall(self):
+    if self.kind == "${kind}":
+        threading.Event().wait()
+    return original(self)
+
+Capture.stream = stall`);
+		await expectSuccessfulExport(runner);
+		expect((await capture(kind, 'incomplete')).summary).toMatchObject({
+			reason: 'timeout',
+			count: 0,
+			connections: 0,
+		});
+		await capture(kind === 'events' ? 'snapshot' : 'events');
 	});
 
 	it('ignores results saved by an earlier session of the notebook', async () => {
@@ -241,6 +592,9 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 
 		expect(result.code).toBe(0);
 		expect(result.html).toContain('<html');
+		const { summary } = await capture('events', ['complete', 'incomplete']);
+		expect(summary.status).toBe(summary.host_run_id ? 'complete' : 'incomplete');
+		await capture('snapshot');
 	});
 
 	it('lets a follower read the run while it executes, and nothing after it ends', async () => {
@@ -306,6 +660,17 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		).toBeGreaterThanOrEqual(1);
 		expect(outputs.every((event) => event.data.length < 100_000)).toBe(true);
 		expect(result.html!.length).toBeGreaterThan(15_000_000);
+		const trace = await capture('events', 'truncated');
+		expect(trace.summary.reason).toBe('byte_limit');
+		expect(trace.events.some((e) => e.event === 'output' && e.data.length > 4_000_000)).toBe(true);
+
+		const snapshot = await capture('snapshot', ['truncated', 'incomplete']);
+		expect(snapshot.events.some((e) => e.event === 'ready')).toBe(false);
+		if (snapshot.summary.status === 'truncated') {
+			expect(snapshot.summary.reason).toBe('byte_limit');
+		} else {
+			expect(['disconnected', 'timeout']).toContain(snapshot.summary.reason);
+		}
 	});
 
 	it('fails within seconds when the kernel exits, where the export would hang', async () => {
@@ -315,6 +680,12 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		expect(result.seconds).toBeLessThan(40);
 		expect(result.stdout).toBe('before\n');
 		expect(result.stderr).toContain('The kernel exited with error code 7');
+		if (result.files.includes(JOB_CAPTURE_FILES.snapshot)) {
+			expect((await capture('snapshot')).events.at(-1)?.event).toBe('ready');
+			await capture('events');
+		} else {
+			await capture('events', 'incomplete');
+		}
 		expect(result.html).toBeNull();
 	});
 
@@ -412,6 +783,8 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		expect(await listening(port)).toBe(false);
 		expect(result.files).not.toContain('.job_host.json');
 		expect(result.files).not.toContain('.job_follow.html');
+		expect(result.files).not.toContain(JOB_CAPTURE_FILES.snapshot);
+		await capture('events', 'incomplete');
 		expect(result.html).toBeNull();
 	});
 
@@ -448,6 +821,8 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		expect(live.code).toBe(0);
 		expect(live.stdout).toBe('value: 6\n');
 		expect(fallback.stderr).toContain('this run cannot be followed');
+		expect(fallback.files).not.toContain(JOB_CAPTURE_FILES.snapshot);
+		expect(fallback.files).not.toContain(JOB_CAPTURE_FILES.events);
 		const launched = (await readFile(join(root, 'launched.txt'), 'utf8')).trim().split('\n');
 		expect(launched.map((line) => line.split(' ')[0])).toEqual(['edit', 'edit', 'export']);
 	});
@@ -464,12 +839,15 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 	it.skipIf(!legacyPython)(
 		'falls back to the plain export when marimo has no host protocol',
 		async () => {
+			for (const name of Object.values(JOB_CAPTURE_FILES))
+				await writeFile(join(root, '__marimo__', name), 'stale', { mode: 0o600 });
 			const result = await run(NOTEBOOK, ['--', '--value', '9'], { interpreter: legacyPython });
 
 			expect(result.stderr).toContain('this run cannot be followed');
 			expect(result.code).toBe(0);
 			expect(result.html).toContain('rendered 9');
 			expect(result.files).not.toContain('.job_host.json');
+			for (const name of Object.values(JOB_CAPTURE_FILES)) expect(result.files).not.toContain(name);
 		},
 	);
 

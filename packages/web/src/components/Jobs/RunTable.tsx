@@ -1,9 +1,24 @@
+import { Button } from '@/components/ui';
+import type { RunHistory } from '@/api/jobRuns';
 import { useNow } from '@/hooks/useNow';
-import { isTerminalRun, runDurationMs } from '@/lib/jobs';
+import { hasLiveDuration, runDurationMs } from '@/lib/jobs';
 import { formatAbsolute, formatElapsed, formatRelative } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import type { JobRun } from '@/types';
 import { RunStatusChip } from './RunStatusChip';
+
+export function LoadMoreRuns({ history, label }: { history: RunHistory; label: string }) {
+	if (!history.hasNextPage) return null;
+	return (
+		<Button
+			size="sm"
+			isDisabled={history.isFetchingNextPage}
+			onPress={() => void history.fetchNextPage()}
+		>
+			{history.isFetchingNextPage ? 'Loading…' : label}
+		</Button>
+	);
+}
 
 interface RunTableProps {
 	runs: JobRun[];
@@ -12,7 +27,7 @@ interface RunTableProps {
 }
 
 export function RunTable({ runs, selectedRunId, onSelect }: RunTableProps) {
-	const now = useNow(runs.some((run) => !isTerminalRun(run)) ? 1000 : null);
+	const now = useNow(runs.some(hasLiveDuration) ? 1000 : null);
 	if (runs.length === 0) {
 		return <p className="text-xs text-muted-foreground">No runs yet.</p>;
 	}
@@ -21,7 +36,7 @@ export function RunTable({ runs, selectedRunId, onSelect }: RunTableProps) {
 			<thead className="text-left text-muted-foreground">
 				<tr className="border-b">
 					<th className="py-1.5 pr-3 font-medium">Status</th>
-					<th className="py-1.5 pr-3 font-medium">Trigger</th>
+					<th className="py-1.5 pr-3 font-medium max-md:hidden">Trigger</th>
 					<th className="py-1.5 pr-3 font-medium">Queued</th>
 					<th className="py-1.5 pr-3 font-medium">Duration</th>
 					<th className="py-1.5 font-medium">Attempt</th>
@@ -49,7 +64,7 @@ export function RunTable({ runs, selectedRunId, onSelect }: RunTableProps) {
 								/>
 								<RunStatusChip run={run} />
 							</td>
-							<td className="py-1.5 pr-3 capitalize">{run.trigger}</td>
+							<td className="py-1.5 pr-3 capitalize max-md:hidden">{run.trigger}</td>
 							<td className="py-1.5 pr-3 tabular-nums" title={formatAbsolute(run.queued_at)}>
 								{formatRelative(run.queued_at)}
 							</td>

@@ -1,15 +1,27 @@
 import { z } from 'zod';
 import { ulid } from 'ulidx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Millis } from '../../duration';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { NotFoundError } from '../../errors';
-import { createRunId, RunId, SandboxId } from '../../ids';
+import { createNotebookId, createRunId, RunId, SandboxId } from '../../ids';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
-import type { JobDefinition } from '../../schema';
-import { ACTOR, MemoryBucket, setupTestEnv, uid } from '../../testing';
+import type { JobDefinition, JobRun } from '../../schema';
+import {
+	ACTOR,
+	MemoryBucket,
+	setupTestEnv,
+	uid,
+	captureFixture,
+	editTrace,
+	startLiveRun,
+} from '../../testing';
 import { DANGLING_MARKER_GRACE_MS, JobRunService } from './JobRunService';
 import { occurrenceKey } from './cron';
+import { MAX_JOB_CAPTURE_BYTES, MAX_JOB_FRAME_BYTES } from './liveCapture';
+import type { CaptureKind } from './jobCapture';
+import { reconstruct } from '../../testing/readJobCapture';
 
 const runIdAt = (at: number) => RunId.parse(`run_${ulid(at)}`);
 
@@ -62,6 +74,417 @@ describe('JobRunService', () => {
 		return (await runs.transition(run, 'start')).run;
 	}
 
+	function beforeNextPut(intervene: () => Promise<unknown>) {
+		const put = env.bucket.put.bind(env.bucket);
+		vi.spyOn(env.bucket, 'put').mockImplementationOnce(async (...args) => {
+			await intervene();
+			return put(...args);
+		});
+	}
+
+	async function liveRun(retryOf?: JobRun) {
+		const queued = await enqueue(
+			retryOf ? { attempt: retryOf.attempt + 1, retryOf: retryOf.run_id } : {},
+		);
+		return startLiveRun(runs, queued);
+	}
+
+	async function deleteJob() {
+		await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+		await runs.deleteProjectLocators(pid, nid, job.id);
+		await env.jobs.finishDelete(pid, nid, job.id);
+	}
+
+	const markers = async () =>
+		(await env.bucket.list({ prefix: paths.jobCaptureUploadsPrefix })).objects;
+	const sweep = (now = Date.now()) => new JobRunService(env.bucket).pruneStaleMarkers(now);
+	const filesFor = (run: JobRun) => paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+	const encode = (text: string) => new TextEncoder().encode(text);
+
+	const stage = (run: JobRun, kind: CaptureKind) =>
+		runs.putCapture(run, kind, encode(captureFixture(run, kind)));
+
+	it('rejects malformed captures and mismatched identities before writing', async () => {
+		const run = await liveRun();
+		const valid = captureFixture(run, 'snapshot');
+		for (const content of [
+			valid.slice(0, -1),
+			`${valid.split('\n')[0]}\n`,
+			valid + valid,
+			valid.replace('"ready"', '"reset"'),
+			valid.replace('"seq":1', '"seq":0'),
+			valid.replace('"data":', '"headers":'),
+			...[
+				'project_id',
+				'notebook_id',
+				'job_id',
+				'run_id',
+				'source_version_id',
+				'format',
+				'kind',
+				'status',
+			].map((k) => captureFixture(run, 'snapshot', { [k]: 'other' })),
+			captureFixture(run, 'snapshot', { count: 0 }),
+			captureFixture(run, 'snapshot', { attempt: 2 }),
+		])
+			expect(await runs.putCapture(run, 'snapshot', encode(content))).toBeUndefined();
+		expect(await env.bucket.head(filesFor(run).snapshot)).toBeNull();
+	});
+
+	it.each([
+		'empty',
+		'missing ready',
+		'reset',
+		'replay',
+		'duplicate ready',
+		'early live',
+		'missing completion',
+		'wrong host run',
+	])('rejects complete traces with %s', async (fault) => {
+		const run = await liveRun();
+		const text = editTrace(run, (frames) => {
+			if (fault === 'empty') return [];
+			if (fault === 'missing ready') return frames.filter((frame) => frame.event !== 'ready');
+			if (fault === 'missing completion') return frames.filter((frame) => frame.event !== 'run');
+			if (fault === 'reset') frames[0].event = 'reset';
+			if (fault === 'early live') frames[0].phase = 'live';
+			if (fault === 'duplicate ready') frames[3].event = 'ready';
+			if (fault === 'replay') frames[0].phase = 'replay';
+			if (fault === 'wrong host run')
+				frames.at(-1)!.data = frames.at(-1)!.data.replace('host-1', 'other');
+			return frames;
+		});
+		expect(reconstruct(text).completeHistory).toBe(false);
+		expect(await runs.putCapture(run, 'events', encode(text))).toBeUndefined();
+		expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+	});
+
+	it.each(['ASCII', 'UTF-8', 'combined fields'])(
+		'rejects a frame over 8 MiB in %s',
+		async (mode) => {
+			const run = await liveRun();
+			const limit = MAX_JOB_FRAME_BYTES;
+			const trace = editTrace(run, (frames) => {
+				const frame = frames[0];
+				frame.data =
+					mode === 'UTF-8'
+						? '🌱'.repeat(limit / 4 + 1)
+						: 'x'.repeat(mode === 'ASCII' ? limit + 1 : limit - 10);
+				if (mode === 'combined fields') frame.id = '🌱🌱';
+				return frames;
+			});
+			const bytes = encode(trace);
+			expect(bytes.length).toBeLessThan(2 * limit);
+			expect(await runs.putCapture(run, 'events', bytes)).toBeUndefined();
+			expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+		},
+	);
+
+	it('allows escaped NDJSON lines over 8 MiB when their decoded fields fit', async () => {
+		const run = await liveRun();
+		const text = editTrace(run, (frames) => {
+			frames[0].data = '"'.repeat(5 * 1024 * 1024);
+			return frames;
+		});
+		expect((await runs.putCapture(run, 'events', encode(text)))?.status).toBe('complete');
+	});
+
+	it('recovers a lost upload acknowledgement by exact bytes and drops a partial sibling at finalization', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		const put = env.bucket.put.bind(env.bucket);
+		vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, opts) => {
+			if (key === files.events || key === files.snapshot) {
+				await put(key, key === files.events ? 'partial' : body, opts);
+				throw new Error('lost ack');
+			}
+			return put(key, body, opts);
+		});
+		const bytes = encode(captureFixture(run, 'snapshot'));
+		const snapshot = await runs.putCapture(run, 'snapshot', bytes);
+		expect(snapshot?.bytes).toBe(bytes.length);
+		expect(
+			await runs.putCapture(
+				run,
+				'snapshot',
+				encode(captureFixture(run, 'snapshot', { status: 'incomplete' })),
+			),
+		).toBeUndefined();
+		expect(await stage(run, 'events')).toBeUndefined();
+		await runs.transition(run, 'fail', () => ({ capture: { snapshot } }));
+		await runs.deleteMarker(run);
+		expect(await env.bucket.head(files.events)).toBeNull();
+		expect(await (await env.bucket.get(files.snapshot))!.bytes()).toEqual(bytes);
+		expect(await stage(run, 'events')).toBeUndefined();
+		expect(await env.bucket.head(files.events)).toBeNull();
+	});
+
+	it.each(['complete', 'partial'])(
+		'reclaims a late %s upload after cancellation and finalization',
+		async (mode) => {
+			const run = await liveRun();
+			const put = env.bucket.put.bind(env.bucket);
+			vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+				if (key !== filesFor(run).events) return put(key, body, options);
+				await runs.cancel(run, ACTOR);
+				await runs.deleteMarker(run);
+				if (mode === 'complete') return put(key, body, options);
+				await put(key, 'partial', options);
+				throw new Error('interrupted');
+			});
+			expect(await stage(run, 'events')).toBeUndefined();
+			expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+		},
+	);
+
+	it('skips the upload if a cleanup marker cannot be created', async () => {
+		const run = await liveRun();
+		const put = env.bucket.put.bind(env.bucket);
+		vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (key.startsWith(paths.jobCaptureUploadsPrefix)) throw new Error('unavailable');
+			return put(key, body, options);
+		});
+		expect(await stage(run, 'events')).toBeUndefined();
+		expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+	});
+
+	it.each([false, true])(
+		'retires an undispatched upload after losing the marker ack (delete fails: %s)',
+		async (failDelete) => {
+			const run = await liveRun();
+			const put = env.bucket.put.bind(env.bucket);
+			const writes = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+				const object = await put(key, body, options);
+				if (key.startsWith(paths.jobCaptureUploadsPrefix)) throw new Error('lost marker ack');
+				return object;
+			});
+			if (failDelete)
+				vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('unavailable'));
+			expect(await stage(run, 'events')).toBeUndefined();
+			expect(writes.mock.calls.some(([key]) => key === filesFor(run).events)).toBe(false);
+			expect(await markers()).toHaveLength(failDelete ? 1 : 0);
+			await runs.cancel(run, ACTOR);
+			await runs.deleteMarker(run);
+			await deleteJob();
+			await sweep(Date.now() + Millis.days(365));
+			expect(await markers()).toHaveLength(0);
+			expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+		},
+	);
+
+	it('retires an absent upload after grace and finds bytes arriving even later without an acknowledgement', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		const snapshot = await stage(run, 'snapshot');
+		const put = env.bucket.put.bind(env.bucket);
+		const fault = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (key === files.events) throw new Error('upload outcome unknown');
+			return put(key, body, options);
+		});
+		expect(await stage(run, 'events')).toBeUndefined();
+		fault.mockRestore();
+		const [marker] = await markers();
+		const expiry = marker.uploaded.getTime() + Millis.days(7);
+		await runs.transition(run, 'fail', () => ({ capture: { snapshot } }));
+		await runs.deleteMarker(run);
+		await sweep(expiry - 1);
+		expect(await markers()).toHaveLength(1);
+		expect(await env.bucket.head(paths.jobCaptureOrphanCursor)).toBeNull();
+		const blocked = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (key === paths.jobCaptureOrphanCursor) throw new Error('cursor unavailable');
+			return put(key, body, options);
+		});
+		await sweep(expiry);
+		blocked.mockRestore();
+		expect(await markers()).toHaveLength(1);
+		await sweep(expiry);
+		expect(await markers()).toHaveLength(0);
+		await put(files.events, 'late');
+		await sweep(expiry + Millis.days(1));
+		expect(await env.bucket.head(files.events)).toBeNull();
+		expect(await env.bucket.head(files.snapshot)).not.toBeNull();
+	});
+
+	it('scans for late writes only after expiry and skips active runs and workspace files', async () => {
+		const run = await liveRun();
+		const active = filesFor(run).events;
+		await stage(run, 'events');
+		const nb = paths.project(pid).notebook(nid);
+		const orphan = nb.job(job.id).run(createRunId()).events;
+		const workspace = nb.workspaceFile('events.ndjson');
+		await env.bucket.put(orphan, 'late');
+		await env.bucket.put(workspace, 'unrelated');
+		const list = vi.spyOn(env.bucket, 'list');
+		await sweep();
+		expect(list).not.toHaveBeenCalledWith(expect.objectContaining({ prefix: 'projects/' }));
+		await env.bucket.put(paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
+		for (let i = 0; i < 100; i++)
+			await env.bucket.put(`projects/${pid}/conversations/a/${i}.json`, '{}');
+		await sweep();
+		expect(await env.bucket.head(orphan)).not.toBeNull();
+		await sweep();
+		expect(await env.bucket.head(orphan)).toBeNull();
+		expect(await env.bucket.head(active)).not.toBeNull();
+		expect(await env.bucket.head(workspace)).not.toBeNull();
+	});
+
+	it('isolates an unreadable move receipt and retries its upload and orphan cleanup', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('marker unavailable'));
+		expect(await stage(run, 'events')).toBeDefined();
+		await runs.cancel(run, ACTOR);
+		await runs.deleteMarker(run);
+		const other = paths
+			.project(pid)
+			.notebook(createNotebookId())
+			.job(job.id)
+			.run(createRunId()).events;
+		await env.bucket.put(other, 'unrelated orphan');
+		await env.bucket.put(files.events, 'late');
+		await env.bucket.put(paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
+		await env.bucket.put(paths.notebookMove(nid), JSON.stringify({ phase: 'complete' }));
+		await sweep();
+		expect(await env.bucket.head(other)).toBeNull();
+		expect(await env.bucket.head(files.events)).not.toBeNull();
+		expect(await markers()).toHaveLength(1);
+		await env.bucket.delete(paths.notebookMove(nid));
+		await sweep();
+		expect(await env.bucket.head(files.events)).toBeNull();
+		expect(await markers()).toHaveLength(0);
+	});
+
+	it('preserves pending and published bytes if marker removal fails', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('marker unavailable'));
+		const events = await stage(run, 'events');
+		expect(events).toBeDefined();
+		const [marker] = await markers();
+		expect(await (await env.bucket.get(marker.key))?.json()).toEqual({
+			id: expect.any(String),
+			project_id: pid,
+			notebook_id: nid,
+			job_id: job.id,
+			run_id: run.run_id,
+			kind: 'events',
+		});
+		await sweep(Date.now() + Millis.days(8));
+		expect(await markers()).toHaveLength(1);
+		expect(await env.bucket.head(files.events)).not.toBeNull();
+		await runs.transition(run, 'fail', () => ({ capture: { events } }));
+		await runs.deleteMarker(run);
+		await new JobRunService(env.bucket).pruneStaleMarkers();
+		expect(await markers()).toHaveLength(0);
+		expect(await (await env.bucket.get(files.events))?.text()).toBe(captureFixture(run, 'events'));
+	});
+
+	it('resumes past an unresolved upload without deleting a published sibling', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		const snapshot = await stage(run, 'snapshot');
+		await runs.transition(run, 'fail', () => ({ capture: { snapshot } }));
+		await runs.deleteMarker(run);
+		const marker = async (id: string, kind: CaptureKind) => {
+			const key = paths.jobCaptureUpload(id);
+			await env.bucket.put(
+				key,
+				JSON.stringify({
+					id,
+					project_id: pid,
+					notebook_id: nid,
+					job_id: job.id,
+					run_id: run.run_id,
+					kind,
+				}),
+			);
+			return key;
+		};
+		const first = await marker('00000000-0000-4000-8000-000000000001', 'events');
+		const second = await marker('00000000-0000-4000-8000-000000000002', 'snapshot');
+		const list = env.bucket.list.bind(env.bucket);
+		vi.spyOn(env.bucket, 'list').mockImplementation((options) =>
+			list(options?.prefix === paths.jobCaptureUploadsPrefix ? { ...options, limit: 1 } : options),
+		);
+		await sweep();
+		expect(await env.bucket.head(first)).not.toBeNull();
+		expect(await env.bucket.head(second)).not.toBeNull();
+		await sweep();
+		expect(await env.bucket.head(second)).toBeNull();
+		await env.bucket.put(files.events, 'late');
+		await sweep();
+		expect(await env.bucket.head(first)).toBeNull();
+		expect(await env.bucket.head(files.events)).toBeNull();
+		expect(await env.bucket.head(files.snapshot)).not.toBeNull();
+	});
+
+	it('keeps live retention retryable if the backend deletes only part of a batch', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		const snapshot = await stage(run, 'snapshot');
+		await runs.transition(run, 'fail', () => ({ capture: { snapshot } }));
+		await runs.deleteMarker(run);
+		const remove = env.bucket.delete.bind(env.bucket);
+		vi.spyOn(env.bucket, 'delete').mockImplementationOnce(async (keys) => {
+			await remove([keys].flat().filter((key) => key !== files.snapshot));
+			throw new Error('partial delete');
+		});
+		const now = Date.now() + 5000;
+		await expect(runs.pruneJob(job, 1000, now)).rejects.toThrow('partial delete');
+		expect(await env.bucket.head(files.snapshot)).not.toBeNull();
+		expect(await runs.pruneJob(job, 1000, now)).toBe(1);
+		expect(await env.bucket.head(files.snapshot)).toBeNull();
+	});
+
+	it('accepts exactly 16 MiB including UTF-8 and the final LF, and refuses one more byte', async () => {
+		const run = await liveRun();
+		const text = captureFixture(run, 'events').replace('loading', '🌱');
+		const remaining = MAX_JOB_CAPTURE_BYTES - encode(text).length;
+		const full = encode(
+			text
+				.replace('old', `old${'x'.repeat(Math.floor(remaining / 2))}`)
+				.replace('temp', `temp${'y'.repeat(Math.ceil(remaining / 2))}`),
+		);
+		const oversized = new Uint8Array(full.length + 1);
+		oversized[0] = 32;
+		oversized.set(full, 1);
+		expect(await runs.putCapture(run, 'events', oversized)).toBeUndefined();
+		expect((await runs.putCapture(run, 'events', full))?.bytes).toBe(MAX_JOB_CAPTURE_BYTES);
+	});
+
+	it('isolates retry files and collects them with retention and hard deletion', async () => {
+		const first = await liveRun();
+		async function finish(run: JobRun) {
+			const events = await stage(run, 'events');
+			const snapshot = await stage(run, 'snapshot');
+			expect(events).toBeDefined();
+			expect(snapshot).toBeDefined();
+			await runs.transition(run, 'fail', () => ({ capture: { events, snapshot } }));
+			await runs.deleteMarker(run);
+		}
+		await finish(first);
+		const retry = await liveRun(first);
+		expect(
+			await runs.putCapture(retry, 'events', encode(captureFixture(first, 'events'))),
+		).toBeUndefined();
+		await finish(retry);
+		for (const run of [first, retry]) {
+			expect(await (await env.bucket.get(filesFor(run).events))!.text()).toBe(
+				captureFixture(run, 'events'),
+			);
+		}
+		expect(await runs.pruneJob(job, 1000, Date.now() + 5000)).toBe(2);
+		for (const kind of ['events', 'snapshot'] as const) {
+			expect(await env.bucket.head(filesFor(first)[kind])).toBeNull();
+			expect(await env.bucket.head(filesFor(retry)[kind])).toBeNull();
+		}
+		const last = await liveRun();
+		await finish(last);
+		await deleteJob();
+		expect(await env.bucket.head(filesFor(last).events)).toBeNull();
+		expect(await env.bucket.head(filesFor(last).snapshot)).toBeNull();
+	});
+
 	it('merges competing metadata patches and preserves acknowledged updates through completion', async () => {
 		const run = await runningRun();
 		await Promise.all([
@@ -72,6 +495,65 @@ describe('JobRunService', () => {
 		expect(finished.metadata).toEqual({ seed: 'original', rows: 12, report: 's3://bucket/result' });
 		expect(finished.initial_metadata).toEqual({ seed: 'original', remove: true });
 		await expect(runs.patchMetadata(run, { rows: 13 })).rejects.toThrow('no longer accepts');
+	});
+
+	it('keeps diagnostics separate from concurrent metadata writes and terminal transitions', async () => {
+		const run = await runningRun();
+		await Promise.all([
+			runs.patchMetadata(run, { rows: 12 }),
+			runs.setDiagnosticSummary(run, 'First message'),
+		]);
+		await expect(
+			runs.transition(run, 'fail', () => ({ diagnostic_summary: 'overwrite' })),
+		).rejects.toThrow('diagnostic summary update');
+		beforeNextPut(() => runs.transition(run, 'fail'));
+		await expect(runs.setDiagnosticSummary(run, 'Final message')).rejects.toThrow(
+			'no longer accepts',
+		);
+		const stored = await runs.getRun(pid, nid, job.id, run.run_id);
+		expect(stored.status).toBe('failed');
+		expect(stored.metadata).toEqual({ seed: 'original', remove: true, rows: 12 });
+		expect(stored.diagnostic_summary).toBe('First message');
+	});
+
+	it('rechecks the execution deadline on a conflicting diagnostic update', async () => {
+		const run = await runningRun();
+		beforeNextPut(async () => {
+			await runs.patchMetadata(run, { saved: true });
+			vi.spyOn(Date, 'now').mockReturnValue(Date.parse(run.deadline_at!));
+		});
+		await expect(runs.setDiagnosticSummary(run, 'Too late')).rejects.toThrow('no longer accepts');
+		const stored = await runs.getRun(pid, nid, job.id, run.run_id);
+		expect(stored.metadata?.saved).toBe(true);
+		expect(stored.diagnostic_summary).toBeUndefined();
+	});
+
+	it('rejects diagnostics from a different attempt or execution credential', async () => {
+		const run = await enqueue();
+		await runs.transition(run, 'provision', () => ({
+			deadline_at: new Date(Date.now() + 60_000).toISOString(),
+		}));
+		const token = await runs.issueExecutionCredential(run);
+		await runs.transition(run, 'start');
+		const ref = await runs.authenticateExecution(token);
+		for (const stale of [{ attempt: ref.attempt + 1 }, { execution_credential_hash: 'other' }]) {
+			await expect(
+				runs.setDiagnosticSummary({ ...ref, ...stale }, 'Wrong attempt'),
+			).rejects.toThrow('credential');
+		}
+		expect((await runs.authenticateExecution(token)).diagnostic_summary).toBeUndefined();
+	});
+
+	it('preserves the last committed summary when storage fails and accepts a retry', async () => {
+		const run = await runningRun();
+		await runs.setDiagnosticSummary(run, 'Original');
+		vi.spyOn(env.bucket, 'put').mockRejectedValueOnce(new Error('storage unavailable'));
+		await expect(runs.setDiagnosticSummary(run, 'Replacement')).rejects.toThrow(
+			'storage unavailable',
+		);
+		expect((await runs.getRun(pid, nid, job.id, run.run_id)).diagnostic_summary).toBe('Original');
+		await runs.setDiagnosticSummary(run, 'Replacement');
+		expect((await runs.transition(run, 'fail')).run.diagnostic_summary).toBe('Replacement');
 	});
 
 	it('never loses an acknowledged metadata patch racing stop acknowledgement', async () => {
@@ -92,6 +574,7 @@ describe('JobRunService', () => {
 		await runs.requestStop(run, ACTOR, 1);
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1001);
 		await expect(runs.patchMetadata(run, { saved: true })).rejects.toThrow('no longer accepts');
+		await expect(runs.setDiagnosticSummary(run, 'late')).rejects.toThrow('no longer accepts');
 		const stopped = await runs.acknowledgeStop(run);
 		expect(stopped.status).toBe('cancelled');
 		expect(stopped.stop_request?.acknowledged_at).toBeUndefined();
@@ -689,10 +1172,15 @@ describe('JobRunService', () => {
 		const now = Date.now();
 		const run = await enqueue({ runId: runIdAt(now - 10_000) });
 		const jobPaths = paths.project(pid).notebook(nid).job(job.id);
-		await env.bucket.delete(jobPaths.run(run.run_id).record);
+		const files = jobPaths.run(run.run_id);
+		await env.bucket.put(files.events, captureFixture(run, 'events'));
+		await env.bucket.delete(files.record);
 		await runs.pruneJob(job, 1000, now, 1000, 1);
 		expect(await env.bucket.head(jobPaths.runIndex(run.run_id))).not.toBeNull();
 		expect(await env.bucket.head(paths.project(pid).runIndex(run.run_id))).not.toBeNull();
+		expect(await env.bucket.head(files.events)).not.toBeNull();
+		await runs.pruneStaleMarkers(now + DANGLING_MARKER_GRACE_MS + 1000);
+		expect(await env.bucket.head(files.events)).toBeNull();
 	});
 
 	it('bounds inspection and resumes past retained runs and fresh occurrence claims', async () => {
@@ -899,7 +1387,8 @@ describe('JobRunService', () => {
 
 		expect(await runs.pruneJob(job, retention, now)).toBe(10);
 
-		expect(get).toHaveBeenCalledTimes(10);
+		expect(get).toHaveBeenCalledWith(paths.notebookMove(nid));
+		expect(get).toHaveBeenCalledTimes(11);
 		expect(head).toHaveBeenCalledTimes(10);
 		expect(list).toHaveBeenCalledTimes(12);
 		expect(remove).toHaveBeenCalledTimes(30);
@@ -1258,6 +1747,27 @@ describe('JobRunService', () => {
 			expect(errorSpy.mock.calls[0][0]).toContain('job_run_marker_delete_failed');
 		});
 
+		it('checks raw limits before canonicalizing and keeps empty retries empty', async () => {
+			const typed = {
+				...job,
+				parameter_schema: { fields: { count: { type: 'number' as const, required: true } } },
+				parameters: { count: '7' },
+			};
+			await expect(
+				enqueue({ job: typed, parameters: { count: '0'.repeat(4097) } }),
+			).rejects.toThrow();
+			await expect(enqueue({ job: typed, parameters: {} })).rejects.toThrow('required');
+			expect(await runs.listActive()).toEqual([]);
+			expect((await enqueue({ job: typed })).parameters).toEqual({ count: '7' });
+			const first = await enqueue({ parameters: {} });
+			const retry = await enqueue({
+				job: typed,
+				parameters: first.parameters,
+				retryOf: first.run_id,
+				attempt: 2,
+			});
+			expect(retry.parameters).toBeUndefined();
+		});
 		it('omits an empty parameters object', async () => {
 			const run = await enqueue({ parameters: {} });
 			expect(run.parameters).toBeUndefined();

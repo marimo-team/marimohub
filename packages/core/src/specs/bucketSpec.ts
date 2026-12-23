@@ -70,6 +70,7 @@ import {
 } from '../ids';
 import { SyncTokenRecordSchema } from '../integrations/syncedSource';
 import { paths } from '../paths';
+import { CursorSchema } from '../services/catalog/retentionCursor';
 import { ProjectAlertConfigSchema } from '../services/notifications/ProjectAlertStore';
 import { StoredConversationSchema, ConversationIndexSchema } from '../services/chat/schema';
 import { IntegrationSetupRecordSchema } from '../services/integrations/IntegrationSetupService';
@@ -87,6 +88,7 @@ import {
 	IntegrationVersionRecordSchema,
 	JobDefinitionSchema,
 	JobOccurrenceSchema,
+	JobCaptureUploadSchema,
 	JobRunMarkerSchema,
 	JobRunSchema,
 	ProjectRunIndexSchema,
@@ -583,6 +585,33 @@ const objects: BucketObject[] = [
 		tag: 'job',
 	},
 	{
+		name: 'JobCaptureUpload',
+		key: paths.jobCaptureUpload('{upload_id}'),
+		schema: JobCaptureUploadSchema,
+		summary: 'Cleanup marker for a private recording PUT that can outlive its job or project.',
+		mutability: 'immutable',
+		owner: 'JobRunService',
+		tag: 'job',
+	},
+	{
+		name: 'JobCaptureCleanupCursor',
+		key: paths.jobCaptureCleanupCursor,
+		schema: CursorSchema,
+		summary: 'Position of the bounded sweep of unfinished job capture uploads.',
+		mutability: 'cas',
+		owner: 'JobRunService',
+		tag: 'job',
+	},
+	{
+		name: 'JobCaptureOrphanCursor',
+		key: paths.jobCaptureOrphanCursor,
+		schema: CursorSchema,
+		summary: 'Position of the bounded scan for late recordings after upload markers expire.',
+		mutability: 'cas',
+		owner: 'JobRunService',
+		tag: 'job',
+	},
+	{
 		name: 'JobRunMarker',
 		key: paths.jobRunMarker(PID, RUN_ID),
 		schema: JobRunMarkerSchema,
@@ -929,6 +958,24 @@ const artifactDefinitions: BucketArtifact[] = [
 		key: jobRun.html,
 		summary: 'Write-once rendered notebook output captured by a job run.',
 		mutability: 'immutable',
+		tag: 'job',
+	},
+	{
+		name: 'JobRunSnapshot',
+		key: jobRun.snapshot,
+		summary:
+			'Private source-bearing final host snapshot (marimohub.job-events.v1 NDJSON, up to 16 MiB).',
+		mutability: 'immutable',
+		owner: 'JobRunService',
+		tag: 'job',
+	},
+	{
+		name: 'JobRunEvents',
+		key: jobRun.events,
+		summary:
+			'Private source-bearing ordered host events (marimohub.job-events.v1 NDJSON, up to 16 MiB).',
+		mutability: 'immutable',
+		owner: 'JobRunService',
 		tag: 'job',
 	},
 	{

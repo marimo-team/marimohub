@@ -5563,6 +5563,23 @@ components:
         id:
           type: string
           pattern: ^job-[0-9a-z]{16}$
+        notebook_title:
+          type: string
+        actions:
+          type: object
+          properties:
+            trigger:
+              type: boolean
+            manage:
+              type: boolean
+          required:
+            - trigger
+            - manage
+          description: Caller-specific permissions. Treat absent actions as unavailable.
+        next_scheduled_at:
+          type: string
+          format: date-time
+          description: Next scheduled instant for an enabled schedule, when known.
         notebook_id:
           type: string
         project_id:
@@ -5589,6 +5606,8 @@ components:
           $ref: '#/components/schemas/JobSchedule'
         parameters:
           $ref: '#/components/schemas/JobParameters'
+        parameter_schema:
+          $ref: '#/components/schemas/JobParameterSchema'
         retry:
           $ref: '#/components/schemas/JobRetryPolicy'
         timeout_seconds:
@@ -5650,12 +5669,123 @@ components:
       propertyNames: &a4
         type: string
         pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
-      description: String parameters passed to the notebook as `--key value` after
-        `--`, readable via `mo.cli_args()`. Parameters are visible to every
-        project member who can read the job or its run history; do not store
-        secrets here.
+      description: Stored as strings and passed as individual `--key=value` arguments
+        after `--`. marimo converts numeric and boolean strings in
+        `mo.cli_args()`. Job and run history readers can see these values. Do
+        not include secrets.
       example:
         region: eu-west-1
+    JobParameterSchema:
+      type: object
+      properties:
+        fields:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - string
+                required:
+                  - type
+                additionalProperties: false
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - boolean
+                required:
+                  - type
+                additionalProperties: false
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - choice
+                  choices:
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: ^[^\r\n]+$
+                    minItems: 1
+                    maxItems: 50
+                    uniqueItems: true
+                required:
+                  - type
+                  - choices
+                additionalProperties: false
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - number
+                  min:
+                    type: number
+                  max:
+                    type: number
+                required:
+                  - type
+                additionalProperties: false
+          maxProperties: 32
+          propertyNames: *a4
+        unknown_keys:
+          type: string
+          enum:
+            - allow
+            - reject
+      required:
+        - fields
+      additionalProperties: false
+      description: Rules for saved defaults and complete replacement maps. Unknown
+        keys are allowed unless unknown_keys is reject. Use lowercase true or
+        false and finite decimal strings. Never include secrets.
     JobRetryPolicy:
       type: object
       properties:
@@ -5715,6 +5845,8 @@ components:
           $ref: '#/components/schemas/JobSchedule'
         parameters:
           $ref: '#/components/schemas/JobParameters'
+        parameter_schema:
+          $ref: '#/components/schemas/JobParameterSchema'
         retry:
           $ref: '#/components/schemas/JobRetryPolicy'
         timeout_seconds:
@@ -5787,6 +5919,116 @@ components:
             maxLength: 4096
           maxProperties: 32
           propertyNames: *a4
+        parameter_schema:
+          type:
+            - object
+            - 'null'
+          properties:
+            fields:
+              type: object
+              additionalProperties:
+                oneOf:
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - string
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - boolean
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - choice
+                      choices:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          pattern: ^[^\r\n]+$
+                        minItems: 1
+                        maxItems: 50
+                        uniqueItems: true
+                    required:
+                      - type
+                      - choices
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - number
+                      min:
+                        type: number
+                      max:
+                        type: number
+                    required:
+                      - type
+                    additionalProperties: false
+              maxProperties: 32
+              propertyNames: *a4
+            unknown_keys:
+              type: string
+              enum:
+                - allow
+                - reject
+          required:
+            - fields
+          additionalProperties: false
         retry:
           type:
             - object
@@ -5872,6 +6114,34 @@ components:
         run_id:
           type: string
           pattern: ^run_[0-9A-HJKMNP-TV-Z]{26}$
+        notebook_title:
+          type: string
+        job_name:
+          type: string
+        actions:
+          type: object
+          properties:
+            trigger:
+              type: boolean
+            manage:
+              type: boolean
+            stop:
+              type: boolean
+            inspect_output:
+              type: boolean
+            follow:
+              type: boolean
+            read_logs:
+              type: boolean
+          required:
+            - trigger
+            - manage
+            - stop
+            - inspect_output
+            - follow
+            - read_logs
+          description: Actions available to this caller for this attempt. Treat absent
+            actions as unavailable.
         job_id:
           type: string
         notebook_id:
@@ -5961,6 +6231,13 @@ components:
         exit_code:
           type: integer
           description: Process exit code when the run command reported one.
+        diagnostic_summary:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: App-authored plain text for this attempt, up to 2048 UTF-8 bytes.
+            Visible to the triggerer and editors. Fall back to error.message
+            when absent.
         error:
           type: object
           properties:
@@ -5971,8 +6248,8 @@ components:
           required:
             - code
             - message
-          description: Sanitized failure detail, present on failed, timed-out, or skipped
-            runs.
+          description: Sanitized failure detail for the triggerer and editors on failed,
+            timed-out, or skipped runs.
         output:
           type: object
           properties:
@@ -23848,6 +24125,250 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/jobs:
+    get:
+      operationId: projects.jobs.list
+      tags:
+        - Jobs
+      summary: List job definitions across a project
+      description: Includes paused, manual and never-run jobs. The scan limit (default
+        100, maximum 500) counts empty notebooks. Follow next_cursor even on
+        empty pages. Restart on cursor expiry (400) or to refresh definitions.
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+            example: 100
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: string
+            example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
+          required: false
+          name: cursor
+          in: query
+        - schema:
+            type: string
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+          required: false
+          name: notebook_id
+          in: query
+        - schema:
+            type: string
+            maxLength: 120
+            description: Case-insensitive substring of the job name.
+          required: false
+          description: Case-insensitive substring of the job name.
+          name: q
+          in: query
+      responses:
+        '200':
+          description: Authorized jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/JobPage'
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/notebooks/{nid}/jobs/preview-schedule:
+    post:
+      operationId: jobs.previewSchedule
+      tags:
+        - Jobs
+      summary: Preview the next five occurrences of a notebook schedule
+      description: Returns UTC instants strictly after the server evaluation time.
+        Does not save a job or predict queue admission, overlap handling or
+        catch-up.
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+            example: nb-3w8h2k9qm4xz7rp3
+          required: true
+          name: nid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cron:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: Five-field cron expression (minute hour day-of-month month
+                    day-of-week).
+                  example: 0 6 * * 1-5
+                timezone:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: IANA time zone the cron fields are evaluated in.
+                  example: Europe/Berlin
+              required:
+                - cron
+                - timezone
+      responses:
+        '200':
+          description: Upcoming occurrences, empty if the schedule never matches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      evaluated_at:
+                        type: string
+                        format: date-time
+                      occurrences:
+                        type: array
+                        items:
+                          type: string
+                          format: date-time
+                        maxItems: 5
+                    required:
+                      - evaluated_at
+                      - occurrences
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/notebooks/{nid}/jobs:
     get:
       operationId: jobs.list
@@ -24196,7 +24717,7 @@ paths:
         - Jobs
       summary: Update a job
       description: Partial update. `null` clears an optional field (schedule,
-        parameters, retry, timeout, notifications).
+        parameters, parameter_schema, retry, timeout, notifications).
       parameters:
         - schema:
             type: string
@@ -24922,9 +25443,9 @@ paths:
       tags:
         - Jobs
       summary: Rendered notebook output of a run
-      description: Serves the HTML the run exported, raw. 404 with code
-        `NO_RUN_OUTPUT` when the run captured none (still running, cancelled, or
-        failed before exporting).
+      description: Returns rendered HTML. The full export requires both source and log
+        access. Returns 404 with code `NO_RUN_OUTPUT` if output is missing or
+        cannot be safely rendered.
       parameters:
         - schema:
             type: string

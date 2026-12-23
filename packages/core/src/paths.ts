@@ -90,6 +90,8 @@ export interface JobRunPaths {
 	html: string;
 	/** Write-once stdout+stderr of the export command (capped). */
 	logs: string;
+	snapshot: string;
+	events: string;
 }
 
 export interface JobPaths {
@@ -221,6 +223,8 @@ function jobPaths(notebookBase: string, jobId: JobId): JobPaths {
 				record: `${runBase}/run.json`,
 				html: `${runBase}/output.html`,
 				logs: `${runBase}/logs.txt`,
+				snapshot: `${runBase}/snapshot.ndjson`,
+				events: `${runBase}/events.ndjson`,
 			};
 		},
 	};
@@ -407,6 +411,10 @@ export const paths = {
 	sandboxDiagnosticLeasesPrefix: '_system/sandbox-diagnostics/',
 	sandboxDiagnosticLease: (userId: UserId) =>
 		`_system/sandbox-diagnostics/${encodeURIComponent(userId)}.json`,
+	jobCaptureUploadsPrefix: '_system/job-capture-uploads/',
+	jobCaptureUpload: (id: string) => `_system/job-capture-uploads/${id}.json`,
+	jobCaptureCleanupCursor: '_system/job-capture-cleanup-cursor.json',
+	jobCaptureOrphanCursor: '_system/job-capture-orphan-cursor.json',
 	/**
 	 * One immutable marker per run. Terminal markers remain until the scheduler
 	 * completes the run's durable finalization work.

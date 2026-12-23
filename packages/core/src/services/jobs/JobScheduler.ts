@@ -18,7 +18,7 @@ import type { EventService } from '../catalog/EventService';
 import { retentionBatch } from '../catalog/retentionCursor';
 import type { NotebookService } from '../content/NotebookService';
 import type { ProjectService } from '../content/ProjectService';
-import { occurrenceKey, parseCron, previousOccurrence } from './cron';
+import { occurrenceKey, parseStoredCron, previousOccurrence } from './cron';
 import { indexedJobs } from './JobsService';
 import type { IndexedJob, JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
@@ -296,14 +296,8 @@ export class JobScheduler {
 				try {
 					if (
 						now - Date.parse(marker.created_at) > DANGLING_GRACE_MS &&
-						!(await this.deps.runs.runExists(
-							marker.project_id,
-							marker.notebook_id,
-							marker.job_id,
-							marker.run_id,
-						))
+						(await this.deps.runs.pruneDanglingMarker(marker))
 					) {
-						await this.deps.runs.pruneDanglingMarker(marker);
 						result.markersPruned++;
 					}
 				} catch (err) {
@@ -399,7 +393,7 @@ export class JobScheduler {
 		if (!job.enabled || !job.schedule) return null;
 		try {
 			return previousOccurrence(
-				parseCron(job.schedule.cron),
+				parseStoredCron(job.schedule.cron),
 				job.schedule.timezone,
 				now,
 				this.deps.config.catchupWindowMs,
@@ -602,11 +596,7 @@ export class JobScheduler {
 			await this.finalizeLocked(skipped);
 			return 'skipped';
 		}
-		const run = await this.deps.runs.enqueue({
-			...input,
-			trigger: 'schedule',
-			parameters: job.parameters,
-		});
+		const run = await this.deps.runs.enqueue({ ...input, trigger: 'schedule' });
 		if (await this.cancelRunIfDeleted(run)) return 'none';
 		this.metrics.increment('jobs.fired');
 		return 'fired';
@@ -741,10 +731,10 @@ export class JobScheduler {
 			}
 			this.destroyed.set(finished.run_id, id);
 		}
-		// A locator write that fails must retry on the next tick before any alert is sent.
-		await this.deps.runs.publishProjectRun(finished);
-		await this.afterRun(finished, marker.continuation_run_id);
-		await this.deps.runs.deleteMarker(finished);
+		// A cleanup retry after notification would send the alert twice.
+		await this.deps.runs.deleteMarker(finished, (current) =>
+			this.afterRun(current, marker.continuation_run_id),
+		);
 		this.destroyed.delete(finished.run_id);
 	}
 

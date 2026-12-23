@@ -1,6 +1,5 @@
 import { isRecord } from '@marimo-hub/core/validation';
 import { Hono } from 'hono';
-import { z } from 'zod';
 import {
 	bearerToken,
 	DomainError,
@@ -10,9 +9,10 @@ import {
 	ResourceExhaustedError,
 	sleep as defaultSleep,
 } from '@marimo-hub/core';
-import type { AuthenticatedPrincipal, JobRun } from '@marimo-hub/core';
+import type { JobRun } from '@marimo-hub/core';
 import {
 	connectRunSandbox,
+	renderedEventData,
 	isLiveRun,
 	isTerminalRunStatus,
 	readRunEvents,
@@ -21,17 +21,17 @@ import {
 	signRunFollowToken,
 	verifyRunFollowToken,
 } from '@marimo-hub/core/jobs';
-import type { RunFollowBatch, RunFollowEvent, RunFollowTokenClaims } from '@marimo-hub/core/jobs';
+import type {
+	RunFollowBatch,
+	RunFollowEvent,
+	RunFollowMode,
+	RunFollowTokenClaims,
+} from '@marimo-hub/core/jobs';
 import { HostProblemError, sseResponse } from '@marimo-hub/host-protocol';
 import type { ApiDeps, HonoEnv } from '../context';
-import {
-	delegatedPrincipalFailure,
-	fail,
-	principalDeadline,
-	resolvePublicBaseUrlFor,
-} from '../shared';
-import { withRequestMemo } from '../requestMemo';
-import { loadReadableRun, requireJobs } from './operations';
+import { fail, principalDeadline, resolvePublicBaseUrlFor } from '../shared';
+import type { RunViewAccess } from './operations';
+import { recheckRunView, requireJobs } from './operations';
 
 export const RUN_FOLLOW_PATH = '/api/run-follow/v1';
 
@@ -55,8 +55,7 @@ function connectFollower(deps: ApiDeps, run: JobRun, deadline: number) {
 
 export async function runFollowView(
 	deps: ApiDeps,
-	user: AuthenticatedPrincipal,
-	run: JobRun,
+	{ user, run, unfiltered }: RunViewAccess,
 	request: Request,
 ): Promise<{ html: string; expires_at: string } | null> {
 	const secret = requireJobs(deps).liveRuns?.signingSecret;
@@ -68,65 +67,56 @@ export async function runFollowView(
 	);
 	if (!connection) return null;
 	const { sandbox, expiresAt } = connection;
-	const token = await signRunFollowToken(
-		{
-			principal: user,
-			projectId: run.project_id,
-			notebookId: run.notebook_id,
-			jobId: run.job_id,
-			runId: run.run_id,
-			expiresAt,
-		},
-		secret,
-	);
+	const claims = {
+		principal: user,
+		includeSource: unfiltered,
+		projectId: run.project_id,
+		notebookId: run.notebook_id,
+		jobId: run.job_id,
+		runId: run.run_id,
+		expiresAt,
+	};
+	const token = await signRunFollowToken(claims, secret);
 	const html = await readRunFollowShell(sandbox, connection.run, {
 		url: `${resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)}${RUN_FOLLOW_PATH}`,
 		token,
+		includeSource: unfiltered,
 	});
-	return html === undefined || Date.now() >= expiresAt
-		? null
-		: { html, expires_at: new Date(expiresAt).toISOString() };
+	if (html === undefined || Date.now() >= expiresAt) return null;
+	// A sandbox read can outlast both a permission change and the run itself.
+	const current = await authorizeFollower(deps, claims);
+	if (
+		!isLiveRun(current) ||
+		current.sandbox_id !== connection.run.sandbox_id ||
+		Date.now() >= expiresAt
+	)
+		return null;
+	return { html, expires_at: new Date(expiresAt).toISOString() };
 }
 
-/** The follower's live access to the run: the access that reading the run's output needs. */
-async function authorizeFollower(deps: ApiDeps, claims: RunFollowTokenClaims): Promise<JobRun> {
-	if (await delegatedPrincipalFailure(deps, claims.principal)) {
-		throw new NotFoundError('Run not found');
-	}
-	const { run } = await loadReadableRun(
-		withRequestMemo(deps),
+async function authorizeFollower(
+	deps: ApiDeps,
+	claims: Omit<RunFollowTokenClaims, 'audience'>,
+): Promise<JobRun> {
+	const { run, unfiltered } = await recheckRunView(
+		deps,
 		claims.principal,
 		claims.projectId,
 		claims.notebookId,
 		claims.jobId,
 		claims.runId,
 	);
+	if (claims.includeSource && !unfiltered) throw new NotFoundError('Run not found');
 	return run;
 }
 
-type FollowMode = 'outputs' | 'view';
-
-const removed = z.object({ id: z.string().min(1) });
-const output = z.object({
-	output: removed.extend({
-		media: z.object({ mimetype: z.string(), data: z.string() }).nullable(),
-	}),
-});
-
-// The sandbox is untrusted. Project every level even when the host honors kinds=output.
-function dashboardData({ event, data }: RunFollowEvent): string | undefined {
-	if (event === 'ready' || event === 'reset') return '{}';
-	if (event !== 'output' && event !== 'output.removed') return;
-	return JSON.stringify((event === 'output' ? output : removed).parse(JSON.parse(data)));
-}
-
-function frame(event: RunFollowEvent, mode: FollowMode): string | undefined {
+function frame(event: RunFollowEvent, mode: RunFollowMode): string | undefined {
 	const field = (value: string) => value.replaceAll(/[\r\n]/g, '');
 	const name = field(event.event);
 	let data = event.data;
 	try {
-		if (mode === 'outputs') {
-			const projected = dashboardData(event);
+		if (mode !== 'view') {
+			const projected = renderedEventData(event, mode);
 			if (projected === undefined) return;
 			data = projected;
 		} else if (name === 'notebook') {
@@ -155,7 +145,7 @@ export function followStream(
 	options: {
 		expiresAt: number;
 		reauthorize: () => Promise<JobRun>;
-		mode: FollowMode;
+		mode: RunFollowMode;
 	},
 ): Response {
 	const initial = connectFollower(deps, first, options.expiresAt);
@@ -276,7 +266,7 @@ export function createRunFollowApp(deps: ApiDeps) {
 		if (!claims) return fail(c, 'UNAUTHORIZED', 'Follow token expired or invalid', 401);
 		const run = await authorizeFollower(deps, claims);
 		const response = followStream(deps, run, c.req.raw, {
-			mode: 'view',
+			mode: claims.includeSource ? 'view' : 'rendered',
 			expiresAt: claims.expiresAt,
 			reauthorize: () => authorizeFollower(deps, claims),
 		});

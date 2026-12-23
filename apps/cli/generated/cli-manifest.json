@@ -3468,10 +3468,18 @@
 						"repeatable": false
 					},
 					{
+						"name": "parameter_schema",
+						"cli_name": "parameter-schema",
+						"required": false,
+						"description": "Rules for saved defaults and complete replacement maps. Unknown keys are allowed unless unknown_keys is reject. Use lowercase true or false and finite decimal strings. Never include secrets.",
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
 						"name": "parameters",
 						"cli_name": "parameters",
 						"required": false,
-						"description": "String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.",
+						"description": "Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.",
 						"value_type": "object",
 						"repeatable": false
 					},
@@ -3638,6 +3646,58 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "jobs.previewSchedule",
+			"command": ["jobs", "previewSchedule"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/notebooks/{nid}/jobs/preview-schedule",
+			"summary": "Preview the next five occurrences of a notebook schedule",
+			"description": "Returns UTC instants strictly after the server evaluation time. Does not save a job or predict queue admission, overlap handling or catch-up.",
+			"parameters": [
+				{
+					"name": "nid",
+					"cli_name": "nid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "cron",
+						"cli_name": "cron",
+						"required": true,
+						"description": "Five-field cron expression (minute hour day-of-month month day-of-week).",
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "timezone",
+						"cli_name": "timezone",
+						"required": true,
+						"description": "IANA time zone the cron fields are evaluated in.",
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "jobs.runs.cancel",
 			"command": ["jobs", "runs", "cancel"],
 			"method": "POST",
@@ -3748,7 +3808,7 @@
 			"method": "GET",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs/{rid}/html",
 			"summary": "Rendered notebook output of a run",
-			"description": "Serves the HTML the run exported, raw. 404 with code `NO_RUN_OUTPUT` when the run captured none (still running, cancelled, or failed before exporting).",
+			"description": "Returns rendered HTML. The full export requires both source and log access. Returns 404 with code `NO_RUN_OUTPUT` if output is missing or cannot be safely rendered.",
 			"parameters": [
 				{
 					"name": "jid",
@@ -3974,7 +4034,7 @@
 						"name": "parameters",
 						"cli_name": "parameters",
 						"required": false,
-						"description": "String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.",
+						"description": "Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.",
 						"value_type": "object",
 						"repeatable": false
 					},
@@ -4000,7 +4060,7 @@
 			"method": "PATCH",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}",
 			"summary": "Update a job",
-			"description": "Partial update. `null` clears an optional field (schedule, parameters, retry, timeout, notifications).",
+			"description": "Partial update. `null` clears an optional field (schedule, parameters, parameter_schema, retry, timeout, notifications).",
 			"parameters": [
 				{
 					"name": "if-match",
@@ -4078,6 +4138,13 @@
 					{
 						"name": "notifications",
 						"cli_name": "notifications",
+						"required": false,
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
+						"name": "parameter_schema",
+						"cli_name": "parameter-schema",
 						"required": false,
 						"value_type": "object",
 						"repeatable": false
@@ -6738,6 +6805,62 @@
 			],
 			"destructive": false,
 			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
+			"id": "projects.jobs.list",
+			"command": ["projects", "jobs", "list"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/jobs",
+			"summary": "List job definitions across a project",
+			"description": "Includes paused, manual and never-run jobs. The scan limit (default 100, maximum 500) counts empty notebooks. Follow next_cursor even on empty pages. Restart on cursor expiry (400) or to refresh definitions.",
+			"parameters": [
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "cursor",
+					"cli_name": "cursor",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "limit",
+					"cli_name": "limit",
+					"in": "query",
+					"required": false,
+					"value_type": "integer",
+					"repeatable": false
+				},
+				{
+					"name": "notebook_id",
+					"cli_name": "notebook-id",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "q",
+					"cli_name": "q",
+					"in": "query",
+					"required": false,
+					"description": "Case-insensitive substring of the job name.",
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": true,
 			"response_kind": "json",
 			"accepts_if_match": false,
 			"accepts_idempotency_key": false

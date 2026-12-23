@@ -37,7 +37,10 @@ describe('app project history', () => {
 					.current_version_id!,
 			});
 		const older = await enqueue();
-		await f.services.jobRuns.transition(older, 'fail');
+		const diagnostic_summary = 'Choose a smaller input.';
+		const error = { code: 'NOTEBOOK_FAILED', message: 'Notebook failed' };
+		await f.services.jobRuns.setDiagnosticSummary(older, diagnostic_summary);
+		await f.services.jobRuns.transition(older, 'fail', () => ({ error }));
 		await f.services.notebooks.updateNotebook(f.project.id, source.id, { code: 'v2' }, ACTOR);
 		const newer = await enqueue();
 		expect(newer.source_version_id).not.toBe(older.source_version_id);
@@ -52,6 +55,13 @@ describe('app project history', () => {
 			{ report: 's3://results/report', rows: 12 },
 			{ report: 's3://results/report', rows: 12 },
 		]);
+		expect(page.items[1]).not.toHaveProperty('diagnostic_summary');
+		expect(page.items[1]).not.toHaveProperty('error');
+		const own = await expectOk(await bob.call('list_project_runs', query), runPage.parse);
+		expect(own.items.find((item) => item.run_id === older.run_id)).toMatchObject({
+			diagnostic_summary,
+			error,
+		});
 		expect(page.items[1].parameters).toEqual({ secret: 'input' });
 		expect(page.items.some((r) => r.run_id === privateRun.run_id)).toBe(false);
 		expect((await f.call('trigger', { job_id: shared.id })).status).toBe(404);

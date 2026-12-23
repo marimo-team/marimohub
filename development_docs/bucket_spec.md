@@ -138,6 +138,10 @@ s3-bucket/
 │   ├── reconcile/
 │   │   └── orphans/
 │   │       └── {sandbox-id}.json            ← first-seen marker for an undated orphan
+│   ├── job-capture-uploads/
+│   │   └── {upload-id}.json                 ← pending capture locator (no event data)
+│   ├── job-capture-cleanup-cursor.json       ← upload marker scan (CAS)
+│   ├── job-capture-orphan-cursor.json        ← late writes after marker expiry (CAS)
 │   ├── job-runs/
 │   │   └── {project-id}/
 │   │       └── {run-id}.json                ← execution/finalization marker (deleted after finalization)
@@ -223,7 +227,9 @@ s3-bucket/
                 │           └── {run-id}/
                 │               ├── run.json     ← run record (CAS, JobRunService)
                 │               ├── output.html  ← write-once rendered output
-                │               └── logs.txt     ← write-once stdout+stderr (capped)
+                │               ├── logs.txt     ← write-once stdout+stderr (capped)
+                │               ├── snapshot.ndjson ← optional private final host state
+                │               └── events.ndjson   ← optional private ordered host events
                 └── versions/
                     └── {version-id}/
                         ├── version.json
@@ -1189,6 +1195,61 @@ a newer one, while API inputs accept only the kinds that replica knows.
 
 Deleting a job deletes its whole prefix (after cancelling active runs);
 deleting a notebook or project reclaims the subtree with everything else.
+
+#### Private live run captures
+
+After runner exit, `JobRunner` reads `__marimo__/.job_{snapshot,events}.ndjson`
+from the live workdir (0600, 16 MiB each including line feeds and summary).
+The recorder caps SSE frames at 8 MiB on the wire. Storage checks the combined
+UTF-8 size of decoded `event`, `id` and `data`. Recording can stop early for
+host shutdown. Collection has up to ten seconds after HTML and logs, with
+one second reserved before the run deadline for the terminal write.
+
+`JobRunService` writes each file once per attempt. Trust only files listed in
+terminal `run.json` under `capture.snapshot` or `capture.events` with matching
+byte counts. Either can be absent. Capture failures leave the outcome, HTML
+and logs intact. Both files can contain source and stay out of responses,
+user metadata, logs, follow pages and public links.
+
+Finalization removes unpublished files. Retention and hard deletion remove
+captures with the run. Moves copy only published captures and preserve the
+original project ID in their summaries.
+
+Before each upload, `JobRunService` records only the IDs and kind under
+`_system/job-capture-uploads/`. If marker creation fails, it removes the
+marker and skips the upload. Maintenance checks up to 100 markers per pass
+and deletes late, unpublished files. For terminal or deleted runs, a marker
+with no file expires seven days after creation. Before retiring the first
+such marker, maintenance enables a rotating scan of 100 `projects/` keys per
+pass.
+
+A move can copy files and indexes before `run.json`. Marker cleanup, orphan
+scans and retention defer deletion on both sides of an unfinished move.
+Cleanup retries a missing run if the move ID changed during the read.
+Moves wait for live run pruning already underway at the source. Completed
+receipts stay available for replay and allow cleanup to resume.
+
+Read `marimohub.job-events.v1` as UTF-8 NDJSON with a final LF. Check the
+last line’s summary against kind, count, Hub run, job, notebook, attempt
+and nullable source version.
+
+- Follow `seq` from 1, preserving duplicates. `observed_at_ms` is wall time.
+  Joined SSE `data` can contain non-finite JSON tokens.
+- `reset` clears state. Initial `snapshot` and resumed `replay` end at `ready`.
+  A complete snapshot gives final state only. A complete trace requires one
+  uninterrupted connection through `ready` and a matching live host run
+  completion. Treat reconnects, `incomplete` and `truncated` as possible gaps.
+- For `host_run_id`, order executions by their first running or completed
+  event. Ignore queue order. Replace outputs by ID and drop them on
+  `output.removed`. File references may be unavailable after teardown.
+
+The [local benchmark](../docs/testing-locally.md#live-job-run-integration-tests)
+on marimo 0.26.1 produced an 8,828-byte snapshot and a 15,741-byte trace for
+three synthetic cells with an output replacement and a failure. Across ten
+pairs, median runner time was 2.108 s without recording and 1.964 s with it.
+Paired differences ranged from −758 to +293 ms, so the timing variation
+obscured any recording cost. Times include host startup, HTML export and
+shutdown, and exclude bucket transfer.
 
 ### 4.14 Pretty app links
 

@@ -1,3 +1,4 @@
+import { stageJobEvents } from '../testing/jobCapture';
 import { serializedEditorPage } from '../testing/editorPage';
 import { describe, expect, it, vi } from 'vitest';
 import { createServices } from '../services';
@@ -59,6 +60,27 @@ describe('offline metadata validation', () => {
 		const locator = paths.project(project.id).runIndex(run.run_id);
 		await bucket.put(locator, '');
 		await expect(auditMetadataReferences(bucket)).rejects.toThrow('Invalid metadata record');
+	});
+	it('requires only the live capture files published on the terminal record', async () => {
+		const { bucket, services, project, notebook } = await fixture();
+		const job = await services.jobs.createJob(
+			project.id,
+			notebook.id,
+			{ name: 'live' },
+			SYSTEM_ACTOR,
+		);
+		const run = await services.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		const { events } = await stageJobEvents(services.jobRuns, run);
+		await services.jobRuns.transition(run, 'fail', () => ({ capture: { events } }));
+		await services.jobRuns.deleteMarker(run);
+		await auditMetadataReferences(bucket);
+		const key = paths.project(project.id).notebook(notebook.id).job(job.id).run(run.run_id).events;
+		await bucket.put(key, 'partial');
+		await expect(auditMetadataReferences(bucket)).rejects.toThrow(
+			'Referenced object size mismatch',
+		);
+		await bucket.delete(key);
+		await expect(auditMetadataReferences(bucket)).rejects.toThrow('Missing referenced object');
 	});
 	it('blocks missing published artifacts and leaves the source untouched', async () => {
 		const { bucket, project, notebook } = await fixture();

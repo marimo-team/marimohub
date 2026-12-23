@@ -34,6 +34,7 @@ import {
 } from '../services/tokens/CliAuthorizationService';
 import { headSchema, accountSchema } from '../services/identity/SourceControlAccountService';
 import {
+	JOB_CAPTURE_KINDS,
 	JobRunSchema,
 	NotebookProposalSchema,
 	CatalogSchema,
@@ -115,9 +116,11 @@ export async function validateMetadataRecord(record: BucketObjectBody): Promise<
 }
 
 export async function auditMetadataReferences(bucket: Bucket): Promise<void> {
-	const requireKey = async (key: string) => {
-		if (!(await bucket.head(key)))
-			throw new MetadataTransferError(`Missing referenced object: ${key}`);
+	const requireKey = async (key: string, bytes?: number) => {
+		const object = await bucket.head(key);
+		if (!object) throw new MetadataTransferError(`Missing referenced object: ${key}`);
+		if (bytes !== undefined && object.size !== bytes)
+			throw new MetadataTransferError(`Referenced object size mismatch: ${key}`);
 	};
 	const catalogObject = await bucket.get(paths.catalog);
 	if (catalogObject) {
@@ -211,11 +214,14 @@ export async function auditMetadataReferences(bucket: Bucket): Promise<void> {
 			}
 			if (/\/jobs\/[^/]+\/runs\/[^/]+\/run\.json$/.test(item.key)) {
 				const run = JobRunSchema.parse(await object.json());
+				const base = item.key.slice(0, -'run.json'.length);
+				for (const kind of JOB_CAPTURE_KINDS) {
+					const file = run.capture?.[kind];
+					if (file) await requireKey(`${base}${kind}.ndjson`, file.bytes);
+				}
 				if (run.output) {
-					if (run.output.html_bytes > 0)
-						await requireKey(`${item.key.slice(0, -'run.json'.length)}output.html`);
-					if (run.output.logs_bytes !== undefined)
-						await requireKey(`${item.key.slice(0, -'run.json'.length)}logs.txt`);
+					if (run.output.html_bytes > 0) await requireKey(`${base}output.html`);
+					if (run.output.logs_bytes !== undefined) await requireKey(`${base}logs.txt`);
 				}
 			}
 			if (item.key.endsWith('/proposal.json')) {

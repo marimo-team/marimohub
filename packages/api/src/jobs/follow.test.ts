@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServices, SandboxId } from '@marimo-hub/core';
+import { composeAuthenticators, createServices, SandboxId } from '@marimo-hub/core';
 import type {
 	AuthCredential,
 	ExecResult,
@@ -10,9 +10,17 @@ import type {
 	UserId,
 	ViewerMode,
 } from '@marimo-hub/core';
-import { ACTOR, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
+import {
+	ACTOR,
+	SOURCE_MARKER,
+	localResourceSecurity,
+	makeFakeSandbox,
+	makeSubjectContext,
+	uid,
+} from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { DEFAULT_JOBS_CONFIG } from '../context';
+import type { ApiDeps } from '../context';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { RUN_FOLLOW_PATH } from './follow';
 
@@ -20,8 +28,10 @@ const VIEWER = uid('viewer-1');
 const EDITOR = uid('editor-1');
 const WORKDIR = '/workspace';
 const SANDBOX = SandboxId.parse('sb-0123456789abcdef');
-const SHELL =
-	'<script>{"runtimeConfig": [{"url": "https://marimohub-follow.invalid/runtime", "authToken": "marimohub-follow-token"}]}</script>';
+const SHELL = `<script type="module" src="https://example.org/assets/index.js"></script>
+<script>Object.defineProperty(window,"__MARIMO_MOUNT_CONFIG__", {value:Object.freeze({
+"version":"0.26.0","notebook":{"version":"1","cells":[{"id":"cell1","code":"private-shell"}]},"session":null,
+"runtimeConfig": [{"url": "https://marimohub-follow.invalid/runtime", "authToken": "marimohub-follow-token"}]})});</script>`;
 
 describe('following a live run', () => {
 	let bucket: MemoryBucket;
@@ -73,12 +83,16 @@ describe('following a live run', () => {
 		cursors = [];
 		attached = [];
 		const { instance } = makeFakeSandbox({
-			files: { [`${WORKDIR}/__marimo__/.job_follow.html`]: SHELL },
+			files: {
+				[`${WORKDIR}/__marimo__/.job_follow.html`]: SHELL,
+				[`${WORKDIR}/__marimo__/.job_snapshot.ndjson`]: SOURCE_MARKER,
+				[`${WORKDIR}/__marimo__/.job_events.ndjson`]: SOURCE_MARKER,
+			},
 		});
 		exec = undefined;
 		sleepsAdvanceClock = false;
 		instance.exec = async (command) => {
-			cursors.push(/ '([^']*)'(?: outputs)?$/.exec(command)?.[1] ?? '?');
+			cursors.push(/ '([^']*)'(?: outputs| rendered)?$/.exec(command)?.[1] ?? '?');
 			if (exec) return exec(command);
 			const stdout = batches.length > 1 ? batches.shift()! : batches[0];
 			return { success: true, stdout, stderr: '' };
@@ -142,12 +156,15 @@ describe('following a live run', () => {
 	};
 	const body = (response: Response) => response.text();
 
-	const followPath = (run: JobRun) =>
-		`/projects/${pid}/notebooks/${nid}/jobs/${jid}/runs/${run.run_id}/follow`;
+	const runPath = (run: JobRun) =>
+		`/projects/${pid}/notebooks/${nid}/jobs/${jid}/runs/${run.run_id}`;
+	const followPath = (run: JobRun) => `${runPath(run)}/follow`;
 
-	async function view(run: JobRun, who = api()) {
-		const data = await expectOk(await who.request('POST', followPath(run)), 'jobs.runs.follow');
-		const token = /"authToken": "([^"]+)"/.exec(data.html)?.[1];
+	async function view(run: JobRun, who = api(), headers?: Record<string, string>) {
+		const response = await who.request('POST', followPath(run), undefined, headers);
+		expect(response.headers.get('cache-control')).toBe('private, no-store');
+		const data = await expectOk(response, 'jobs.runs.follow');
+		const token = /"authToken":\s*"([^"]+)"/.exec(data.html)?.[1];
 		expect(token).toMatch(/^mhub_follow_/);
 		return { ...data, token: token! };
 	}
@@ -172,6 +189,53 @@ describe('following a live run', () => {
 			},
 		) => api(VIEWER, true, credential, viewerMode);
 
+		it.each(['dashboard', 'follow'])('projects chart bundles on the %s stream', async (surface) => {
+			const run = await liveRun(true, { triggeredBy: VIEWER });
+			const bundle = (data: string) => ({
+				event: 'output',
+				data: JSON.stringify({
+					output: {
+						id: 'chart',
+						execution_id: 'exec',
+						media: { mimetype: 'application/vnd.marimo+mimebundle', data },
+					},
+				}),
+			});
+			batches = [
+				events(
+					bundle('private-invalid'),
+					bundle(JSON.stringify({ 'application/vnd.marimo+error': 'private-error' })),
+					bundle(
+						JSON.stringify({
+							'image/png': 'data:image/png;base64,chart',
+							'application/vnd.marimo+traceback': 'private-trace',
+							__metadata__: { 'image/png': { width: 508, height: 208, source: 'private-code' } },
+						}),
+					),
+					{ event: 'ready', id: 'e:1', data: '{}' },
+				),
+				'{"gone":true}',
+			];
+			let response: Response;
+			if (surface === 'dashboard') {
+				response = await subscribe(dashboard().app, run);
+			} else {
+				await services.projects.updateMemberRole(pid, VIEWER, 'app-user', ACTOR);
+				const who = api(VIEWER);
+				const { token } = await view(run, who);
+				response = await stream(who.app, token, { 'Last-Event-ID': 'e:0' });
+			}
+			await services.jobRuns.transition(run, 'succeed');
+			expect(response.status).toBe(200);
+			const text = await response.text();
+			expect(text).not.toContain('private');
+			expect(text.match(/event: output\n/g)).toHaveLength(1);
+			expect(text).toContain('data:image/png;base64,chart');
+			expect(text).toContain('508');
+			expect(text.includes('execution_id')).toBe(surface === 'follow');
+			expect(text).toContain('id: e:1');
+		});
+
 		it('resumes only rendered media from the viewer’s own live run', async () => {
 			const run = await liveRun(true, { triggeredBy: VIEWER });
 			const who = dashboard();
@@ -192,6 +256,15 @@ describe('following a live run', () => {
 						'out\nput',
 					].map((event) => ({ event, data: 'private' })),
 					{ event: 'output', data: 'broken' },
+					{
+						event: 'output',
+						data: JSON.stringify({
+							output: {
+								id: 'trace',
+								media: { mimetype: 'application/vnd.marimo+traceback', data: 'private' },
+							},
+						}),
+					},
 					{ event: 'output', data: '{"output":{"id":"x","media":{"data":{"code":"private"}}}}' },
 					{ event: 'output', data: JSON.stringify({ output: rendered, request_id: 'private' }) },
 					{ event: 'ready', id: 'e:1', data: '{"runtime":"private"}' },
@@ -371,22 +444,42 @@ describe('following a live run', () => {
 		});
 	});
 
+	it('advertises follow for output readers on live, attachable deployments without touching compute', async () => {
+		const run = await liveRun(true, { triggeredBy: VIEWER });
+		const url = followPath(run).replace('/follow', '');
+		for (const [reader, follow] of [
+			[api(EDITOR), true],
+			[api(VIEWER), true],
+			[api(EDITOR, false), false],
+		] as const) {
+			const detail = await expectOk(await reader.request('GET', url), 'jobs.runs.get');
+			expect(detail.actions?.follow).toBe(follow);
+		}
+		const expired = await liveRun(true, { deadlineMs: -1000 });
+		const expiredUrl = followPath(expired).replace('/follow', '');
+		expect(
+			(await expectOk(await api(EDITOR).request('GET', expiredUrl), 'jobs.runs.get')).actions
+				?.follow,
+		).toBe(false);
+		compute = { ...compute, connectExisting: undefined };
+		expect(
+			(await expectOk(await api(EDITOR).request('GET', url), 'jobs.runs.get')).actions?.follow,
+		).toBe(false);
+		expect(attached).toEqual([]);
+	});
+
 	it('marks a live run and binds its view to this deployment and a private token', async () => {
 		const run = await liveRun();
 		const who = api();
 
-		expect(
-			(
-				await expectOk(
-					await who.request('GET', followPath(run).replace('/follow', '')),
-					'jobs.runs.get',
-				)
-			).live,
-		).toBe(true);
+		expect((await expectOk(await who.request('GET', runPath(run)), 'jobs.runs.get')).live).toBe(
+			true,
+		);
 		const { html, expires_at, token } = await view(run, who);
 
 		expect(html).toContain('"url": "https://hub.example/api/run-follow/v1"');
 		expect(html).not.toContain('marimohub-follow');
+		expect(html).not.toContain(SOURCE_MARKER);
 		expect(Date.parse(expires_at)).toBeLessThanOrEqual(Date.parse(run.deadline_at!));
 		expect(Date.parse(expires_at)).toBeGreaterThan(Date.now());
 		expect(attached).toEqual([[SANDBOX, { reconnectReference: 'ref-1' }]]);
@@ -517,6 +610,254 @@ describe('following a live run', () => {
 		expect(cursors).toEqual([]);
 	});
 
+	async function consumerView(role: 'viewer' | 'app-user') {
+		if (role === 'app-user') await services.projects.updateMemberRole(pid, VIEWER, role, ACTOR);
+		const run = await liveRun(true, { triggeredBy: VIEWER });
+		const who = api(VIEWER);
+		return { run, who, ...(await view(run, who)) };
+	}
+
+	function completedExecution(outcome: Record<string, unknown>, marker = 'private') {
+		const time = new Date().toISOString();
+		return {
+			event: 'execution',
+			data: JSON.stringify({
+				execution: {
+					id: 'exec',
+					created_at: time,
+					cell_id: 'cell1',
+					runtime_id: 'rt',
+					run_id: 'run',
+					code_fingerprint: marker,
+					state: {
+						status: 'completed',
+						started_at: time,
+						completed_at: time,
+						outcome,
+						depends_on: { [marker]: {} },
+					},
+				},
+			}),
+		};
+	}
+
+	it('keeps source out of the app user’s shell, snapshot and resumed stream', async () => {
+		const { run, who, html, token } = await consumerView('app-user');
+		await expectError(await who.request('GET', `/projects/${pid}/notebooks/${nid}/content`), 404);
+		expect(html).not.toContain('private-shell');
+		expect(html).toContain('"showAppCode":false');
+		expect(html).toContain('"id":"cell1"');
+		expect((await view(run, api(EDITOR))).html).toContain('private-shell');
+
+		for (const cursor of ['', 'e:1']) {
+			const hidden = cursor ? 'private-resume' : 'private-snapshot';
+			const revision = { notebook_id: 'nb', version: 1, etag: hidden };
+			const batch = events(
+				{ event: 'reset', data: JSON.stringify({ reason: hidden }) },
+				{
+					event: 'cell',
+					data: JSON.stringify({ cell: { ...revision, id: 'cell1', name: hidden, code: hidden } }),
+				},
+				{
+					event: 'document',
+					data: JSON.stringify({
+						document: { ...revision, order: ['cell1'], app_config: { source: hidden } },
+					}),
+				},
+				completedExecution({ kind: 'succeeded' }, hidden),
+				{
+					event: 'output',
+					data: JSON.stringify({
+						output: {
+							id: 'out',
+							execution_id: 'exec',
+							media: { mimetype: 'text/html', data: '<b>42</b>', source: hidden },
+						},
+					}),
+				},
+				{
+					event: 'output',
+					data: JSON.stringify({
+						output: {
+							id: 'trace',
+							execution_id: 'exec',
+							media: { mimetype: 'application/vnd.marimo+traceback', data: hidden },
+						},
+					}),
+				},
+				{ event: 'console', data: hidden },
+				{ event: 'cell', data: hidden },
+				{ event: 'ready', id: 'e:2', data: JSON.stringify({ source: hidden }) },
+			);
+			batches = [batch, '{"error":true}'];
+			const response = await stream(who.app, token, cursor ? { 'Last-Event-ID': cursor } : {});
+			expect(response.status).toBe(200);
+			const text = await response.text();
+			expect(text).not.toContain(hidden);
+			expect(text).toContain('"code":""');
+			expect(text).toContain('"order":["cell1"]');
+			expect(text).toContain('"cell_id":"cell1"');
+			expect(text).toContain('"execution_id":"exec"');
+			expect(text).toContain('<b>42</b>');
+			expect(text).toContain('id: e:2');
+		}
+		expect(cursors).toEqual(['', 'e:2', 'e:1', 'e:2']);
+	});
+
+	const failure = {
+		kind: 'failed',
+		error: { message: 'private-error', traceback: { data: 'private-trace' } },
+	};
+
+	it.each([
+		['viewer', false],
+		['viewer', true],
+		['app-user', true],
+	] as const)(
+		'filters failure details on a %s’s own stream (promoted after issuance: %s)',
+		async (role, promote) => {
+			const { run, who, token, html } = await consumerView(role);
+			await expectError(await who.request('GET', `${runPath(run)}/logs`), 403);
+			if (promote) await services.projects.updateMemberRole(pid, VIEWER, 'editor', ACTOR);
+			const skipped = { kind: 'skipped', message: 'private-reason' };
+			batches = [
+				events(
+					completedExecution(failure),
+					completedExecution(skipped),
+					{ event: 'console', data: 'private-console' },
+					{ event: 'output.removed', data: '{"id":"out","code":"private-code"}' },
+					{
+						event: 'output',
+						data: '{"output":{"id":"out","execution_id":"exec","media":{"mimetype":"text/plain","data":"visible"}}}',
+					},
+					{ event: 'ready', id: 'e:2', data: '{}' },
+				),
+				'{"gone":true}',
+			];
+			const response = await stream(who.app, token, { 'Last-Event-ID': 'e:1' });
+			await services.jobRuns.transition(run, 'fail');
+			expect(response.status).toBe(200);
+			const text = await response.text();
+			expect(text).not.toContain('private');
+			expect(text).toContain('Cell failed');
+			expect(text).toContain('Cell skipped');
+			expect(text).toContain('event: output.removed');
+			expect(text).toContain('visible');
+			expect(html).not.toContain('private-shell');
+		},
+	);
+
+	it.each(['viewer', 'app-user'] as const)(
+		'ends unfiltered access on demotion to %s even for the triggerer',
+		async (role) => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const run = await liveRun(true, { triggeredBy: EDITOR });
+			const who = api(EDITOR);
+			const { token, html } = await view(run, who);
+			expect(html).toContain('private-shell');
+			exec = async () => {
+				await services.projects.updateMemberRole(pid, EDITOR, role, ACTOR);
+				vi.setSystemTime(Date.now() + 10_000);
+				return { success: true, stdout: events(completedExecution(failure)), stderr: '' };
+			};
+			expect(await (await stream(who.app, token)).text()).toBe('');
+			expect((await stream(who.app, token)).status).toBe(404);
+			expect((await view(run, who)).html).not.toContain('private-shell');
+		},
+	);
+
+	function patApi(resourceSecurity?: ApiDeps['resourceSecurity']) {
+		return createTestApi({
+			bucket,
+			deps: {
+				...api().deps,
+				resourceSecurity,
+				authenticator: composeAuthenticators(services.tokens, { authenticate: async () => null }),
+			},
+		});
+	}
+
+	it.each(['project.read', 'notebook.write'] as const)(
+		'rechecks %s on a labeled notebook for an editor PAT',
+		async (action) => {
+			const run = await liveRun();
+			const security = localResourceSecurity(['UNCLASSIFIED', 'SECRET'], makeSubjectContext());
+			const evaluate = security.constraints.evaluate.bind(security.constraints);
+			vi.spyOn(security.constraints, 'evaluate').mockImplementation(
+				async (context, requested, resource, signal) =>
+					requested === action && context?.classification !== 'SECRET'
+						? { satisfied: false, reason: 'constraint' }
+						: evaluate(context, requested, resource, signal),
+			);
+			await services.notebooks.setSecurityLabels(
+				pid,
+				nid,
+				{ classification: 'UNCLASSIFIED', compartments: [] },
+				ACTOR,
+			);
+			await api().request('GET', '/me');
+			const issued = await services.tokens.create(
+				{
+					name: 'follow',
+					grant: { projects: [pid], actions: ['app.read', 'project.read', 'notebook.write'] },
+				},
+				ACTOR,
+			);
+			const who = patApi(security);
+			const headers = { Authorization: `Bearer ${issued.token}` };
+			const full = await view(run, who, headers);
+			expect(full.html).toContain('private-shell');
+			const failedBatch = () => [events(completedExecution(failure)), '{"error":true}'];
+			batches = failedBatch();
+			expect(await (await stream(who.app, full.token)).text()).toContain('private-trace');
+
+			vi.spyOn(who.deps.services.jobRuns, 'readHtml').mockImplementationOnce(async () => {
+				vi.spyOn(security.subjectContext!, 'resolve').mockResolvedValue(
+					makeSubjectContext({ classification: 'UNCLASSIFIED' }),
+				);
+				return '<html>private-export</html>';
+			});
+			await expectError(
+				await who.request('GET', `${runPath(run)}/html`, undefined, headers),
+				404,
+				'NO_RUN_OUTPUT',
+			);
+			expect((await stream(who.app, full.token)).status).toBe(404);
+			const limited = await view(run, who, headers);
+			expect(limited.html).not.toContain('private-shell');
+			batches = failedBatch();
+			const text = await (await stream(who.app, limited.token)).text();
+			expect(text).not.toContain('private');
+			expect(text).toContain('Cell failed');
+		},
+	);
+
+	it.each(['expiry', 'revocation'])('ends new and open streams on PAT %s', async (reason) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		await api().request('GET', '/me');
+		const issued = await services.tokens.create({ name: 'follow', expiresInDays: 1 }, ACTOR);
+		const deadline = Date.parse(issued.record.expires_at!);
+		vi.setSystemTime(deadline - 30_000);
+		const run = await liveRun();
+		const pat = patApi();
+		const { token, expires_at } = await view(run, pat, { Authorization: `Bearer ${issued.token}` });
+		expect(expires_at).toBe(issued.record.expires_at);
+		exec = async () => {
+			if (reason === 'revocation') await services.tokens.revoke(ACTOR, issued.record.id);
+			vi.setSystemTime(reason === 'expiry' ? deadline : Date.now() + 10_000);
+			return {
+				success: true,
+				stdout: events({ event: 'ready', id: 'late', data: '{}' }),
+				stderr: '',
+			};
+		};
+		const response = await stream(pat.app, token);
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe('');
+		expect((await stream(pat.app, token)).status).toBe(reason === 'expiry' ? 401 : 404);
+		expect(cursors).toHaveLength(1);
+	});
+
 	it('bounds a view by the authenticating credential and rejects it after PAT revocation', async () => {
 		const run = await liveRun();
 		const issued = await services.tokens.create({ name: 'follow' }, ACTOR);
@@ -589,6 +930,27 @@ describe('following a live run', () => {
 
 			await expectError(await api().request('POST', followPath(run)), 409, 'RUN_NOT_FOLLOWABLE');
 		});
+
+		it.each(['revocation', 'demotion', 'completion'] as const)(
+			'withholds the follow shell after %s during a read',
+			async (reason) => {
+				const run = await liveRun(true, { triggeredBy: EDITOR });
+				const issued = await services.tokens.create({ name: 'view' }, EDITOR);
+				const { instance } = makeFakeSandbox();
+				instance.readFile = async () => {
+					if (reason === 'revocation') await services.tokens.revoke(EDITOR, issued.record.id);
+					if (reason === 'demotion')
+						await services.projects.updateMemberRole(pid, EDITOR, 'viewer', ACTOR);
+					if (reason === 'completion') await services.jobRuns.transition(run, 'succeed');
+					return { success: true, content: SHELL };
+				};
+				compute = { ...compute, connectExisting: () => instance };
+				const who = api(EDITOR, true, { kind: 'personal-access-token', id: issued.record.id });
+				const response = await who.request('POST', followPath(run));
+				expect(response.status).toBe(reason === 'completion' ? 409 : 404);
+				expect(await response.text()).not.toContain('private-shell');
+			},
+		);
 
 		it('withholds the view if its credential expires during the sandbox read', async () => {
 			vi.useFakeTimers({ toFake: ['Date'] });

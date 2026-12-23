@@ -1,22 +1,22 @@
+import { useRef } from 'react';
 import { useScopedGeneration } from '@/hooks/useGeneration';
 import { asRecord } from '@marimo-hub/core/validation';
 import { canEditProject } from '@/lib/roles';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CalendarClock, Pencil, Play, Plus, Trash2 } from 'lucide-react';
+import { useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, CalendarClock, ChevronDown, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-	useCancelJobRun,
 	useCapabilitiesQuery,
 	useDeleteJob,
-	useJobRunQuery,
-	useJobRunsQuery,
 	useJobsQuery,
 	useNotebookQuery,
 	useProjectQuery,
-	useTriggerJobRun,
 	useUpdateJob,
 } from '@/api/hooks';
+import type { RunInputs } from '@/api/jobRuns';
+import { useJobRunsQuery, useTriggerJobRun } from '@/api/jobRuns';
 import {
+	Tooltip,
 	Protect,
 	Button,
 	ConfirmDialog,
@@ -26,35 +26,44 @@ import {
 	Skeleton,
 } from '@/components/ui';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
-import { useDisclosure } from '@/hooks/useDisclosure';
 import { toastError } from '@/lib/errors';
 import { describeSchedule, isTerminalRun } from '@/lib/jobs';
 import { formatElapsed } from '@/lib/time';
 import { cn } from '@/lib/utils';
+import { RunInputsDialog } from './RunInputsDialog';
 import type { Job, JobRun } from '@/types';
 import { JobFormDialog } from './JobFormDialog';
+import { isTransientJobError, useAttempt } from './useAttempt';
 import { RunDetail } from './RunDetail';
-import { RunTable } from './RunTable';
+import { LoadMoreRuns, RunTable } from './RunTable';
 
-function useJobsPageModel() {
-	const { pid, nid } = useParams<{ pid: string; nid: string }>();
-	const projectId = pid!;
-	const notebookId = nid!;
+interface NotebookJobsProps {
+	projectQuery: ReturnType<typeof useProjectQuery>;
+	notebookId: string;
+}
+
+function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
+	const project = projectQuery.data;
+	const projectId = project.id;
 	const location = useLocation();
-	const navigate = useNavigate();
+	const dashboard = `/projects/${encodeURIComponent(projectId)}/jobs`;
+	const state = asRecord(location.state);
+	const from = state?.from;
+	const backToProject =
+		typeof from === 'string' && from.startsWith(`${dashboard}?`) ? from : dashboard;
 	const selection = useScopedGeneration(location.key);
 	const [searchParams, setSearchParams] = useSearchParams();
-	const { data: project } = useProjectQuery(projectId);
-	const { data: notebook } = useNotebookQuery(projectId, notebookId);
-	const locationTitle = asRecord(location.state)?.title;
+
+	const notebookQuery = useNotebookQuery(projectId, notebookId);
+	const notebook = notebookQuery.data;
+	const locationTitle = state?.title;
 	const title =
 		notebook?.meta.title ??
 		(typeof locationTitle === 'string' ? locationTitle : undefined) ??
 		notebookId;
 	const canEdit = canEditProject(project.your_role);
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
-	// Unknown until the probe answers (the list waits, so an off deployment is
-	// never asked); a failed probe assumes on rather than hiding a live feature.
+	// A failed capability probe should not hide a working Jobs API.
 	const jobsAvailable = capabilities
 		? (capabilities.jobs?.available ?? false)
 		: capabilitiesError
@@ -62,59 +71,107 @@ function useJobsPageModel() {
 			: undefined;
 
 	const jobs = useJobsQuery(projectId, notebookId, jobsAvailable === true);
-	// A stale `?job=` (deleted, or from someone else's link) falls back to the first job.
 	const requestedJobId = searchParams.get('job');
-	const selectedJob = jobs.data?.find((job) => job.id === requestedJobId) ?? jobs.data?.[0] ?? null;
+	const checks = [projectQuery, notebookQuery, jobs];
+	const failed = checks.filter((query) => query.isError);
+	const denied = failed.some((query) => !isTransientJobError(query.error));
+	const refreshing = checks.some((query) => query.isFetching || query.isPending);
+	const visibleJobs = jobsAvailable && !denied ? jobs.data : undefined;
+	const selectedJob =
+		requestedJobId === null
+			? visibleJobs?.[0]
+			: visibleJobs?.find((job) => job.id === requestedJobId);
 	const selectedJobId = selectedJob?.id ?? null;
-	const runs = useJobRunsQuery(projectId, notebookId, selectedJob?.id ?? null);
+	const runs = useJobRunsQuery(projectId, notebookId, selectedJobId, project.your_role);
 	const selectedRunId = searchParams.get('run');
-	const pagedRun = runs.data?.find((run) => run.run_id === selectedRunId) ?? null;
-	const isRecentRun = runs.latestRuns?.some((run) => run.run_id === selectedRunId);
-	const needsRunDetail = !pagedRun || (!isRecentRun && !isTerminalRun(pagedRun));
-	const selectedRunQuery = useJobRunQuery(
-		projectId,
-		notebookId,
-		selectedJobId,
-		selectedRunId,
-		!!selectedRunId && !runs.isPending && needsRunDetail,
+	const {
+		run: selectedRun,
+		forReview,
+		loading: loadingRun,
+		refreshing: refreshingRun,
+		retry: retryRun,
+	} = useAttempt(
+		{ project_id: projectId, notebook_id: notebookId, job_id: selectedJobId },
+		runs.accessDenied ? null : selectedRunId,
 	);
-	const selectedRun = needsRunDetail ? (selectedRunQuery.data ?? pagedRun) : pagedRun;
-
-	const select = (next: { job?: string | null; run?: string | null }) => {
-		setSearchParams(
-			(current) => {
-				const params = new URLSearchParams(current);
-				if (next.job !== undefined) {
-					if (next.job) params.set('job', next.job);
-					else params.delete('job');
-					params.delete('run');
-				}
-				if (next.run !== undefined) {
-					if (next.run) params.set('run', next.run);
-					else params.delete('run');
-				}
-				return params;
-			},
-			{ replace: true },
-		);
+	const canCreate = canEdit && jobsAvailable === true && !denied;
+	const mayManage = (job?: Job) => canEdit && job?.actions?.manage === true;
+	const canManage = failed.length === 0 && mayManage(selectedJob);
+	const triggerAllowed =
+		selectedJob?.actions?.trigger === true && (canEdit || !selectedJob.actions.manage);
+	const canTrigger = failed.length === 0 && triggerAllowed;
+	const rerunAllowed = forReview?.actions?.trigger === true && isTerminalRun(forReview);
+	const canRunAgain = canTrigger && !!selectedRun && rerunAllowed;
+	const select = (jobId: string | null, runId?: string) => {
+		const params = new URLSearchParams(searchParams);
+		if (jobId) params.set('job', jobId);
+		else params.delete('job');
+		if (runId) params.set('run', runId);
+		else params.delete('run');
+		setSearchParams(params, { replace: true, state });
 	};
+	const selectRun = (run: JobRun) => select(selectedJobId, run.run_id);
 
-	const createDialog = useDisclosure();
-	const editDialog = useDialogTarget<Job>();
+	const formDialog = useDialogTarget<Job | 'new'>();
+	const editing = formDialog.target;
+	if (editing && editing !== 'new') {
+		const current = visibleJobs?.find((job) => job.id === editing.id);
+		if (!mayManage(current)) formDialog.close();
+	} else if (editing && !canCreate) formDialog.close();
+
 	const deleteDialog = useDialogTarget<Job>();
-	const cancelDialog = useDialogTarget<JobRun>();
+	const deleting = deleteDialog.target;
+	const canDelete =
+		canManage &&
+		!!deleting &&
+		selectedJob?.id === deleting.id &&
+		selectedJob.updated_at === deleting.updated_at;
+	if (deleting && !canDelete) deleteDialog.close();
+
+	const review = useDialogTarget<{ jobId: string; runId?: string }>();
+	const reviewingRun = review.target?.runId;
+	const retryRefresh =
+		failed.length > 0 || (reviewingRun && retryRun)
+			? () => {
+					for (const query of failed) void query.refetch();
+					if (reviewingRun) retryRun?.();
+				}
+			: undefined;
+	if (
+		review.target &&
+		(!triggerAllowed ||
+			review.target.jobId !== selectedJob?.id ||
+			(reviewingRun && (!rerunAllowed || forReview?.run_id !== reviewingRun)))
+	)
+		review.close();
 	const update = useUpdateJob(projectId, notebookId);
 	const remove = useDeleteJob(projectId, notebookId);
-	const trigger = useTriggerJobRun(projectId, notebookId);
-	const cancel = useCancelJobRun(projectId, notebookId);
-
-	const runNow = async (job: Job) => {
+	const trigger = useTriggerJobRun(projectId, notebookId, { suppressErrorToast: true });
+	const submitting = useRef(false);
+	const openReview = (run?: JobRun) => {
+		if (!selectedJob) return;
+		trigger.resetIntent(selectedJob.id);
+		void jobs.refetch();
+		void notebookQuery.refetch();
+		review.open({ jobId: selectedJob.id, runId: run?.run_id });
+	};
+	const runNow = async (inputs?: RunInputs) => {
+		if (submitting.current || !canTrigger || !selectedJob || (inputs && retryRefresh)) return;
+		const jobId = selectedJob.id;
 		const generation = selection.current();
+		submitting.current = true;
 		try {
-			const run = await trigger.mutateAsync({ jobId: job.id });
+			const run = await trigger.submit(jobId, inputs).finally(() => {
+				submitting.current = false;
+			});
+
 			toast.success('Run queued');
-			if (selection.isCurrent(generation)) select({ job: job.id, run: run.run_id });
+			if (selection.isCurrent(generation)) {
+				review.close();
+				select(jobId, run.run_id);
+			}
 		} catch (err) {
+			if (inputs) throw err;
 			toastError(err);
 		}
 	};
@@ -126,58 +183,71 @@ function useJobsPageModel() {
 		}
 	};
 	const confirmDelete = async () => {
-		const job = deleteDialog.target;
+		if (!canDelete || !selectedJob || refreshing || remove.isPending) return;
 		const generation = selection.current();
-		if (!job) return;
 		try {
-			await remove.mutateAsync({ jobId: job.id, updatedAt: job.updated_at });
-			deleteDialog.close();
-			if (selectedJobId === job.id && selection.isCurrent(generation)) select({ job: null });
+			await remove.mutateAsync({ jobId: selectedJob.id, updatedAt: selectedJob.updated_at });
+			if (selection.isCurrent(generation)) select(null);
 			toast.success('Job deleted');
 		} catch (err) {
+			void jobs.refetch();
 			toastError(err);
 		}
+		deleteDialog.close();
 	};
-	const confirmCancel = async () => {
-		const run = cancelDialog.target;
-		if (!run) return;
-		try {
-			await cancel.mutateAsync({ jobId: run.job_id, runId: run.run_id });
-			cancelDialog.close();
-		} catch (err) {
-			toastError(err);
-		}
-	};
-
 	return {
+		backToProject,
+		canManage,
+		triggerAllowed,
+		triggerDisabled: !canTrigger || trigger.isPending,
+		canRunAgain,
+		selectRun,
+		review,
+		access: { refreshing, retryRefresh },
+		runAccess: { refreshing: refreshing || refreshingRun, retryRefresh },
+		previous: reviewingRun ? forReview : undefined,
+		openReview,
+		version: notebookQuery.isError ? undefined : notebook?.source.current_version_id,
+		staleJob: requestedJobId !== null && jobs.isSuccess && !selectedJob,
+		runRequested: selectedRunId !== null,
+		loadingRun,
+		retryRun,
+		denied,
 		jobsAvailable,
 		projectName: project.name,
 		projectId,
 		notebookId,
 		title,
-		canEdit,
+		canCreate,
 		jobs,
 		selectedJob,
 		runs,
 		selectedRun,
 		select,
-		createDialog,
-		editDialog,
+		formDialog,
 		deleteDialog,
-		cancelDialog,
 		runNow,
 		toggleEnabled,
 		confirmDelete,
-		confirmCancel,
 		triggerPending: trigger.isPending,
 		removePending: remove.isPending,
-		cancelPending: cancel.isPending,
-		backToProject: () => void navigate(`/projects/${projectId}`),
 	};
 }
 
 export function JobsPage() {
-	const m = useJobsPageModel();
+	const { pid, nid } = useParams<{ pid: string; nid: string }>();
+	const projectQuery = useProjectQuery(pid!);
+	return (
+		<NotebookJobs
+			key={`${pid}/${nid}/${projectQuery.data.your_role}`}
+			projectQuery={projectQuery}
+			notebookId={nid!}
+		/>
+	);
+}
+
+function NotebookJobs(props: NotebookJobsProps) {
+	const m = useJobsPageModel(props);
 	const { selectedJob, selectedRun } = m;
 
 	return (
@@ -187,11 +257,13 @@ export function JobsPage() {
 			context={m.projectName}
 			documentTitle={`${m.title} · Jobs`}
 			width="wide"
+			mobileActions="inline"
 			scroll="panels"
 			leading={
 				<IconLink
-					to={`/projects/${m.projectId}`}
-					label="Back to project"
+					to={m.backToProject}
+					replace
+					label="Back to project jobs"
 					variant="bordered"
 					className="max-md:size-11"
 				>
@@ -199,9 +271,8 @@ export function JobsPage() {
 				</IconLink>
 			}
 			actions={
-				m.canEdit &&
-				m.jobsAvailable !== false && (
-					<Button variant="primary" onPress={m.createDialog.open}>
+				m.canCreate && (
+					<Button variant="primary" onPress={() => m.formDialog.open('new')}>
 						<Plus className="size-4" />
 						New job
 					</Button>
@@ -222,14 +293,14 @@ export function JobsPage() {
 								<Skeleton className="h-10 w-full" />
 								<Skeleton className="h-10 w-full" />
 							</div>
-						) : m.jobs.isError ? (
+						) : m.jobs.isError || m.denied ? (
 							<p className="p-3 text-xs text-destructive">Failed to load jobs.</p>
 						) : m.jobs.data.length === 0 ? (
 							<EmptyState
 								icon={<CalendarClock className="size-6" />}
 								message="No jobs yet"
 								description={
-									m.canEdit
+									m.canCreate
 										? 'Create a job to run this notebook on a schedule or on demand.'
 										: 'Editors can schedule this notebook to run headlessly.'
 								}
@@ -242,22 +313,22 @@ export function JobsPage() {
 											type="button"
 											data-testid="job-row"
 											aria-pressed={job.id === selectedJob?.id}
-											onClick={() => m.select({ job: job.id })}
+											onClick={() => m.select(job.id)}
 											className={cn(
 												'flex w-full flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-muted/60',
 												'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
 												job.id === selectedJob?.id && 'bg-muted',
 											)}
 										>
-											<span className="flex items-center gap-2 text-sm">
-												<span className="truncate font-medium">{job.name}</span>
+											<span className="flex w-full items-center gap-2 text-sm">
+												<span className="truncate font-medium">{job.name || job.id}</span>
 												{!job.enabled && (
 													<span className="rounded bg-muted px-1 py-px text-[10px] font-semibold text-muted-foreground">
 														Disabled
 													</span>
 												)}
 											</span>
-											<span className="truncate text-xs text-muted-foreground">
+											<span className="w-full truncate text-xs text-muted-foreground">
 												{describeSchedule(job)}
 											</span>
 										</button>
@@ -269,13 +340,15 @@ export function JobsPage() {
 
 					<section
 						aria-label="Job details"
-						className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4"
+						className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4 max-md:px-0"
 					>
 						{selectedJob ? (
 							<>
 								<div className="flex flex-wrap items-start gap-3">
-									<div className="flex min-w-0 flex-1 flex-col gap-1">
-										<h2 className="truncate text-base font-semibold">{selectedJob.name}</h2>
+									<div className="flex min-w-0 flex-1 flex-col gap-1 max-lg:basis-full">
+										<h2 className="truncate text-base font-semibold">
+											{selectedJob.name || selectedJob.id}
+										</h2>
 										<p className="text-xs text-muted-foreground">
 											{describeSchedule(selectedJob)}
 											{selectedJob.timeout_seconds !== undefined &&
@@ -285,17 +358,35 @@ export function JobsPage() {
 												` · ${selectedJob.retry.max_retries} retries`}
 										</p>
 									</div>
-									<Protect can={m.canEdit}>
-										<div className="flex flex-wrap items-center gap-1.5">
-											<Button
-												variant="primary"
-												size="sm"
-												isDisabled={m.triggerPending}
-												onPress={() => void m.runNow(selectedJob)}
-											>
-												<Play className="size-3.5" />
-												Run now
-											</Button>
+
+									<div className="flex flex-wrap items-center gap-1.5">
+										<Protect can={m.triggerAllowed}>
+											<div className="flex">
+												<Button
+													variant="primary"
+													className="rounded-r-none"
+													size="sm"
+													isDisabled={m.triggerDisabled}
+													onPress={() => void m.runNow()}
+												>
+													<Play className="size-3.5" />
+													Run now
+												</Button>
+												<Tooltip content="Run with inputs">
+													<Button
+														variant="primary"
+														size="sm"
+														className="rounded-l-none border-l-primary-foreground/40 px-2 max-md:w-11"
+														aria-label="Run with inputs"
+														isDisabled={m.triggerDisabled}
+														onPress={() => m.openReview()}
+													>
+														<ChevronDown className="size-4" />
+													</Button>
+												</Tooltip>
+											</div>
+										</Protect>
+										<Protect can={m.canManage}>
 											<Button
 												variant="default"
 												size="sm"
@@ -306,7 +397,7 @@ export function JobsPage() {
 											<Button
 												variant="default"
 												size="sm"
-												onPress={() => m.editDialog.open(selectedJob)}
+												onPress={() => m.formDialog.open(selectedJob)}
 											>
 												<Pencil className="size-3.5" />
 												Edit
@@ -314,15 +405,59 @@ export function JobsPage() {
 											<Button
 												variant="ghost"
 												size="sm"
+												isDisabled={m.removePending}
 												onPress={() => m.deleteDialog.open(selectedJob)}
 											>
 												<Trash2 className="size-3.5" />
 												Delete
 											</Button>
-										</div>
-									</Protect>
+										</Protect>
+									</div>
 								</div>
 
+								{selectedRun ? (
+									<RunDetail
+										key={selectedRun.run_id}
+										job={selectedJob}
+										run={selectedRun}
+										role={props.projectQuery.data.your_role}
+										access={m.runAccess}
+										onAgain={m.canRunAgain ? () => m.openReview(selectedRun) : undefined}
+										pending={m.triggerPending}
+										history={m.runs}
+										onSelect={m.selectRun}
+									/>
+								) : (
+									m.runRequested &&
+									!m.runs.accessDenied &&
+									(m.loadingRun ? (
+										<Skeleton className="h-32" />
+									) : (
+										<p role="alert" className="text-sm text-muted-foreground">
+											{m.retryRun ? (
+												<>
+													Could not load this run.{' '}
+													<Button size="sm" onPress={m.retryRun}>
+														Retry loading run
+													</Button>
+												</>
+											) : (
+												'This run is unavailable or you no longer have access.'
+											)}
+										</p>
+									))
+								)}
+								{m.review.isOpen && (
+									<RunInputsDialog
+										job={selectedJob}
+										previous={m.previous}
+										version={m.version}
+										{...(m.previous ? m.runAccess : m.access)}
+										onClose={m.review.close}
+										onRun={m.runNow}
+										pending={m.triggerPending}
+									/>
+								)}
 								<section aria-label="Run history" className="flex flex-col gap-2">
 									<h2 className="text-xs font-medium text-muted-foreground">Runs</h2>
 									{m.runs.isPending ? (
@@ -331,7 +466,7 @@ export function JobsPage() {
 										<RunTable
 											runs={m.runs.data}
 											selectedRunId={selectedRun?.run_id ?? null}
-											onSelect={(run) => m.select({ job: selectedJob.id, run: run.run_id })}
+											onSelect={m.selectRun}
 										/>
 									) : null}
 									{m.runs.isError && (
@@ -339,29 +474,13 @@ export function JobsPage() {
 											Failed to load runs.
 										</p>
 									)}
-									{m.runs.hasNextPage && (
-										<Button
-											variant="default"
-											size="sm"
-											isDisabled={m.runs.isFetchingNextPage}
-											onPress={() => void m.runs.fetchNextPage()}
-										>
-											{m.runs.isFetchingNextPage ? 'Loading…' : 'Load more runs'}
-										</Button>
-									)}
+									<LoadMoreRuns history={m.runs} label="Load more runs" />
 								</section>
-
-								{selectedRun && (
-									<RunDetail
-										projectId={m.projectId}
-										notebookId={m.notebookId}
-										job={selectedJob}
-										run={selectedRun}
-										canEdit={m.canEdit}
-										onCancel={m.cancelDialog.open}
-									/>
-								)}
 							</>
+						) : m.staleJob ? (
+							<p role="alert" className="text-sm text-muted-foreground">
+								This job is unavailable or you no longer have access.
+							</p>
 						) : (
 							!m.jobs.isPending && (
 								<p className="text-sm text-muted-foreground">Select a job to see its runs.</p>
@@ -372,40 +491,25 @@ export function JobsPage() {
 			)}
 
 			<JobFormDialog
-				isOpen={m.createDialog.isOpen}
-				onClose={m.createDialog.close}
+				isOpen={m.formDialog.isOpen}
+				onClose={m.formDialog.close}
 				projectId={m.projectId}
 				notebookId={m.notebookId}
-				onSaved={(job) => m.select({ job: job.id })}
+				notebookTitle={m.title}
+				job={m.formDialog.target === 'new' ? undefined : m.formDialog.target}
+				{...m.access}
+				onSaved={m.formDialog.target === 'new' ? (job) => m.select(job.id) : undefined}
 			/>
-			{m.editDialog.target && (
-				<JobFormDialog
-					isOpen
-					onClose={m.editDialog.close}
-					projectId={m.projectId}
-					notebookId={m.notebookId}
-					job={m.editDialog.target}
-				/>
-			)}
 			<ConfirmDialog
 				isOpen={m.deleteDialog.isOpen}
+				confirmDisabled={m.access.refreshing}
 				onClose={m.deleteDialog.close}
 				title="Delete job"
-				description={`Delete "${m.deleteDialog.target?.name ?? ''}" and its run history? Active runs are cancelled.`}
-				confirmLabel="Delete"
+				description={`Delete "${selectedJob?.name || selectedJob?.id || ''}" and its run history? Active runs are cancelled.`}
+				confirmLabel={m.access.refreshing ? 'Checking access…' : 'Delete'}
 				pendingLabel="Deleting…"
 				isPending={m.removePending}
 				onConfirm={() => void m.confirmDelete()}
-			/>
-			<ConfirmDialog
-				isOpen={m.cancelDialog.isOpen}
-				onClose={m.cancelDialog.close}
-				title="Cancel run"
-				description="Stop this run and destroy its sandbox? Any output captured before cancellation remains available."
-				confirmLabel="Cancel run"
-				pendingLabel="Cancelling…"
-				isPending={m.cancelPending}
-				onConfirm={() => void m.confirmCancel()}
 			/>
 		</Page>
 	);
