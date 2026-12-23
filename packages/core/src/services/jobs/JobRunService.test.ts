@@ -62,6 +62,14 @@ describe('JobRunService', () => {
 		return (await runs.transition(run, 'start')).run;
 	}
 
+	function beforeNextPut(intervene: () => Promise<unknown>) {
+		const put = env.bucket.put.bind(env.bucket);
+		vi.spyOn(env.bucket, 'put').mockImplementationOnce(async (...args) => {
+			await intervene();
+			return put(...args);
+		});
+	}
+
 	it('merges competing metadata patches and preserves acknowledged updates through completion', async () => {
 		const run = await runningRun();
 		await Promise.all([
@@ -72,6 +80,65 @@ describe('JobRunService', () => {
 		expect(finished.metadata).toEqual({ seed: 'original', rows: 12, report: 's3://bucket/result' });
 		expect(finished.initial_metadata).toEqual({ seed: 'original', remove: true });
 		await expect(runs.patchMetadata(run, { rows: 13 })).rejects.toThrow('no longer accepts');
+	});
+
+	it('keeps diagnostics separate from concurrent metadata writes and terminal transitions', async () => {
+		const run = await runningRun();
+		await Promise.all([
+			runs.patchMetadata(run, { rows: 12 }),
+			runs.setDiagnosticSummary(run, 'First message'),
+		]);
+		await expect(
+			runs.transition(run, 'fail', () => ({ diagnostic_summary: 'overwrite' })),
+		).rejects.toThrow('diagnostic summary update');
+		beforeNextPut(() => runs.transition(run, 'fail'));
+		await expect(runs.setDiagnosticSummary(run, 'Final message')).rejects.toThrow(
+			'no longer accepts',
+		);
+		const stored = await runs.getRun(pid, nid, job.id, run.run_id);
+		expect(stored.status).toBe('failed');
+		expect(stored.metadata).toEqual({ seed: 'original', remove: true, rows: 12 });
+		expect(stored.diagnostic_summary).toBe('First message');
+	});
+
+	it('rechecks the execution deadline on a conflicting diagnostic update', async () => {
+		const run = await runningRun();
+		beforeNextPut(async () => {
+			await runs.patchMetadata(run, { saved: true });
+			vi.spyOn(Date, 'now').mockReturnValue(Date.parse(run.deadline_at!));
+		});
+		await expect(runs.setDiagnosticSummary(run, 'Too late')).rejects.toThrow('no longer accepts');
+		const stored = await runs.getRun(pid, nid, job.id, run.run_id);
+		expect(stored.metadata?.saved).toBe(true);
+		expect(stored.diagnostic_summary).toBeUndefined();
+	});
+
+	it('rejects diagnostics from a different attempt or execution credential', async () => {
+		const run = await enqueue();
+		await runs.transition(run, 'provision', () => ({
+			deadline_at: new Date(Date.now() + 60_000).toISOString(),
+		}));
+		const token = await runs.issueExecutionCredential(run);
+		await runs.transition(run, 'start');
+		const ref = await runs.authenticateExecution(token);
+		for (const stale of [{ attempt: ref.attempt + 1 }, { execution_credential_hash: 'other' }]) {
+			await expect(
+				runs.setDiagnosticSummary({ ...ref, ...stale }, 'Wrong attempt'),
+			).rejects.toThrow('credential');
+		}
+		expect((await runs.authenticateExecution(token)).diagnostic_summary).toBeUndefined();
+	});
+
+	it('preserves the last committed summary when storage fails and accepts a retry', async () => {
+		const run = await runningRun();
+		await runs.setDiagnosticSummary(run, 'Original');
+		vi.spyOn(env.bucket, 'put').mockRejectedValueOnce(new Error('storage unavailable'));
+		await expect(runs.setDiagnosticSummary(run, 'Replacement')).rejects.toThrow(
+			'storage unavailable',
+		);
+		expect((await runs.getRun(pid, nid, job.id, run.run_id)).diagnostic_summary).toBe('Original');
+		await runs.setDiagnosticSummary(run, 'Replacement');
+		expect((await runs.transition(run, 'fail')).run.diagnostic_summary).toBe('Replacement');
 	});
 
 	it('never loses an acknowledged metadata patch racing stop acknowledgement', async () => {
@@ -92,6 +159,7 @@ describe('JobRunService', () => {
 		await runs.requestStop(run, ACTOR, 1);
 		vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1001);
 		await expect(runs.patchMetadata(run, { saved: true })).rejects.toThrow('no longer accepts');
+		await expect(runs.setDiagnosticSummary(run, 'late')).rejects.toThrow('no longer accepts');
 		const stopped = await runs.acknowledgeStop(run);
 		expect(stopped.status).toBe('cancelled');
 		expect(stopped.stop_request?.acknowledged_at).toBeUndefined();

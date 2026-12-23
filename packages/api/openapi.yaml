@@ -5961,6 +5961,13 @@ components:
         exit_code:
           type: integer
           description: Process exit code when the run command reported one.
+        diagnostic_summary:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: App-authored plain text for this attempt, up to 2048 UTF-8 bytes.
+            Visible to the triggerer and editors. Fall back to error.message
+            when absent.
         error:
           type: object
           properties:
@@ -5971,8 +5978,8 @@ components:
           required:
             - code
             - message
-          description: Sanitized failure detail, present on failed, timed-out, or skipped
-            runs.
+          description: Sanitized failure detail for the triggerer and editors on failed,
+            timed-out, or skipped runs.
         output:
           type: object
           properties:

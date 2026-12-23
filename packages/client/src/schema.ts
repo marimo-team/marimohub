@@ -5917,7 +5917,9 @@ export interface components {
 			deadline_at?: string;
 			/** @description Process exit code when the run command reported one. */
 			exit_code?: number;
-			/** @description Sanitized failure detail, present on failed, timed-out, or skipped runs. */
+			/** @description App-authored plain text for this attempt, up to 2048 UTF-8 bytes. Visible to the triggerer and editors. Fall back to error.message when absent. */
+			diagnostic_summary?: string;
+			/** @description Sanitized failure detail for the triggerer and editors on failed, timed-out, or skipped runs. */
 			error?: {
 				code: string;
 				message: string;

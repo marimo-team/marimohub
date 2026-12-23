@@ -1450,6 +1450,17 @@ export const RunTagsSchema = z
 	)
 	.meta({ maxProperties: 32 });
 export type RunTags = z.infer<typeof RunTagsSchema>;
+
+export const MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES = 2048;
+export const RunDiagnosticSummarySchema = z
+	.string()
+	.min(1)
+	.max(MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES)
+	.refine((text) => /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text))
+	.refine((text) => text.isWellFormed())
+	.refine((text) => !/\p{Cc}/u.test(text.replaceAll(/[\t\r\n]/g, '')))
+	.refine((text) => new TextEncoder().encode(text).length <= MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES);
+
 export const RunMetadataSchema = z
 	.record(RunTagKeySchema, z.union([z.string().max(2048), z.number(), z.boolean()]))
 	.refine((value) => Object.keys(value).length <= 32, 'At most 32 metadata entries are allowed')
@@ -1486,6 +1497,7 @@ export const JobRunSchema = z.looseObject({
 	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	metadata: RunMetadataSchema.optional(),
 	initial_metadata: RunMetadataSchema.optional(),
+	diagnostic_summary: RunDiagnosticSummarySchema.optional(),
 	stop_request: RunStopRequestSchema.optional(),
 	execution_credential_hash: z.string().optional(),
 	tags: RunTagsSchema.optional(),
@@ -1658,6 +1670,7 @@ export type PublicJobRun = Pick<
 	JobRun,
 	| 'tags'
 	| 'metadata'
+	| 'diagnostic_summary'
 	| 'stop_request'
 	| 'run_id'
 	| 'job_id'
@@ -1693,6 +1706,7 @@ export type PublicJobRun = Pick<
 export function toPublicJobRun(run: JobRun): PublicJobRun {
 	return {
 		metadata: run.metadata,
+		...(run.diagnostic_summary !== undefined ? { diagnostic_summary: run.diagnostic_summary } : {}),
 		stop_request: run.stop_request,
 		tags: run.tags,
 		run_id: run.run_id,

@@ -204,10 +204,9 @@ events, the hub rechecks access, including PAT revocation, if 10 seconds have el
 | `cancelled`    | Stopped by its triggerer or an editor. Sandbox cleanup can still be pending.           |
 | `skipped`      | A scheduled fire declined because the previous run was still active (`forbid` policy). |
 
-When a cell raises, marimo still writes the rendered HTML, so a `failed` run
-usually has output showing where it stopped. The run's `error` carries a
-sanitized code (`NOTEBOOK_FAILED`, `RUN_TIMED_OUT`, …) — never provider
-messages or secrets. Editors can read the captured logs.
+A failed run usually includes rendered HTML showing where execution stopped.
+The triggerer and editors can read the sanitized `error.code` and `error.message`
+and any [diagnostic summary](#diagnostic-summaries). Only editors can read raw logs.
 
 Applications can read run status through the API and recover active runs after
 reconnecting. Closing a browser or app session does not cancel accepted runs.
@@ -359,6 +358,29 @@ Patches merge keys. `None` deletes a key. Concurrent updates preserve independen
 The server checks the merged map against the same limits.
 Finish updates before the notebook exits: terminal runs and expired deadlines reject writes.
 Retries inherit the original initial metadata and parameters, without computed results from the previous attempt.
+
+## Diagnostic summaries
+
+Use the [execution client](#run-metadata) to tell the triggerer how to fix a problem.
+
+```python
+from marimohub.jobs import Run
+
+if "date" not in columns:
+    Run().set_diagnostic_summary("Add a date column to the CSV and try again.")
+    raise ValueError("Missing date column")
+```
+
+Send nonblank plain text up to 2,048 UTF-8 bytes. The hub rejects malformed
+Unicode and control characters other than tabs and line breaks.
+
+Each write replaces this attempt’s summary. Publish before the run finishes,
+the execution deadline passes, or the stop grace period ends, whichever comes
+first. Retries start without a summary.
+
+Shared history hides `diagnostic_summary` and `error` from other consumers.
+The hub does not redact your message. Never include secrets, raw exceptions,
+stdout, or stderr.
 
 ## Cooperative stop
 

@@ -100,6 +100,10 @@ class Run:
         """Merge keys into metadata. A None value deletes a key."""
         return self._call("patch_metadata", patch)
 
+    def set_diagnostic_summary(self, summary):
+        """Replace this attempt's plain-text message for the triggerer and editors."""
+        return self._call("set_diagnostic_summary", {"summary": summary})
+
     def acknowledge_stop(self):
         """Finish a requested stop after application-owned writes complete."""
         return self._call("acknowledge_stop", {})

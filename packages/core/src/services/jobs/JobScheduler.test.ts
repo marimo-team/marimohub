@@ -216,9 +216,11 @@ describe('JobScheduler', () => {
 			trigger: 'manual',
 			timeoutSeconds: 600,
 			metadata: { seed: 'original' },
+			triggeredBy: ACTOR,
 		});
 		await env.jobRuns.transition(run, 'provision');
 		await env.jobRuns.transition(run, 'start');
+		await env.jobRuns.setDiagnosticSummary(run, 'First attempt failed');
 		await env.jobRuns.patchMetadata(run, { seed: 'computed', report: 'failed-attempt' });
 		await env.jobRuns.transition(run, 'fail');
 		await scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG }).tick();
@@ -226,6 +228,11 @@ describe('JobScheduler', () => {
 			(item) => item.retry_of === run.run_id,
 		);
 		expect(retry?.metadata).toEqual({ seed: 'original' });
+		expect(retry?.triggered_by).toBe(ACTOR);
+		expect(retry?.diagnostic_summary).toBeUndefined();
+		expect((await env.jobRuns.getRun(pid, nid, job.id, run.run_id)).diagnostic_summary).toBe(
+			'First attempt failed',
+		);
 	});
 
 	it('memoizes completed occurrences across the catch-up window without hiding the next occurrence', async () => {

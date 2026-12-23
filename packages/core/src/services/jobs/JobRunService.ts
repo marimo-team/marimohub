@@ -27,6 +27,8 @@ import {
 	JobOccurrenceSchema,
 	JobRunMarkerSchema,
 	JobRunSchema,
+	MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES,
+	RunDiagnosticSummarySchema,
 	RunMetadataSchema,
 	RunMetadataPatchSchema,
 	RunStopBodySchema,
@@ -718,6 +720,8 @@ export class JobRunService {
 			const status = current.stop_request && isTerminalRunStatus(next) ? 'cancelled' : next;
 			const update = patch(current);
 			if (Object.hasOwn(update, 'tags')) throw new Error('Run tags are immutable');
+			if (Object.hasOwn(update, 'diagnostic_summary'))
+				throw new Error('Use the diagnostic summary update operation');
 			if (Object.hasOwn(update, 'metadata') || Object.hasOwn(update, 'initial_metadata'))
 				throw new Error('Use the metadata update operation');
 			return {
@@ -757,17 +761,39 @@ export class JobRunService {
 		return { run: result.value, transitioned: result.written };
 	}
 
+	private assertExecutionWritable(current: JobRun, field: string) {
+		const now = Date.now();
+		if (
+			isTerminalRunStatus(current.status) ||
+			(current.deadline_at && Date.parse(current.deadline_at) <= now) ||
+			(current.stop_request && Date.parse(current.stop_request.deadline_at) <= now)
+		)
+			throw new ConflictError(`Run no longer accepts ${field}`);
+	}
+
+	async setDiagnosticSummary(ref: JobRun, summary: unknown): Promise<JobRun> {
+		const parsed = RunDiagnosticSummarySchema.safeParse(summary);
+		if (!parsed.success)
+			throw new BadRequestError(
+				`Expected nonblank plain text up to ${MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES} UTF-8 bytes`,
+			);
+		const { run } = await this.updateRun(ref, (current) => {
+			if (
+				current.attempt !== ref.attempt ||
+				current.execution_credential_hash !== ref.execution_credential_hash
+			)
+				throw new ForbiddenError('Invalid run credential');
+			this.assertExecutionWritable(current, 'diagnostic summaries');
+			return { ...current, diagnostic_summary: parsed.data };
+		});
+		return run;
+	}
+
 	async patchMetadata(ref: JobRun, patch: unknown): Promise<JobRun> {
 		const parsed = RunMetadataPatchSchema.safeParse(patch);
 		if (!parsed.success) throw new BadRequestError('Invalid metadata patch');
 		const { run } = await this.updateRun(ref, (current) => {
-			const now = Date.now();
-			if (
-				isTerminalRunStatus(current.status) ||
-				(current.deadline_at && Date.parse(current.deadline_at) <= now) ||
-				(current.stop_request && Date.parse(current.stop_request.deadline_at) <= now)
-			)
-				throw new ConflictError('Run no longer accepts metadata');
+			this.assertExecutionWritable(current, 'metadata');
 			const metadata = { ...current.metadata, ...parsed.data };
 			for (const key of Object.keys(metadata)) {
 				if (metadata[key] === null) delete metadata[key];

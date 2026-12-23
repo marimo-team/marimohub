@@ -488,12 +488,19 @@ describe('MCP run execution and authorization', () => {
 		expect(response.structuredContent?.links).not.toHaveProperty('logs');
 	});
 	it('allows shared viewer reads but denies mutations and artifact links', async () => {
-		const run = await finish(await enqueue());
+		const run = await enqueue();
+		const summary = 'Choose a shorter date range.';
+		await deps.services.jobRuns.setDiagnosticSummary(run, summary);
+		await finish(run);
 		const ownerRead = await call('get_job_run', { run_id: run.run_id });
+		expect(ownerRead.structuredContent?.run).toMatchObject({ diagnostic_summary: summary });
 		expect(ownerRead.structuredContent?.links).toHaveProperty('logs');
 		client = await connectMcpClient(deps, VIEWER, requestContext);
 		expect((await call('list_jobs')).isError).not.toBe(true);
 		const viewerRead = await call('get_job_run', { run_id: run.run_id });
+		expect(viewerRead.structuredContent?.run).toMatchObject({ run_id: run.run_id });
+		expect(viewerRead.structuredContent?.run).not.toHaveProperty('diagnostic_summary');
+		expect(JSON.stringify(viewerRead.content)).not.toContain(summary);
 		expect(viewerRead.structuredContent?.links).not.toHaveProperty('html');
 		expect(viewerRead.structuredContent?.links).not.toHaveProperty('logs');
 		expect(

@@ -8459,6 +8459,10 @@ components:
               - type: number
               - type: boolean
           maxProperties: 32
+        diagnostic_summary:
+          type: string
+          minLength: 1
+          maxLength: 2048
         stop_request:
           type: object
           properties:

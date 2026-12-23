@@ -11,11 +11,13 @@ import {
 	MAX_JOB_PARAMETERS,
 	MAX_JOB_RETRIES,
 	MAX_JOB_RETRY_BACKOFF_SECONDS,
+	MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES,
 	MIN_JOB_TIMEOUT_SECONDS,
 	RUN_STATUSES,
 	RUN_TRIGGERS,
 	RunId,
 	RunTagsSchema,
+	RunDiagnosticSummarySchema,
 	RunMetadataSchema,
 	SchedulingMetadataSchema,
 	RunStopRequestSchema,
@@ -200,8 +202,12 @@ export const JobRunResponseSchema = z
 		exit_code: z.number().int().optional().openapi({
 			description: 'Process exit code when the run command reported one.',
 		}),
+		diagnostic_summary: RunDiagnosticSummarySchema.optional().openapi({
+			description: `App-authored plain text for this attempt, up to ${MAX_RUN_DIAGNOSTIC_SUMMARY_BYTES} UTF-8 bytes. Visible to the triggerer and editors. Fall back to error.message when absent.`,
+		}),
 		error: RunErrorSchema.optional().openapi({
-			description: 'Sanitized failure detail, present on failed, timed-out, or skipped runs.',
+			description:
+				'Sanitized failure detail for the triggerer and editors on failed, timed-out, or skipped runs.',
 		}),
 		output: z
 			.object({

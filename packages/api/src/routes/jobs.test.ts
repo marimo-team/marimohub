@@ -123,10 +123,9 @@ describe('Job routes', () => {
 		expect(
 			(await expectOk(await second('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get')).error,
 		).toBeUndefined();
-		expect(
-			(await expectOk(await first('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get')).error
-				?.message,
-		).toBe('Owner diagnostic');
+		const failed = await expectOk(await first('GET', `${url}/runs/${a.run_id}`), 'jobs.runs.get');
+		expect(failed.error?.message).toBe('Owner diagnostic');
+		expect(failed).not.toHaveProperty('diagnostic_summary');
 		const before = a.source_version_id;
 		await services.notebooks.updateNotebook(pid, nid, { code: 'new source' }, ACTOR);
 		const reused = await expectOk(
@@ -148,6 +147,51 @@ describe('Job routes', () => {
 		await expectError(await first('POST', `${url}/runs`, body, headers), 403);
 		await services.projects.removeMember(pid, VIEWER, ACTOR);
 		await expectError(await first('GET', `${url}/runs/${a.run_id}`), 404);
+	});
+
+	it('limits attempt diagnostics to the triggerer and editors and keeps logs editor-only', async () => {
+		const other = uid('other-consumer');
+		await services.projects.addMember(pid, { user_id: other }, 'app-user', ACTOR);
+		const owner = as(VIEWER);
+		const peer = as(other);
+		const editor = as(EDITOR);
+		const job = await createJob({ name: 'diagnostics', consumer_execution: true });
+		const url = `${base()}/${job.id}`;
+		const { run_id } = await expectOk(
+			await owner('POST', `${url}/runs`, {}),
+			'jobs.runs.trigger',
+			201,
+		);
+		const path = `${url}/runs/${run_id}`;
+		const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(run_id));
+		const diagnostic_summary = 'Check the date column.';
+		const error = { code: 'NOTEBOOK_FAILED', message: 'Notebook failed' };
+		await services.jobRuns.setDiagnosticSummary(run, diagnostic_summary);
+		await services.jobRuns.putOutputs(run, { html: '', logs: 'raw traceback' });
+		await services.jobRuns.transition(run, 'fail', () => ({ error }));
+
+		await expectError(await peer('GET', path), 404);
+		expect(await expectOk(await owner('GET', path))).toMatchObject({ diagnostic_summary, error });
+		await expectOk(await request('PATCH', url, { consumer_history: 'shared' }));
+		for (const reader of [owner, editor, peer]) {
+			const detail = await expectOk(await reader('GET', path));
+			const history = await expectPage(await reader('GET', `${url}/runs`));
+			const project = await expectPage(await reader('GET', `/projects/${pid}/runs`));
+			for (const item of [detail, history[0], project[0]]) {
+				expect(item).toMatchObject({ run_id, status: 'failed' });
+				expect(JSON.stringify(item)).not.toContain('raw traceback');
+				if (reader === peer) {
+					expect(item).not.toHaveProperty('diagnostic_summary');
+					expect(item).not.toHaveProperty('error');
+				} else {
+					expect(item).toMatchObject({ diagnostic_summary, error });
+				}
+			}
+		}
+		for (const reader of [owner, peer]) await expectError(await reader('GET', `${path}/logs`), 403);
+		expect(await (await editor('GET', `${path}/logs`)).text()).toBe('raw traceback');
+		await services.projects.removeMember(pid, VIEWER, ACTOR);
+		await expectError(await owner('GET', path), 404);
 	});
 
 	it.each([
