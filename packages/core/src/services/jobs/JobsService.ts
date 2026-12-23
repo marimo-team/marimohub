@@ -7,6 +7,7 @@ import type { Metrics } from '../../ports/metrics';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { mapWithConcurrency } from '../../concurrency';
 import {
+	BadRequestError,
 	ConflictError,
 	NotFoundError,
 	ResourceExhaustedError,
@@ -14,10 +15,11 @@ import {
 	assertVersionMatch,
 } from '../../errors';
 import { createJobId, JobId, SYSTEM_ACTOR } from '../../ids';
-import type { NotebookId, ProjectId, UserId } from '../../ids';
+import type { NotebookId, ProjectId, SnapshotId, UserId } from '../../ids';
 import { logOperationalError } from '../../operationalLog';
 import { paths } from '../../paths';
 import {
+	StoredObjectError,
 	CURRENT_JOB_DEFINITION_VERSION,
 	JobDefinitionSchema,
 	parseStoredJobDefinition,
@@ -37,7 +39,7 @@ import { nextIsoTimestamp } from '../../utcDate';
 import { mutateObject, mutateObjectWithOutcome, putIfAbsent } from '../catalog/cas';
 import { listAllKeys } from '../catalog/storage';
 import type { CatalogService } from '../catalog/CatalogService';
-import { isValidTimeZone, parseCron } from './cron';
+import { isValidTimeZone, nextOccurrence, parseCron } from './cron';
 
 export interface CreateJobInput {
 	name: string;
@@ -73,19 +75,26 @@ export interface JobLimits {
 	maxTimeoutSeconds?: number;
 }
 
+export interface ProjectJobCursor {
+	snapshotId: SnapshotId;
+	notebookIndex: number;
+	jobIndex: number;
+}
+
 export interface IndexedJob {
 	projectId: ProjectId;
 	notebookId: NotebookId;
 	entry: SnapshotJobEntry;
 }
 
-export function validateJobSchedule(schedule: JobSchedule): void {
-	parseCron(schedule.cron);
+export function validateJobSchedule(schedule: JobSchedule) {
+	const cron = parseCron(schedule.cron);
 	if (!isValidTimeZone(schedule.timezone)) {
 		throw new ValidationError(
 			`Unknown time zone "${schedule.timezone}"; use an IANA name such as UTC or Europe/Berlin`,
 		);
 	}
+	return cron;
 }
 
 function validateTimeout(timeoutSeconds: number | undefined, limits: JobLimits): void {
@@ -108,6 +117,16 @@ export function jobIndexEntry(job: JobDefinition): SnapshotJobEntry {
 		schedule: job.schedule,
 		updated_at: job.updated_at,
 	};
+}
+
+export function nextScheduledAt(job: Pick<JobDefinition, 'enabled' | 'schedule'>, now: number) {
+	if (!job.enabled || !job.schedule) return;
+	try {
+		const next = nextOccurrence(validateJobSchedule(job.schedule), job.schedule.timezone, now);
+		return next === null ? undefined : new Date(next).toISOString();
+	} catch {
+		return;
+	}
 }
 
 export interface JobPage {
@@ -160,6 +179,92 @@ export class JobsService {
 		private readonly metrics: Metrics = noopMetrics,
 	) {}
 
+	// Positions avoid disclosing inaccessible notebook and job IDs in sparse-page cursors.
+	async scanProjectJobsPage(
+		projectId: ProjectId,
+		limit: number,
+		{
+			onlyNotebook,
+			position,
+			canRead,
+		}: {
+			onlyNotebook?: NotebookId;
+			position?: ProjectJobCursor;
+			canRead: (id: NotebookId) => Promise<boolean>;
+		},
+	) {
+		let notebookIndex = position?.notebookIndex ?? 0;
+		let jobIndex = position?.jobIndex ?? 0;
+		const catalogEntry = position
+			? await this.catalog.getPaginationSnapshotEntry(position.snapshotId)
+			: await this.catalog.getCurrentSnapshotEntry();
+		const project = catalogEntry.byProjectId.get(projectId);
+		const notebooks = project && project.status !== 'deleted' ? project.notebooks : [];
+		if (position && notebookIndex >= notebooks.length)
+			throw new BadRequestError('Invalid pagination cursor');
+		const items: IndexedJob[] = [];
+		if (onlyNotebook && !(await canRead(onlyNotebook))) return { items, next: null };
+		let remaining = limit;
+		while (remaining > 0 && notebookIndex < notebooks.length) {
+			const notebook = notebooks[notebookIndex];
+			const jobs = notebook.jobs ?? [];
+			// Denied notebooks cost one slot, even for forged offsets or revoked access.
+			if (
+				notebook.status !== 'deleted' &&
+				!notebook.moving &&
+				(jobs.length > 0 || jobIndex > 0) &&
+				(onlyNotebook ? notebook.id === onlyNotebook : await canRead(notebook.id))
+			) {
+				if (jobIndex >= jobs.length) throw new BadRequestError('Invalid pagination cursor');
+				const end = Math.min(jobs.length, jobIndex + remaining);
+				remaining -= end - jobIndex;
+				for (; jobIndex < end; jobIndex++)
+					items.push({ projectId, notebookId: notebook.id, entry: jobs[jobIndex] });
+				if (jobIndex < jobs.length) break;
+			} else {
+				remaining--;
+			}
+			notebookIndex++;
+			jobIndex = 0;
+		}
+		return {
+			items,
+			next:
+				notebookIndex < notebooks.length
+					? { snapshotId: catalogEntry.snapshot.snapshot_id, notebookIndex, jobIndex }
+					: null,
+		};
+	}
+
+	private async readListedJob(projectId: ProjectId, notebookId: NotebookId, jobId: JobId) {
+		try {
+			return await this.getJob(projectId, notebookId, jobId);
+		} catch (error) {
+			if (error instanceof NotFoundError) return;
+			if (!(error instanceof StoredObjectError)) throw error;
+			logOperationalError(
+				'stored_object_skipped',
+				{ operation: 'job.list', object: error.object },
+				error,
+			);
+		}
+	}
+
+	async getIndexedJob({ projectId, notebookId, entry }: IndexedJob) {
+		const job = await this.readListedJob(projectId, notebookId, entry.id);
+		if (!job) return;
+		// Legacy entries lack revisions, so compare their schedule fields too.
+		if (
+			(entry.updated_at !== undefined && job.updated_at !== entry.updated_at) ||
+			job.enabled !== entry.enabled ||
+			job.schedule?.cron !== entry.schedule?.cron ||
+			job.schedule?.timezone !== entry.schedule?.timezone ||
+			(await this.isDeleting(job))
+		)
+			return;
+		return job;
+	}
+
 	async listJobs(projectId: ProjectId, notebookId: NotebookId): Promise<JobDefinition[]> {
 		const jobs: JobDefinition[] = [];
 		let after: JobPage['next'] = null;
@@ -198,21 +303,9 @@ export class JobsService {
 				if (!Number.isFinite(Date.parse(createdAt)) || !JobId.is(candidate)) return [];
 				return [{ createdAt, jobId: JobId.parse(candidate) }];
 			});
-			const page = await mapWithConcurrency(refs, BUCKET_SCAN_CONCURRENCY, async ({ jobId }) => {
-				try {
-					return await this.getJob(projectId, notebookId, jobId);
-				} catch (err) {
-					if (err instanceof NotFoundError) return;
-					logOperationalError(
-						'stored_object_skipped',
-						{
-							operation: 'job.list',
-							object: nb.job(jobId).head,
-						},
-						err,
-					);
-				}
-			});
+			const page = await mapWithConcurrency(refs, BUCKET_SCAN_CONCURRENCY, ({ jobId }) =>
+				this.readListedJob(projectId, notebookId, jobId),
+			);
 			for (const job of page) {
 				if (job) items.push(job);
 				if (items.length > limit) break;
@@ -232,7 +325,13 @@ export class JobsService {
 		const key = paths.project(projectId).notebook(notebookId).job(jobId).head;
 		const obj = await this.bucket.get(key);
 		if (!obj) throw new NotFoundError(`Job ${jobId} not found`);
-		return readStoredJobDefinition(obj, key);
+		const job = await readStoredJobDefinition(obj, key);
+		if (job.project_id !== projectId || job.notebook_id !== notebookId || job.id !== jobId) {
+			throw new StoredObjectError(key, 'schema_mismatch', {
+				issues: [{ path: 'id', code: 'storage_key_mismatch' }],
+			});
+		}
+		return job;
 	}
 
 	async createJob(

@@ -10,9 +10,11 @@ import { JobId } from '../../ids';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import { ACTOR, setupTestEnv } from '../../testing';
-import { indexedJobs, jobIndexEntry } from './JobsService';
+import type { ProjectJobCursor } from './JobsService';
+import { indexedJobs, jobIndexEntry, nextScheduledAt } from './JobsService';
 
 describe('JobsService', () => {
+	const canRead = async () => true;
 	let env: Awaited<ReturnType<typeof setupTestEnv>>;
 	let pid: ProjectId;
 	let nid: NotebookId;
@@ -27,6 +29,78 @@ describe('JobsService', () => {
 			ACTOR,
 		);
 		nid = notebook.id;
+	});
+
+	it('bounds catalog traversal across empty notebooks, filtered jobs and partial notebooks', async () => {
+		for (let i = 0; i < 7; i++) {
+			await env.notebooks.createNotebook(pid, { title: 'empty', description: '', code: '' }, ACTOR);
+		}
+		const last = await env.notebooks.createNotebook(
+			pid,
+			{ title: 'last', description: '', code: '' },
+			ACTOR,
+		);
+		const jobs = [];
+		for (let i = 0; i < 3; i++)
+			jobs.push(await env.jobs.createJob(pid, last.id, { name: 'same' }, ACTOR));
+		let cursor: ProjectJobCursor | undefined;
+		const pages = [];
+		do {
+			const page = await env.jobs.scanProjectJobsPage(pid, 3, {
+				onlyNotebook: last.id,
+				position: cursor,
+				canRead,
+			});
+			pages.push(page.items.map((item) => item.entry.id));
+			cursor = page.next ?? undefined;
+		} while (cursor);
+		expect(pages).toEqual([[], [], [jobs[0].id], [jobs[1].id, jobs[2].id]]);
+	});
+
+	it('charges a denied notebook once, regardless of job count, and resumes at the next notebook', async () => {
+		for (let i = 0; i < 4; i++) await env.jobs.createJob(pid, nid, { name: 'denied' }, ACTOR);
+		const other = await env.notebooks.createNotebook(
+			pid,
+			{ title: 'visible', description: '', code: '' },
+			ACTOR,
+		);
+		const job = await env.jobs.createJob(pid, other.id, { name: 'visible' }, ACTOR);
+		const check = vi.fn(async (id: NotebookId) => id !== nid);
+		const denied = await env.jobs.scanProjectJobsPage(pid, 1, { canRead: check });
+		expect(denied.items).toEqual([]);
+		expect(denied.next).toMatchObject({ notebookIndex: 1, jobIndex: 0 });
+		expect(check).toHaveBeenCalledOnce();
+		const page = await env.jobs.scanProjectJobsPage(pid, 1, {
+			canRead: check,
+			position: denied.next!,
+		});
+		expect(page.items.map((item) => item.entry.id)).toEqual([job.id]);
+		expect(page.next).toBeNull();
+	});
+
+	it('rejects changed and deleting heads after a catalog scan', async () => {
+		const job = await env.jobs.createJob(pid, nid, { name: 'first' }, ACTOR);
+		const scan = async () => (await env.jobs.scanProjectJobsPage(pid, 1, { canRead })).items[0];
+		const original = await scan();
+		await env.jobs.updateJob(pid, nid, job.id, { name: 'updated' }, ACTOR);
+		expect(await env.jobs.getIndexedJob(original)).toBeUndefined();
+		const updated = await scan();
+		expect((await env.jobs.getIndexedJob(updated))?.name).toBe('updated');
+		await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+		expect(await env.jobs.getIndexedJob(updated)).toBeUndefined();
+	});
+
+	it('isolates malformed and misplaced heads but propagates storage failures', async () => {
+		const job = await env.jobs.createJob(pid, nid, { name: 'example' }, ACTOR);
+		const [candidate] = (await env.jobs.scanProjectJobsPage(pid, 1, { canRead })).items;
+		const key = paths.project(pid).notebook(nid).job(job.id).head;
+		await env.bucket.put(key, JSON.stringify({ ...job, id: JobId.create() }));
+		expect(await env.jobs.getIndexedJob(candidate)).toBeUndefined();
+		await env.bucket.put(key, 'invalid');
+		expect(await env.jobs.getIndexedJob(candidate)).toBeUndefined();
+		vi.spyOn(env.bucket, 'get').mockRejectedValue(new Error('storage unavailable'));
+		await expect(env.jobs.getIndexedJob(candidate)).rejects.toThrow('storage unavailable');
+		await expect(env.jobs.listJobsPage(pid, nid, 1)).rejects.toThrow('storage unavailable');
 	});
 
 	it('blocks moves while deferred job deletion still retains a head', async () => {
@@ -419,4 +493,20 @@ describe('JobsService', () => {
 		expect(Object.hasOwn(entry, 'schedule')).toBe(true);
 		expect({ ...jobIndexEntry(job), ...entry }.schedule).toBeUndefined();
 	});
+});
+
+it('evaluates only enabled schedules with a future occurrence in the configured timezone', () => {
+	const now = Date.parse('2026-01-02T14:00:00Z');
+	const schedule = { cron: '0 9 * * *', timezone: 'America/New_York' };
+	expect(nextScheduledAt({ enabled: true, schedule }, now)).toBe('2026-01-03T14:00:00.000Z');
+	expect(nextScheduledAt({ enabled: false, schedule }, now)).toBeUndefined();
+	expect(nextScheduledAt({ enabled: true }, now)).toBeUndefined();
+	expect(
+		nextScheduledAt({ enabled: true, schedule: { ...schedule, timezone: 'Invalid/Zone' } }, now),
+	).toBeUndefined();
+	for (const cron of ['invalid', '0 0 31 2 *']) {
+		expect(
+			nextScheduledAt({ enabled: true, schedule: { ...schedule, cron } }, now),
+		).toBeUndefined();
+	}
 });

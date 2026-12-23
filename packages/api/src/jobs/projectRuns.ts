@@ -1,15 +1,9 @@
 import type { z } from '@hono/zod-openapi';
-import {
-	ForbiddenError,
-	NotFoundError,
-	RunTagKeySchema,
-	RunTagValueSchema,
-	mapWithConcurrency,
-} from '@marimo-hub/core';
+import { cachedRead } from '@marimo-hub/core/async';
+import { RunTagKeySchema, RunTagValueSchema } from '@marimo-hub/core';
 import type { AuthenticatedPrincipal, ProjectId } from '@marimo-hub/core';
 import type { ApiDeps } from '../context';
-import { loadSessionProject } from '../shared';
-import { requireJobs, visibleJobRun, loadAuthorizedJob } from './operations';
+import { mapVisibleJobs, projectJobAccess } from './operations';
 import {
 	RunListQuery,
 	RunListOptionsSchema,
@@ -39,9 +33,9 @@ export async function listProjectRuns(
 	user: AuthenticatedPrincipal,
 	pid: ProjectId,
 	query: ProjectRunListOptions,
+	surface: 'rest' | 'app' = 'app',
 ) {
-	requireJobs(deps);
-	await loadSessionProject(deps.services.projects, pid, user, deps);
+	const access = await projectJobAccess(deps, user, pid);
 	const tag =
 		query.tag_key === undefined ? undefined : { key: query.tag_key, value: query.tag_value! };
 	const { filter, limit, afterRunId, nextCursor } = prepareRunListQuery(query, user.id, [
@@ -50,25 +44,17 @@ export async function listProjectRuns(
 	]);
 	const page = await deps.services.jobRuns.listProjectRunsPage(pid, limit, afterRunId, tag);
 
-	const targets = new Map<string, ReturnType<typeof loadAuthorizedJob>>();
-	const visible = await mapWithConcurrency(page.items, 16, async (run) => {
-		try {
-			const key = `${run.notebook_id}/${run.job_id}`;
-			let pending = targets.get(key);
-			if (!pending) {
-				pending = loadAuthorizedJob(deps, user, pid, run.notebook_id, run.job_id);
-				targets.set(key, pending);
-			}
-			const target = await pending;
-			return await visibleJobRun(deps, target, target.job, run);
-		} catch (error) {
-			if (error instanceof NotFoundError || error instanceof ForbiddenError) return null;
-			throw error;
-		}
+	const targets = new Map<string, ReturnType<typeof deps.services.jobs.getJob>>();
+	const visible = await mapVisibleJobs(page.items, async (run) => {
+		const projection = await access.projection(run.notebook_id);
+		const job = await cachedRead(targets, `${run.notebook_id}/${run.job_id}`, () =>
+			deps.services.jobs.getJob(pid, run.notebook_id, run.job_id),
+		);
+		return projection.run(job, run, surface);
 	});
 
 	return {
-		items: visible.filter((run) => run !== null).filter((run) => matchesRunFilter(run, filter)),
+		items: visible.filter((run) => matchesRunFilter(run, filter)),
 		next_cursor: nextCursor(page.nextRunId),
 	};
 }

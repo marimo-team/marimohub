@@ -416,6 +416,9 @@ describe('project run history routes', () => {
 			const otherHead = paths.project(job.project_id).notebook(job.notebook_id).job(other.id).head;
 			const reader = request(VIEWER);
 			const page = await expectOk(await reader('GET', base()), 'projects.runs.list');
+			expect(get.mock.calls.length).toBeLessThanOrEqual(14);
+			const meta = paths.project(job.project_id).notebook(job.notebook_id).meta;
+			expect(get.mock.calls.filter(([key]) => key === meta)).toHaveLength(1);
 			expect(get.mock.calls.filter(([key]) => key === head)).toHaveLength(1);
 			expect(get.mock.calls.filter(([key]) => key === otherHead)).toHaveLength(1);
 			expect(page.items.find((run) => run.run_id === own.run_id)?.parameters).toEqual({

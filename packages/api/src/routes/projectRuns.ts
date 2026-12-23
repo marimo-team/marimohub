@@ -1,4 +1,5 @@
 import { createRoute, z } from '@hono/zod-openapi';
+import { jobsMiddleware } from '../jobs/operations';
 import { ProjectRunListQuery, listProjectRuns } from '../jobs/projectRuns';
 import { RUN_LIST_DESCRIPTION } from '../jobs/runQuery';
 import { JobRunResponseSchema } from '../jobs/schemas';
@@ -6,6 +7,7 @@ import { pageSchema } from '../pagination';
 import { commonErrors, createApp, errorResponses, jsonContent, ProjectIdParam } from '../shared';
 
 const app = createApp();
+app.use('/projects/:pid/runs', jobsMiddleware);
 app.openapi(
 	createRoute({
 		method: 'get',
@@ -33,6 +35,7 @@ app.openapi(
 			c.get('user'),
 			c.req.valid('param').pid,
 			c.req.valid('query'),
+			'rest',
 		);
 		return c.json({ success: true as const, data }, 200);
 	},

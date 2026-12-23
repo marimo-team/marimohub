@@ -7,6 +7,8 @@ import {
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import {
+	BUCKET_SCAN_CONCURRENCY,
+	mapWithConcurrency,
 	JobId,
 	JobRunSchema,
 	ForbiddenError,
@@ -29,9 +31,9 @@ import {
 	JobRunResponseSchema,
 } from '../jobs/schemas';
 import {
-	requireJobs,
+	jobsMiddleware,
 	resolveJobAccess,
-	visibleJobRun,
+	jobProjection,
 	getJobCapabilities,
 	loadAuthorizedJob,
 	authorizeJobNotebook,
@@ -43,6 +45,7 @@ import {
 	triggerJobRun,
 	requestJobRunStop,
 } from '../jobs/operations';
+import { ProjectJobListQuery, listProjectJobs } from '../jobs/projectJobs';
 import { runFollowView } from '../jobs/follow';
 import { idempotentCreate } from '../idempotency';
 import { appendAudit, describeError, logEvent } from '../log';
@@ -61,6 +64,7 @@ import {
 	jsonBody,
 	jsonContent,
 	NotebookIdParam,
+	ProjectIdParam,
 	RequiredIfMatchHeader,
 	SuccessResponseSchema,
 } from '../shared';
@@ -85,6 +89,11 @@ export const RunIdParam = JobIdParam.extend({
 		.openapi({ param: { name: 'rid', in: 'path' }, example: 'run_01HXYZ33333RSTUVWXYZABCDEF' }),
 });
 
+const JobPageResponse = z.object({
+	success: z.literal(true),
+	data: pageSchema(JobResponseSchema, 'JobPage'),
+});
+
 const listJobs = createRoute({
 	method: 'get',
 	path: '/projects/{pid}/notebooks/{nid}/jobs',
@@ -93,10 +102,7 @@ const listJobs = createRoute({
 	summary: 'List a notebook’s jobs',
 	request: { params: NotebookIdParam, query: PaginationQuery },
 	responses: {
-		200: jsonContent(
-			z.object({ success: z.literal(true), data: pageSchema(JobResponseSchema, 'JobPage') }),
-			'Job definitions, oldest first',
-		),
+		200: jsonContent(JobPageResponse, 'Job definitions, oldest first'),
 		...commonErrors(),
 		...errorResponses(404),
 	},
@@ -328,7 +334,6 @@ const getRunLogs = createRoute({
 
 function rawOutputHeaders(c: Context<HonoEnv>, run: JobRun): void {
 	c.header('X-Content-Type-Options', 'nosniff');
-	c.header('Cache-Control', 'private, no-store');
 	c.header('X-Marimohub-Run-Id', run.run_id);
 	if (run.finished_at) c.header('X-Marimohub-Captured-At', run.finished_at);
 }
@@ -337,24 +342,56 @@ function rawOutputHeaders(c: Context<HonoEnv>, run: JobRun): void {
 
 const app = createApp();
 
-// One gate for the whole surface, ahead of every handler, so an off deployment
-// answers 404 before touching a project.
-app.use('/projects/:pid/notebooks/:nid/jobs', async (c, next) => {
-	requireJobs(c.get('deps'));
-	await next();
-});
-app.use('/projects/:pid/notebooks/:nid/jobs/*', async (c, next) => {
-	requireJobs(c.get('deps'));
-	await next();
-});
+app.use('/projects/:pid/jobs', jobsMiddleware);
+app.use('/projects/:pid/notebooks/:nid/jobs', jobsMiddleware);
+app.use('/projects/:pid/notebooks/:nid/jobs/*', jobsMiddleware);
+
+app.openapi(
+	createRoute({
+		method: 'get',
+		path: '/projects/{pid}/jobs',
+		operationId: 'projects.jobs.list',
+		tags: ['Jobs'],
+		summary: 'List job definitions across a project',
+		description:
+			'Includes paused, manual and never-run jobs. The scan limit (default 100, maximum 500) counts empty notebooks. Follow next_cursor even on empty pages. Restart on cursor expiry (400) or to refresh definitions.',
+		request: { params: ProjectIdParam, query: ProjectJobListQuery },
+		responses: {
+			200: jsonContent(JobPageResponse, 'Authorized jobs'),
+			...commonErrors(),
+			...errorResponses(400, 403, 404),
+		},
+	}),
+	async (c) => {
+		const data = await listProjectJobs(
+			c.get('deps'),
+			c.get('user'),
+			c.req.valid('param').pid,
+			c.req.valid('query'),
+		);
+		return c.json({ success: true as const, data }, 200);
+	},
+);
 
 app.openapi(listJobs, async (c) => {
 	const deps = c.get('deps');
 	const user = c.get('user');
 	const { pid, nid } = c.req.valid('param');
-	await authorizeJobNotebook(deps, user, pid, nid, 'project.read');
+	const target = await authorizeJobNotebook(deps, user, pid, nid, 'project.read');
+	const projection = await jobProjection(deps, target);
 	const data = await listNotebookJobs(deps, pid, nid, c.req.valid('query'));
-	return c.json({ success: true, data }, 200);
+	return c.json(
+		{
+			success: true,
+			data: {
+				...data,
+				items: await mapWithConcurrency(data.items, BUCKET_SCAN_CONCURRENCY, (job) =>
+					projection.job(job),
+				),
+			},
+		},
+		200,
+	);
 });
 
 app.openapi(createJob, async (c) => {
@@ -362,25 +399,38 @@ app.openapi(createJob, async (c) => {
 	const user = c.get('user');
 	const { pid, nid } = c.req.valid('param');
 	const target = await authorizeJobNotebook(deps, user, pid, nid, 'notebook.write');
+	const projection = await jobProjection(deps, target);
 	const body = c.req.valid('json');
+	let created = false;
 	const data = await idempotentCreate(
 		c,
 		'POST /projects/{pid}/notebooks/{nid}/jobs',
 		JobResponseSchema.parse,
 		async () => {
 			const job = await createNotebookJob(deps, target, body);
+			created = true;
 			return toPublicJobDefinition(job);
 		},
 	);
+	// An idempotency receipt can outlive both the job and its deletion fence.
+	const published =
+		created ||
+		!!(await deps.services.jobs.getIndexedJob({
+			projectId: pid,
+			notebookId: nid,
+			entry: { ...data, id: JobId.parse(data.id) },
+		}));
 	c.header('ETag', etagFor(data.updated_at));
-	return c.json({ success: true, data }, 201);
+	return c.json({ success: true, data: await projection.job(data, { published }) }, 201);
 });
 
 app.openapi(getJob, async (c) => {
 	const { pid, nid, jid } = c.req.valid('param');
-	const { job } = await loadAuthorizedJob(c.get('deps'), c.get('user'), pid, nid, jid);
+	const target = await loadAuthorizedJob(c.get('deps'), c.get('user'), pid, nid, jid);
+	const { job } = target;
+	const projection = await jobProjection(c.get('deps'), target);
 	c.header('ETag', etagFor(job.updated_at));
-	return c.json({ success: true, data: toPublicJobDefinition(job) }, 200);
+	return c.json({ success: true, data: await projection.job(toPublicJobDefinition(job)) }, 200);
 });
 
 app.openapi(updateJob, async (c) => {
@@ -394,6 +444,7 @@ app.openapi(updateJob, async (c) => {
 		jid,
 		'notebook.write',
 	);
+	const projection = await jobProjection(deps, target);
 	const job = await updateNotebookJob(
 		deps,
 		target,
@@ -402,7 +453,10 @@ app.openapi(updateJob, async (c) => {
 		ifMatchToken(c),
 	);
 	c.header('ETag', etagFor(job.updated_at));
-	return c.json({ success: true, data: toPublicJobDefinition(job) }, 200);
+	return c.json(
+		{ success: true, data: await projection.job(toPublicJobDefinition(job), { published: true }) },
+		200,
+	);
 });
 
 app.openapi(deleteJob, async (c) => {
@@ -501,6 +555,7 @@ app.openapi(listRuns, async (c) => {
 	const { pid, nid, jid } = c.req.valid('param');
 	const target = await loadAuthorizedJob(c.get('deps'), c.get('user'), pid, nid, jid);
 	const { job } = target;
+	const projection = await jobProjection(deps, target);
 	const query = c.req.valid('query');
 	const { filter, filtered, limit, afterRunId, nextCursor } = prepareRunListQuery(
 		query,
@@ -515,7 +570,7 @@ app.openapi(listRuns, async (c) => {
 		{
 			success: true,
 			data: {
-				items: (await Promise.all(page.items.map((run) => visibleJobRun(deps, target, job, run))))
+				items: (await Promise.all(page.items.map((run) => projection.run(job, run))))
 					.filter((run) => run !== null)
 					.filter((run) => matchesRunFilter(run, filter)),
 				next_cursor: nextCursor(page.nextRunId),
@@ -531,7 +586,8 @@ app.openapi(getRun, async (c) => {
 	const target = await loadAuthorizedJob(c.get('deps'), c.get('user'), pid, nid, jid);
 	const { job } = target;
 	const run = await loadJobRun(deps, job, rid);
-	const data = await visibleJobRun(deps, target, job, run);
+	const projection = await jobProjection(deps, target);
+	const data = await projection.run(job, run);
 	if (!data) throw new NotFoundError('Run not found');
 	return c.json({ success: true, data }, 200);
 });
@@ -602,7 +658,6 @@ app.openapi(followRun, async (c) => {
 	const { run } = await loadReadableRun(deps, c.get('user'), pid, nid, jid, rid);
 	const view = await runFollowView(deps, c.get('user'), run, c.req.raw);
 	if (!view) throw new RunNotFollowableError();
-	c.header('Cache-Control', 'private, no-store');
 	return c.json({ success: true, data: view }, 200);
 });
 

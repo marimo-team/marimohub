@@ -6743,6 +6743,62 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "projects.jobs.list",
+			"command": ["projects", "jobs", "list"],
+			"method": "GET",
+			"path": "/api/v1/projects/{pid}/jobs",
+			"summary": "List job definitions across a project",
+			"description": "Includes paused, manual and never-run jobs. The scan limit (default 100, maximum 500) counts empty notebooks. Follow next_cursor even on empty pages. Restart on cursor expiry (400) or to refresh definitions.",
+			"parameters": [
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "cursor",
+					"cli_name": "cursor",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "limit",
+					"cli_name": "limit",
+					"in": "query",
+					"required": false,
+					"value_type": "integer",
+					"repeatable": false
+				},
+				{
+					"name": "notebook_id",
+					"cli_name": "notebook-id",
+					"in": "query",
+					"required": false,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "q",
+					"cli_name": "q",
+					"in": "query",
+					"required": false,
+					"description": "Case-insensitive substring of the job name.",
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"destructive": false,
+			"paginated": true,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "projects.list",
 			"command": ["projects", "list"],
 			"method": "GET",
