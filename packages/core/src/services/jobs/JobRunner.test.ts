@@ -315,12 +315,11 @@ describe('JobRunner', () => {
 		expect(await env.jobRuns.readHtml(run)).toBe('<html>rendered</html>');
 		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
 
-		// The export command: copy-only sandbox, marimo export html, quoted cli args after `--`.
 		expect(sandbox.jobCommands).toHaveLength(1);
 		const command = sandbox.jobCommands[0];
 		expect(command).toContain(`cd '${WORKDIR}'`);
 		expect(command).toContain("marimo export html 'notebook.py' -o '__marimo__/job_output.html'");
-		expect(command).toContain(`-- --name 'O'\\''Brien'`);
+		expect(command).toContain(`-- '--name=O'\\''Brien'`);
 		expect(command).toContain('timeout -k 30 900');
 		expect(sandbox.calls.mountBucket).toHaveLength(0);
 		expect(sandbox.calls.startProcess).toHaveLength(0);
@@ -480,7 +479,9 @@ describe('JobRunner', () => {
 		expect(command).toContain('uv run --no-sync python -c ');
 		expect(command).toContain('marimo_state_dir');
 		expect(command).toContain("-o '__marimo__/job_output.html' --asset-url");
-		expect(command).toContain("--asset-url 'https://hub.example/_marimo/{version}' -- --day");
+		expect(command).toContain(
+			"--asset-url 'https://hub.example/_marimo/{version}' -- '--day=monday'",
+		);
 		expect(command).not.toContain('marimo export html');
 		expect(run).toMatchObject({
 			status: 'failed',
@@ -505,7 +506,7 @@ describe('JobRunner', () => {
 
 		expect(run).toMatchObject({ status: 'succeeded', live: { workdir: WORKDIR } });
 		expect(sandbox.jobCommands[0]).toMatch(
-			/-o '__marimo__\/job_output\.html' --launcher '[^']*marimo-bridge\.py' -- --day 'monday'/,
+			/-o '__marimo__\/job_output\.html' --launcher '[^']*marimo-bridge\.py' -- '--day=monday'/,
 		);
 		expect(sandbox.jobCommands[0]).toContain('uv run --no-sync python -c ');
 	});
@@ -1177,11 +1178,19 @@ describe('JobRunner provenance', () => {
 
 describe('jobShellCommand', () => {
 	it('bounds the command, echoes the exit status, and quotes parameters', () => {
-		const command = jobShellCommand('/w', 'uv run marimo export html', 30, { k: 'v w' });
+		const command = jobShellCommand('/w', 'uv run marimo export html', 30, {
+			k: 'v w',
+			count: '-2',
+			note: '--extra=1',
+			expression: 'a=b',
+			empty: '',
+		});
 		expect(command).toContain("cd '/w'");
 		expect(command).toContain("rm -f '__marimo__/job_output.html'");
 		expect(command).toContain('timeout -k 30 30 sh -c');
-		expect(command).toContain('uv run marimo export html -- --k');
+		expect(command).toContain(
+			"uv run marimo export html -- '--k=v w' '--count=-2' '--note=--extra=1' '--expression=a=b' '--empty='",
+		);
 		expect(command).toContain("'__marimo__/.job_exit_status'");
 		expect(command).toContain('case "$status" in 124|137) outcome=timeout');
 		expect(command).toMatch(/printf '\\n__MARIMOHUB_JOB_EXIT__ %s %s\\n' "\$status" "\$outcome"$/);

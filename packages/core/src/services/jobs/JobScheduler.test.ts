@@ -124,6 +124,59 @@ describe('JobScheduler', () => {
 		await s.drain();
 	};
 
+	it('isolates invalid stored defaults before claiming an occurrence and retries after repair', async () => {
+		const job = await createJob({
+			parameters: { count: '1' },
+			parameter_schema: { fields: { count: { type: 'number', min: 1 } } },
+		});
+		const other = await createJob({ name: 'healthy' });
+		const head = paths.project(pid).notebook(nid).job(job.id).head;
+		await env.bucket.put(head, JSON.stringify({ ...job, parameters: { count: '0' } }));
+		const claim = vi.spyOn(env.jobRuns, 'claimOccurrence');
+		const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		expect(await clock.tick()).toMatchObject({ errors: 1, fired: 1 });
+		expect(claim).toHaveBeenCalledOnce();
+		expect(await env.jobRuns.listRuns(pid, nid, other.id)).toHaveLength(1);
+		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toHaveLength(0);
+		await env.bucket.put(head, JSON.stringify(job));
+		expect(await clock.tick()).toMatchObject({ errors: 0, fired: 1 });
+		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
+			{ parameters: { count: '1' } },
+		]);
+	});
+
+	it('schedules canonical defaults and keeps accepted parameters across schema changes', async () => {
+		const job = await createJob({
+			parameters: { count: '00.0', publish: 'false' },
+			parameter_schema: {
+				fields: { count: { type: 'number', required: true }, publish: { type: 'boolean' } },
+			},
+		});
+		const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		expect(await clock.tick()).toMatchObject({ fired: 1, errors: 0 });
+		const [run] = await env.jobRuns.listRuns(pid, nid, job.id);
+		expect(run.parameters).toEqual({ count: '0', publish: 'false' });
+		const current = await env.jobs.updateJob(
+			pid,
+			nid,
+			job.id,
+			{
+				parameters: { count: '1' },
+				parameter_schema: { fields: { count: { type: 'number', min: 1 } } },
+			},
+			ACTOR,
+		);
+		const attempt = {
+			job: current,
+			parameters: run.parameters,
+			trigger: run.trigger,
+			timeoutSeconds: 600,
+		};
+		await expect(env.jobRuns.enqueue(attempt)).rejects.toThrow('at least 1');
+		const retry = await env.jobRuns.enqueue({ ...attempt, retryOf: run.run_id, attempt: 2 });
+		expect(retry.parameters).toEqual(run.parameters);
+	});
+
 	it.each(['acknowledge', 'deadline'] as const)(
 		'reclaims a stop after restart through %s and retains failed cleanup',
 		async (mode) => {

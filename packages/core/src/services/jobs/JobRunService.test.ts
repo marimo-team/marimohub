@@ -1258,6 +1258,27 @@ describe('JobRunService', () => {
 			expect(errorSpy.mock.calls[0][0]).toContain('job_run_marker_delete_failed');
 		});
 
+		it('checks raw limits before canonicalizing and keeps empty retries empty', async () => {
+			const typed = {
+				...job,
+				parameter_schema: { fields: { count: { type: 'number' as const, required: true } } },
+				parameters: { count: '7' },
+			};
+			await expect(
+				enqueue({ job: typed, parameters: { count: '0'.repeat(4097) } }),
+			).rejects.toThrow();
+			await expect(enqueue({ job: typed, parameters: {} })).rejects.toThrow('required');
+			expect(await runs.listActive()).toEqual([]);
+			expect((await enqueue({ job: typed })).parameters).toEqual({ count: '7' });
+			const first = await enqueue({ parameters: {} });
+			const retry = await enqueue({
+				job: typed,
+				parameters: first.parameters,
+				retryOf: first.run_id,
+				attempt: 2,
+			});
+			expect(retry.parameters).toBeUndefined();
+		});
 		it('omits an empty parameters object', async () => {
 			const run = await enqueue({ parameters: {} });
 			expect(run.parameters).toBeUndefined();

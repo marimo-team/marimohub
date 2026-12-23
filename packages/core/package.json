@@ -38,6 +38,7 @@
 		"./personal-oauth": "./src/services/integrations/personalOAuth.ts",
 		"./skill-bundle": "./src/services/integrations/skillBundle.ts",
 		"./integration-validation": "./src/services/integrations/validation.ts",
+		"./job-parameters": "./src/services/jobs/parameters.ts",
 		"./jobs": "./src/services/jobs/public.ts",
 		"./kernel-auth": "./src/services/runtime/kernelAuth.ts",
 		"./runtime-capture": "./src/services/runtime/runtimeCapture.ts",

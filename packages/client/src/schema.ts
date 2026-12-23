@@ -2177,7 +2177,7 @@ export interface paths {
 		head?: never;
 		/**
 		 * Update a job
-		 * @description Partial update. `null` clears an optional field (schedule, parameters, retry, timeout, notifications).
+		 * @description Partial update. `null` clears an optional field (schedule, parameters, parameter_schema, retry, timeout, notifications).
 		 */
 		patch: operations['jobs.update'];
 		trace?: never;
@@ -5773,6 +5773,7 @@ export interface components {
 			enabled: boolean;
 			schedule?: components['schemas']['JobSchedule'];
 			parameters?: components['schemas']['JobParameters'];
+			parameter_schema?: components['schemas']['JobParameterSchema'];
 			retry?: components['schemas']['JobRetryPolicy'];
 			timeout_seconds?: number;
 			/**
@@ -5801,13 +5802,52 @@ export interface components {
 			timezone: string;
 		};
 		/**
-		 * @description String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.
+		 * @description Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.
 		 * @example {
 		 *       "region": "eu-west-1"
 		 *     }
 		 */
 		JobParameters: {
 			[key: string]: string;
+		};
+		/** @description Rules for saved defaults and complete replacement maps. Unknown keys are allowed unless unknown_keys is reject. Use lowercase true or false and finite decimal strings. Never include secrets. */
+		JobParameterSchema: {
+			fields: {
+				[key: string]:
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'string';
+					  }
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'boolean';
+					  }
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'choice';
+							choices: string[];
+					  }
+					| {
+							label?: string;
+							help?: string;
+							required?: boolean;
+							/** @enum {string} */
+							type: 'number';
+							min?: number;
+							max?: number;
+					  };
+			};
+			/** @enum {string} */
+			unknown_keys?: 'allow' | 'reject';
 		};
 		JobRetryPolicy: {
 			max_retries: number;
@@ -5832,6 +5872,7 @@ export interface components {
 			enabled: boolean;
 			schedule?: components['schemas']['JobSchedule'];
 			parameters?: components['schemas']['JobParameters'];
+			parameter_schema?: components['schemas']['JobParameterSchema'];
 			retry?: components['schemas']['JobRetryPolicy'];
 			/**
 			 * @description Run deadline in seconds; capped by MARIMOHUB_JOBS_MAX_TIMEOUT_SECONDS.
@@ -5869,6 +5910,44 @@ export interface components {
 			} | null;
 			parameters?: {
 				[key: string]: string;
+			} | null;
+			parameter_schema?: {
+				fields: {
+					[key: string]:
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'string';
+						  }
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'boolean';
+						  }
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'choice';
+								choices: string[];
+						  }
+						| {
+								label?: string;
+								help?: string;
+								required?: boolean;
+								/** @enum {string} */
+								type: 'number';
+								min?: number;
+								max?: number;
+						  };
+				};
+				/** @enum {string} */
+				unknown_keys?: 'allow' | 'reject';
 			} | null;
 			retry?: {
 				max_retries: number;

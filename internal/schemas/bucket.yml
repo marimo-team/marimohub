@@ -8325,6 +8325,112 @@ components:
             type: string
             maxLength: 4096
           maxProperties: 32
+        parameter_schema:
+          type: object
+          properties:
+            fields:
+              type: object
+              propertyNames:
+                type: string
+                pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
+              additionalProperties:
+                oneOf:
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        const: string
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        const: boolean
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        const: choice
+                      choices:
+                        minItems: 1
+                        maxItems: 50
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          pattern: ^[^\r\n]+$
+                        uniqueItems: true
+                    required:
+                      - type
+                      - choices
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        const: number
+                      min:
+                        type: number
+                      max:
+                        type: number
+                    required:
+                      - type
+                    additionalProperties: false
+              maxProperties: 32
+            unknown_keys:
+              type: string
+              enum:
+                - allow
+                - reject
+          required:
+            - fields
+          additionalProperties: false
         retry:
           type: object
           properties:

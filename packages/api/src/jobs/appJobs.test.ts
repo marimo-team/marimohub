@@ -7,6 +7,35 @@ import { expectOk } from '../testing';
 import { createAppJobsFixture } from '../testing/appJobs';
 
 describe('app jobs', () => {
+	it('validates app submissions against the saved job without merging defaults', async () => {
+		const f = await createAppJobsFixture();
+		await f.services.jobs.updateJob(
+			f.project.id,
+			f.notebook.id,
+			f.job.id,
+			{
+				parameter_schema: {
+					fields: { count: { type: 'number', required: true }, publish: { type: 'boolean' } },
+				},
+				parameters: { count: '1', publish: 'true' },
+			},
+			ACTOR,
+		);
+		const trigger = (parameters: Record<string, string>) =>
+			f.call('trigger', { job_id: f.job.id, input: { parameters } });
+		expect((await trigger({})).status).toBe(422);
+		expect((await trigger({ count: '-1e-400' })).status).toBe(422);
+		expect((await trigger({ count: '0', ['__proto__']: 'extra' })).status).toBe(400);
+		expect((await trigger({ count: '0', publish: 'no' })).status).toBe(422);
+		const run = await expectOk(
+			await trigger({ count: '0.00', publish: 'false', note: '' }),
+			JobRunResponseSchema.loose().parse,
+		);
+		expect(run.parameters).toEqual({ count: '0', publish: 'false', note: '' });
+		const defaults = await expectOk(await f.call('trigger'), JobRunResponseSchema.loose().parse);
+		expect(defaults.parameters).toEqual({ count: '1', publish: 'true' });
+	});
+
 	it('allows the triggerer to stop but rejects other consumers and revoked visits', async () => {
 		const f = await createAppJobsFixture();
 		const other = await f.visitAs(uid('other-consumer'));

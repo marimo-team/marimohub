@@ -92,6 +92,60 @@ first, **Reload saved job** replaces your draft with their version.
   <figcaption>When Berlin enters daylight saving time, 09:00 in Berlin shifts from 01:00 to midnight in Los Angeles.</figcaption>
 </figure>
 
+## Typed job inputs
+
+Save string defaults in `parameters`. Add `parameter_schema` to validate them
+and any run overrides. Jobs without a schema accept free-form strings.
+
+```json
+{
+	"name": "Forecast",
+	"parameters": { "region": "Europe", "weeks": "0", "publish": "false", "note": "" },
+	"parameter_schema": {
+		"unknown_keys": "reject",
+		"fields": {
+			"region": {
+				"type": "choice",
+				"label": "Sales region",
+				"help": "Select a market for the forecast.",
+				"required": true,
+				"choices": ["Europe", "North America", "Asia Pacific"]
+			},
+			"weeks": { "type": "number", "min": 0, "max": 52 },
+			"publish": { "type": "boolean" },
+			"note": { "type": "string" }
+		}
+	}
+}
+```
+
+Use the same fields with REST or MCP `create_job`. For `mohub jobs create` and
+`mohub jobs update`, pass each JSON object to `--parameters` or `--parameter-schema`.
+To remove rules and keep defaults, PATCH with `{"parameter_schema": null}`.
+
+Scheduled runs and manual triggers use the saved defaults. Supplying `parameters`
+**replaces the whole map**. For example, `jobs.trigger(job_id, parameters={"region": "Europe"})`
+passes only `region`. Passing `{}` fails here because `region` is required.
+
+You can define up to 32 fields and supply up to 32 values. An omitted field
+doesn't count toward the value limit. Extra keys are allowed unless `unknown_keys`
+is `"reject"`. Each field can have a `label` (120 characters), `help` (500 characters)
+and `required`. Required fields need nonempty values in both defaults and overrides.
+
+| Type      | Accepted strings                                                                                            |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `string`  | Preserves whitespace. Optional text can be empty.                                                           |
+| `choice`  | Exact match from 1–50 distinct, nonempty, single-line choices of up to 128 characters each.                 |
+| `boolean` | `"true"` or `"false"`.                                                                                      |
+| `number`  | Finite decimals, including exponents. Bounds are inclusive. Nonzero values that round to zero are rejected. |
+
+Numbers use JavaScript precision and `String(number)` formatting. For example,
+`"1.50"` becomes `"1.5"` and `"-0"` becomes `"0"`. A `string` field preserves
+the original digits in the stored job and run.
+
+Keep secrets out of rules and values. Project members with access to the job or
+its run history can read them.
+
 ## How it works
 
 - **A job belongs to one notebook.** Choose **Manual only** to run on demand.
@@ -104,12 +158,11 @@ first, **Reload saved job** replaces your draft with their version.
   values when execution starts. Runs pinned before a folder entered version
   history omit that folder. HTML and logs belong to the run and never advance
   the notebook version.
-- **Parameters reach the notebook as `mo.cli_args()`.** Each `key=value`
-  becomes `--key value` after `--` on the run command, so
-  `mo.cli_args().get("region")` reads it. Values are strings and are never
-  shell-interpolated. A manual run can override the job's stored parameters
-  for that run only. Parameters are visible to project members who can read the
-  job and run history, so they must not contain secrets.
+- **Read parameters with `mo.cli_args()`.** The hub stores values as strings
+  and passes each as one shell-quoted `--key=value` argument after `--`.
+  marimo converts numeric and boolean strings even for `string` and `choice`
+  fields. For example, `mo.cli_args().get("code")` returns `1` for `"001"`,
+  and `"false"` becomes Python's `False`.
 - **Node dispatches from the maintenance replica.** The replica running
   `MARIMOHUB_RUN_MAINTENANCE=true` evaluates schedules every
   `MARIMOHUB_JOBS_TICK_SECONDS`, dispatches queued runs under the concurrency

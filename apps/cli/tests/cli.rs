@@ -1044,3 +1044,43 @@ path = "zebra.py"
         ))
         .stderr(predicate::str::contains("no server URL").not());
 }
+
+#[test]
+fn job_inputs_keep_string_defaults_and_typed_rules() {
+    let (base, server) = serve_sequence(vec![StubResponse::json(
+        201,
+        r#"{"success":true,"data":{}}"#,
+    )]);
+    let schema = r#"{"fields":{"count":{"type":"number","min":0},"publish":{"type":"boolean"}}}"#;
+    let parameters = r#"{"count":"0","publish":"false","note":""}"#;
+    cargo_bin_cmd!("mohub")
+        .args([
+            "--base-url",
+            &base,
+            "--token",
+            "mhub_pat_test",
+            "jobs",
+            "create",
+            "--pid",
+            "p",
+            "--nid",
+            "n",
+            "--name",
+            "Report",
+            "--parameter-schema",
+            schema,
+            "--parameters",
+            parameters,
+        ])
+        .assert()
+        .success();
+    let requests = server.join().unwrap();
+    let (_, body) = requests[0].split_once("\r\n\r\n").unwrap();
+    let value: serde_json::Value = serde_json::from_str(body).unwrap();
+    for (field, expected) in [("parameters", parameters), ("parameter_schema", schema)] {
+        assert_eq!(
+            value[field],
+            serde_json::from_str::<serde_json::Value>(expected).unwrap()
+        );
+    }
+}

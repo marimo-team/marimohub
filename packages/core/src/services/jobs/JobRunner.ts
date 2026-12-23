@@ -129,8 +129,8 @@ function logTail(value: string, maxBytes: number): string {
 function cliArgs(parameters: JobRun['parameters']): string {
 	const entries = Object.entries(parameters ?? {});
 	if (entries.length === 0) return '';
-	// `--` ends marimo's own options; each value is shell-quoted, never interpolated.
-	return ` -- ${entries.map(([key, value]) => `--${key} ${shellQuote(value)}`).join(' ')}`;
+	// marimo can interpret a separate value containing "=" or starting with "-" as another key.
+	return ` -- ${entries.map(([key, value]) => shellQuote(`--${key}=${value}`)).join(' ')}`;
 }
 
 /**

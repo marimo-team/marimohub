@@ -262,6 +262,30 @@ describe('MCP job definitions', () => {
 		expect((await call('run_job')).isError).not.toBe(true);
 	});
 
+	it('uses the same typed parameters for create_job and run_job', async () => {
+		const parameter_schema = {
+			fields: { count: { type: 'number', required: true }, publish: { type: 'boolean' } },
+		};
+		const name = 'Typed';
+		expect((await call('create_job', { name, parameter_schema })).isError).toBe(true);
+		const created = await call('create_job', {
+			name,
+			parameter_schema,
+			parameters: { count: '0.0', publish: 'false', note: '' },
+		});
+		expect(created.structuredContent).toMatchObject({
+			job: { parameter_schema, parameters: { count: '0', publish: 'false', note: '' } },
+		});
+		expect((await call('run_job', { job: name, parameters: { count: '1e-400' } })).isError).toBe(
+			true,
+		);
+		expect((await call('run_job', { job: name, parameters: { count: 0 } })).isError).toBe(true);
+		expect((await call('run_job', { job: name, parameters: {} })).isError).toBe(true);
+		expect(
+			(await call('run_job', { job: name, parameters: { count: '2.0' } })).structuredContent,
+		).toMatchObject({ run: { parameters: { count: '2' } } });
+	});
+
 	it('creates manual and scheduled jobs with the existing defaults, without enqueuing', async () => {
 		const created = await client.callTool({
 			name: 'create_job',

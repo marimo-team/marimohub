@@ -158,7 +158,7 @@ const updateJob = createRoute({
 	tags: ['Jobs'],
 	summary: 'Update a job',
 	description:
-		'Partial update. `null` clears an optional field (schedule, parameters, retry, timeout, notifications).',
+		'Partial update. `null` clears an optional field (schedule, parameters, parameter_schema, retry, timeout, notifications).',
 	request: { params: JobIdParam, headers: IfMatchHeader, body: jsonBody(UpdateJobBody) },
 	responses: {
 		200: jsonContent(

@@ -1,3 +1,8 @@
+import {
+	JobParametersSchema,
+	JobParameterSchema,
+	normalizeJobParameters,
+} from './services/jobs/parameters';
 import { asRecord } from './internal/validation';
 import {
 	PublicationActorSchema,
@@ -1360,9 +1365,9 @@ export type JobConcurrencyPolicy = (typeof JOB_CONCURRENCY_POLICIES)[number];
 export const JOB_NOTIFICATION_EVENTS = ['failure', 'success'] as const;
 export type JobNotificationEvent = (typeof JOB_NOTIFICATION_EVENTS)[number];
 
+export * from './services/jobs/parameters';
+
 export const MAX_JOB_NAME_LENGTH = 120;
-export const MAX_JOB_PARAMETERS = 32;
-export const MAX_JOB_PARAMETER_VALUE_LENGTH = 4096;
 export const MAX_JOB_RETRIES = 5;
 export const MAX_JOB_RETRY_BACKOFF_SECONDS = 3600;
 export const DEFAULT_MAX_QUEUED_RUNS_PER_JOB = 20;
@@ -1370,25 +1375,6 @@ export const MIN_JOB_TIMEOUT_SECONDS = 60;
 
 export const CURRENT_JOB_DEFINITION_VERSION = 1;
 export const CURRENT_JOB_RUN_VERSION = 1;
-
-/** Keys become `--key value` argv for `mo.cli_args()`, so they must be flag-safe. */
-export const JOB_PARAMETER_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-export const JOB_PARAMETERS_JSON_SCHEMA = {
-	maxProperties: MAX_JOB_PARAMETERS,
-	propertyNames: { type: 'string', pattern: JOB_PARAMETER_KEY_PATTERN.source },
-} as const;
-
-export const JobParametersSchema = z
-	.record(
-		z.string().regex(JOB_PARAMETER_KEY_PATTERN),
-		z.string().max(MAX_JOB_PARAMETER_VALUE_LENGTH),
-	)
-	.refine((parameters) => Object.keys(parameters).length <= MAX_JOB_PARAMETERS, {
-		error: `At most ${MAX_JOB_PARAMETERS} parameters are allowed`,
-	})
-	.meta(JOB_PARAMETERS_JSON_SCHEMA);
-
-export type JobParameters = z.infer<typeof JobParametersSchema>;
 
 export const JobRetryPolicySchema = z.looseObject({
 	max_retries: z.number().int().min(0).max(MAX_JOB_RETRIES),
@@ -1409,29 +1395,39 @@ export const JobNotificationsSchema = z.looseObject({
 
 export type JobNotifications = z.infer<typeof JobNotificationsSchema>;
 
-export const JobDefinitionSchema = z.looseObject({
-	schema_version: z.literal(CURRENT_JOB_DEFINITION_VERSION),
-	id: JobIdSchema,
-	notebook_id: NotebookIdSchema,
-	project_id: ProjectIdSchema,
-	name: z.string().min(1).max(MAX_JOB_NAME_LENGTH),
-	enabled: z.boolean(),
-	consumer_execution: z.boolean().optional(),
-	consumer_history: z.enum(['private', 'shared']).optional(),
-	/** Absent = manual-trigger only. */
-	schedule: JobScheduleSchema.optional(),
-	/** Passed to the notebook as `mo.cli_args()`. */
-	parameters: JobParametersSchema.optional(),
-	retry: JobRetryPolicySchema.optional(),
-	/** Absent = the deployment default; capped by MARIMOHUB_JOBS_MAX_TIMEOUT_SECONDS. */
-	timeout_seconds: z.number().int().min(MIN_JOB_TIMEOUT_SECONDS).optional(),
-	concurrency_policy: z.enum(JOB_CONCURRENCY_POLICIES).default('forbid'),
-	/** Delivered through the project's alert destinations (`job.run.*` kinds). */
-	notifications: JobNotificationsSchema.optional(),
-	created_by: UserIdSchema,
-	created_at: utcTimestamp(),
-	updated_at: utcTimestamp(),
-});
+export const JobDefinitionSchema = z
+	.looseObject({
+		schema_version: z.literal(CURRENT_JOB_DEFINITION_VERSION),
+		id: JobIdSchema,
+		notebook_id: NotebookIdSchema,
+		project_id: ProjectIdSchema,
+		name: z.string().min(1).max(MAX_JOB_NAME_LENGTH),
+		enabled: z.boolean(),
+		consumer_execution: z.boolean().optional(),
+		consumer_history: z.enum(['private', 'shared']).optional(),
+		/** Absent = manual-trigger only. */
+		schedule: JobScheduleSchema.optional(),
+		parameters: JobParametersSchema.optional(),
+		parameter_schema: JobParameterSchema.optional(),
+		retry: JobRetryPolicySchema.optional(),
+		/** Absent = the deployment default; capped by MARIMOHUB_JOBS_MAX_TIMEOUT_SECONDS. */
+		timeout_seconds: z.number().int().min(MIN_JOB_TIMEOUT_SECONDS).optional(),
+		concurrency_policy: z.enum(JOB_CONCURRENCY_POLICIES).default('forbid'),
+		/** Delivered through the project's alert destinations (`job.run.*` kinds). */
+		notifications: JobNotificationsSchema.optional(),
+		created_by: UserIdSchema,
+		created_at: utcTimestamp(),
+		updated_at: utcTimestamp(),
+	})
+	.superRefine((job, ctx) => {
+		try {
+			const parameters = normalizeJobParameters(job.parameter_schema, job.parameters);
+			if (parameters !== undefined) job.parameters = parameters;
+		} catch (error) {
+			if (!(error instanceof ValidationError)) throw error;
+			ctx.addIssue({ code: 'custom', path: ['parameters'], message: error.message });
+		}
+	});
 
 export type JobDefinition = z.infer<typeof JobDefinitionSchema>;
 
@@ -1615,6 +1611,7 @@ export type PublicJobDefinition = Pick<
 	| 'consumer_history'
 	| 'schedule'
 	| 'parameters'
+	| 'parameter_schema'
 	| 'retry'
 	| 'timeout_seconds'
 	| 'concurrency_policy'
@@ -1636,6 +1633,7 @@ export function toPublicJobDefinition(job: JobDefinition): PublicJobDefinition {
 		...(job.schedule !== undefined
 			? { schedule: { cron: job.schedule.cron, timezone: job.schedule.timezone } }
 			: {}),
+		...(job.parameter_schema !== undefined ? { parameter_schema: job.parameter_schema } : {}),
 		...(job.parameters !== undefined ? { parameters: job.parameters } : {}),
 		...(job.retry !== undefined
 			? {

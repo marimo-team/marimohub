@@ -24,6 +24,7 @@ import { paths } from '../../paths';
 import type { JobPaths } from '../../paths';
 import {
 	CURRENT_JOB_RUN_VERSION,
+	normalizeJobParameters,
 	JobOccurrenceSchema,
 	JobRunMarkerSchema,
 	JobRunSchema,
@@ -354,6 +355,8 @@ export class JobRunService {
 		const runId = input.runId ?? createRunId();
 		const now = new Date().toISOString();
 		const { job } = input;
+		// Retries keep the original inputs, even an empty map, across edits to defaults and rules.
+		const parameters = input.parameters ?? (input.retryOf ? undefined : job.parameters);
 		const run = JobRunSchema.parse({
 			schema_version: CURRENT_JOB_RUN_VERSION,
 			run_id: runId,
@@ -368,15 +371,17 @@ export class JobRunService {
 			...(input.triggeredBy ? { triggered_by: input.triggeredBy } : {}),
 			...(input.scheduledFor ? { scheduled_for: input.scheduledFor } : {}),
 			...(input.sourceVersionId ? { source_version_id: input.sourceVersionId } : {}),
-			...(input.parameters && Object.keys(input.parameters).length > 0
-				? { parameters: input.parameters }
-				: {}),
+			...(parameters && Object.keys(parameters).length > 0 ? { parameters } : {}),
 			attempt: input.attempt ?? 1,
 			...(input.retryOf ? { retry_of: input.retryOf } : {}),
 			timeout_seconds: input.timeoutSeconds,
 			queued_at: now,
 			...(input.eligibleAt ? { eligible_at: input.eligibleAt } : {}),
 		});
+		if (!input.retryOf && job.parameter_schema) {
+			const normalized = normalizeJobParameters(job.parameter_schema, run.parameters);
+			if (normalized !== undefined) run.parameters = normalized;
+		}
 		const result = await this.createRun(run);
 		if (result.created) this.metrics.increment('jobs.runs.enqueued', 1, { trigger: input.trigger });
 		return result.run;

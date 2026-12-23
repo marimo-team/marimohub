@@ -3,12 +3,10 @@ import { z } from '@hono/zod-openapi';
 import {
 	JOB_CONCURRENCY_POLICIES,
 	JOB_NOTIFICATION_EVENTS,
-	JOB_PARAMETER_KEY_PATTERN,
-	JOB_PARAMETERS_JSON_SCHEMA,
+	JobParameterSchema,
+	JobParametersSchema as JobParametersShape,
 	JobId,
 	MAX_JOB_NAME_LENGTH,
-	MAX_JOB_PARAMETER_VALUE_LENGTH,
-	MAX_JOB_PARAMETERS,
 	MAX_JOB_RETRIES,
 	MAX_JOB_RETRY_BACKOFF_SECONDS,
 	MIN_JOB_TIMEOUT_SECONDS,
@@ -40,20 +38,20 @@ const JobRetryPolicyShape = z.object({
 });
 const JobRetryPolicySchema = JobRetryPolicyShape.openapi('JobRetryPolicy');
 
-const JobParametersShape = z
-	.record(
-		z.string().regex(JOB_PARAMETER_KEY_PATTERN),
-		z.string().max(MAX_JOB_PARAMETER_VALUE_LENGTH),
-	)
-	.refine((parameters) => Object.keys(parameters).length <= MAX_JOB_PARAMETERS, {
-		error: `At most ${MAX_JOB_PARAMETERS} parameters are allowed`,
-	})
-	.meta(JOB_PARAMETERS_JSON_SCHEMA);
-const JobParametersSchema = JobParametersShape.openapi('JobParameters', {
+const ParameterSchema = JobParameterSchema.clone().openapi('JobParameterSchema', {
 	description:
-		'String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.',
+		'Rules for saved defaults and complete replacement maps. Unknown keys are allowed unless unknown_keys is reject. Use lowercase true or false and finite decimal strings. Never include secrets.',
+});
+const JobParametersSchema = JobParametersShape.clone().openapi('JobParameters', {
+	description:
+		'Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.',
 	example: { region: 'eu-west-1' },
 });
+
+const JobInputShape = {
+	parameters: JobParametersSchema.optional(),
+	parameter_schema: ParameterSchema.optional(),
+};
 
 const JobNotificationsShape = z.object({
 	on: z
@@ -96,7 +94,7 @@ export const CreateJobBody = z
 		enabled: z.boolean().default(true),
 		/** Absent = manual-trigger only. */
 		schedule: JobScheduleSchema.optional(),
-		parameters: JobParametersSchema.optional(),
+		...JobInputShape,
 		retry: JobRetryPolicySchema.optional(),
 		timeout_seconds: TimeoutSchema.optional(),
 		concurrency_policy: z.enum(JOB_CONCURRENCY_POLICIES).default('forbid'),
@@ -113,6 +111,7 @@ export const UpdateJobBody = z
 		// generated client cannot assign `null` to.
 		schedule: JobScheduleShape.nullable().optional(),
 		parameters: JobParametersShape.nullable().optional(),
+		parameter_schema: JobParameterSchema.nullable().optional(),
 		retry: JobRetryPolicyShape.nullable().optional(),
 		timeout_seconds: TimeoutSchema.nullable().optional(),
 		concurrency_policy: z.enum(JOB_CONCURRENCY_POLICIES).optional(),
@@ -157,7 +156,7 @@ export const JobResponseSchema = z
 		...ConsumerPolicyShape,
 		enabled: z.boolean(),
 		schedule: JobScheduleSchema.optional(),
-		parameters: JobParametersSchema.optional(),
+		...JobInputShape,
 		retry: JobRetryPolicySchema.optional(),
 		timeout_seconds: z.number().int().optional(),
 		concurrency_policy: extensibleResponseEnum(JOB_CONCURRENCY_POLICIES, 'forbid'),

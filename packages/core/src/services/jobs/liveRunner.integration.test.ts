@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SandboxInstance } from '../../ports/sandbox';
+import { shellQuote } from '../runtime/shell';
+import { jobShellCommand, JOB_OUTPUT_FILE, parseExitCode } from './JobRunner';
 import { JOB_LIVE_RUNNER } from './liveRunner';
 import { readRunEvents, readRunFollowShell } from './runFollow';
 import type { LiveJobRun, RunFollowEvent } from './runFollow';
@@ -108,7 +110,7 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 		const file = options.file ?? 'notebook.py';
 		await mkdir(join(root, file, '..'), { recursive: true });
 		await writeFile(join(root, file), source);
-		const output = '__marimo__/job_output.html';
+		const output = JOB_OUTPUT_FILE;
 		const args = ['-c', JOB_LIVE_RUNNER, file, '-o', output, ...parameters];
 		const started = Date.now();
 		const result = await new Promise<{
@@ -188,6 +190,48 @@ describe.skipIf(!python)('live job runner against real marimo', { timeout: 120_0
 			});
 			socket.once('error', () => resolve(false));
 		});
+
+	it.each(['export', 'live'])(
+		'passes each job parameter as one argument through the %s runner',
+		async (mode) => {
+			const received = join(root, 'received.json');
+			const source = notebook(
+				cell(`import json
+from pathlib import Path
+import marimo as mo
+Path(${JSON.stringify(received)}).write_text(json.dumps(mo.cli_args().to_dict()))`),
+			);
+			await writeFile(join(root, 'notebook.py'), source);
+			const runner =
+				mode === 'live' ? `-c ${shellQuote(JOB_LIVE_RUNNER)}` : '-m marimo export html';
+			const start = `${shellQuote(python!)} ${runner} notebook.py -o ${JOB_OUTPUT_FILE}`;
+			const text = {
+				note: '--extra=1',
+				expression: 'a=b=c',
+				empty: '',
+				raw: "  O'Brien $HOME; $(echo changed)  ",
+				separator: '--',
+				lines: 'one\n--extra=two',
+			};
+			const command = jobShellCommand(root, start, 60, {
+				...text,
+				count: '-2',
+				code: '001',
+				publish: 'false',
+				ratio: '-1.25',
+			});
+			const { stdout, stderr } = await exec('sh', ['-c', command]);
+			expect(parseExitCode(stdout), stderr).toBe(0);
+			expect(stderr).not.toContain('exporting without a live view');
+			expect(JSON.parse(await readFile(received, 'utf8'))).toEqual({
+				...text,
+				count: -2,
+				code: 1,
+				publish: false,
+				ratio: -1.25,
+			});
+		},
+	);
 
 	it('runs every cell once, forwards parameters, and writes the export', async () => {
 		const result = await run(NOTEBOOK, ['--', '--value', '42']);

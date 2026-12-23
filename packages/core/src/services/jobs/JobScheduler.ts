@@ -602,11 +602,7 @@ export class JobScheduler {
 			await this.finalizeLocked(skipped);
 			return 'skipped';
 		}
-		const run = await this.deps.runs.enqueue({
-			...input,
-			trigger: 'schedule',
-			parameters: job.parameters,
-		});
+		const run = await this.deps.runs.enqueue({ ...input, trigger: 'schedule' });
 		if (await this.cancelRunIfDeleted(run)) return 'none';
 		this.metrics.increment('jobs.fired');
 		return 'fired';
