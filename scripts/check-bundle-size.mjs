@@ -6,10 +6,10 @@ import { gzipSync } from 'node:zlib';
 // Intentional growth should update these measured thresholds with a justification;
 // accidental growth should be fixed at the import or dependency that caused it.
 const BUDGETS_KIB = {
-	// Scheduling and run review bring JS to 3310.3 KiB. The typed input editor
-	// and shared validation bring it to 3314.6 KiB.
-	js: 3315,
-	css: 21,
+	// Project history, schedule previews, comparison and typed inputs raise
+	// gzipped JS from 3295.5 to 3327 KiB and CSS from 20.5 to 21 KiB.
+	js: 3330,
+	css: 21.5,
 };
 
 const dist = fileURLToPath(new URL('../packages/web/dist/', import.meta.url));
