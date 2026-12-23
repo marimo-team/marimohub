@@ -48,10 +48,9 @@ export function useTriggerJobRun(
 	);
 	// A lost or malformed confirmation can follow a successful enqueue.
 	async function submit(jobId: string, inputs?: RunInputs) {
-		const signature = JSON.stringify(inputs);
-		const uncertain = client.getQueryData<{ signature?: string; key: string }>(intentKey(jobId));
-		const key =
-			uncertain && uncertain.signature === signature ? uncertain.key : crypto.randomUUID();
+		const signature = JSON.stringify(inputs ?? null);
+		const uncertain = client.getQueryData<{ signature: string; key: string }>(intentKey(jobId));
+		const key = uncertain?.signature === signature ? uncertain.key : crypto.randomUUID();
 		try {
 			const run = await mutation.mutateAsync({ jobId, inputs, key });
 			resetIntent(jobId);
