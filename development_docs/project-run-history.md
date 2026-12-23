@@ -46,8 +46,10 @@ include `notebook_title` and `job_name`. Enable only explicit `true` values
 in `actions`. The API checks permissions again on use.
 
 - Jobs and runs report `trigger` and `manage`. Both turn off during deletion.
-- Runs also report `stop`, `inspect_output`, `follow` and `read_logs`. Only
-  editors see output and follow actions enabled.
+- During grace, `actions.stop` stays true for callers who can cancel immediately.
+  Use `stop_request` to hide repeat requests for grace.
+- Runs also report `inspect_output`, `follow` and `read_logs`. Only editors see
+  output and follow actions enabled.
 - On labeled notebooks, `manage` and `read_logs` require both `project.read`
   and `notebook.write`.
 
