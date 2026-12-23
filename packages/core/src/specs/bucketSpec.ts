@@ -603,6 +603,15 @@ const objects: BucketObject[] = [
 		tag: 'job',
 	},
 	{
+		name: 'JobCaptureOrphanCursor',
+		key: paths.jobCaptureOrphanCursor,
+		schema: CursorSchema,
+		summary: 'Position of the bounded scan for late recordings after upload markers expire.',
+		mutability: 'cas',
+		owner: 'JobRunService',
+		tag: 'job',
+	},
+	{
 		name: 'JobRunMarker',
 		key: paths.jobRunMarker(PID, RUN_ID),
 		schema: JobRunMarkerSchema,

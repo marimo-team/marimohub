@@ -14,6 +14,8 @@ import { DomainError, ValidationError } from './errors';
 import type { AssignableRole } from './constants';
 import {
 	ASSIGNABLE_ROLES,
+	JOB_CAPTURE_FORMAT,
+	MAX_JOB_CAPTURE_BYTES,
 	NOTEBOOK_STATUSES,
 	PROJECT_STATUSES,
 	ROLES,
@@ -1490,11 +1492,10 @@ export const JobCaptureUploadSchema = ProjectRunIndexSchema.extend({
 });
 export type JobCaptureUpload = z.infer<typeof JobCaptureUploadSchema>;
 
-export const JOB_CAPTURE_MAX_BYTES = 16 * 1024 * 1024;
 export const JobCaptureFileSchema = z.object({
-	format: z.literal('marimohub.job-events.v1'),
+	format: z.literal(JOB_CAPTURE_FORMAT),
 	status: z.enum(['complete', 'incomplete', 'truncated']),
-	bytes: z.number().int().positive().max(JOB_CAPTURE_MAX_BYTES),
+	bytes: z.number().int().positive().max(MAX_JOB_CAPTURE_BYTES),
 });
 
 export const JobRunSchema = z.looseObject({

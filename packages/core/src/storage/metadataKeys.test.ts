@@ -52,6 +52,7 @@ describe('metadata placement manifest', () => {
 		'_system/_maintenance.lock',
 		'_system/job-capture-uploads/u.json',
 		'_system/job-capture-cleanup-cursor.json',
+		'_system/job-capture-orphan-cursor.json',
 		'_system/notebook-gc-cursor.json',
 		'projects/p/integration-setup/user%2Fid.json',
 		'projects/p/notebooks/n/jobs/j//prune-runs.json',

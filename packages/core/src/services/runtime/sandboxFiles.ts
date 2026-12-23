@@ -76,7 +76,7 @@ function captureReadConcurrency(maxTotalBytes: number, readLimit: number): numbe
 		),
 	);
 }
-const CAPTURE_READ_TIMEOUT_MS = 10_000;
+export const CAPTURE_READ_TIMEOUT_MS = 10_000;
 const warnedUnsupportedSandboxes = new WeakSet<SandboxInstance>();
 
 function supportsBoundedReads(sandbox: SandboxInstance): boolean {
@@ -1369,12 +1369,13 @@ export async function readBoundedBytes(
 	sandbox: SandboxInstance,
 	path: string,
 	maxBytes: number,
+	timeoutMs = CAPTURE_READ_TIMEOUT_MS,
 ): Promise<BoundedBytesResult | undefined> {
 	if (!supportsBoundedReads(sandbox)) return undefined;
 	// External adapters must opt into the bounded contract; never fall back to readFile.
 	const result = await sandbox.readFileBounded?.(path, {
 		maxBytes,
-		timeoutMs: CAPTURE_READ_TIMEOUT_MS,
+		timeoutMs,
 	});
 	return decodeBoundedBytes(result, maxBytes);
 }

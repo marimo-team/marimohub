@@ -1959,6 +1959,38 @@ paths:
       responses:
         '204':
           description: Stored.
+  /_system/job-capture-orphan-cursor.json:
+    summary: Position of the bounded scan for late recordings after upload markers
+      expire.
+    parameters: []
+    x-mutability: cas
+    x-owner: JobRunService
+    get:
+      operationId: read_system_job_capture_orphan_cursor_json
+      summary: Read JobCaptureOrphanCursor
+      tags:
+        - job
+      responses:
+        '200':
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCaptureOrphanCursor'
+    put:
+      operationId: write_system_job_capture_orphan_cursor_json
+      summary: Write JobCaptureOrphanCursor
+      tags:
+        - job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCaptureOrphanCursor'
+      responses:
+        '204':
+          description: Stored.
   /_system/job-runs/{pid}/{run_id}.json:
     summary: 'Active-run marker: exists only while a run is non-terminal.'
     parameters:
@@ -8884,6 +8916,16 @@ components:
         - project_id
         - kind
     JobCaptureCleanupCursor:
+      type: object
+      properties:
+        after:
+          type: string
+          maxLength: 1024
+        next_at:
+          type: number
+      required:
+        - after
+    JobCaptureOrphanCursor:
       type: object
       properties:
         after:

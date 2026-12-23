@@ -140,7 +140,8 @@ s3-bucket/
 │   │       └── {sandbox-id}.json            ← first-seen marker for an undated orphan
 │   ├── job-capture-uploads/
 │   │   └── {upload-id}.json                 ← pending capture locator (no event data)
-│   ├── job-capture-cleanup-cursor.json       ← bounded cleanup scan (CAS)
+│   ├── job-capture-cleanup-cursor.json       ← upload marker scan (CAS)
+│   ├── job-capture-orphan-cursor.json        ← late writes after marker expiry (CAS)
 │   ├── job-runs/
 │   │   └── {project-id}/
 │   │       └── {run-id}.json                ← execution/finalization marker (deleted after finalization)
@@ -1198,9 +1199,11 @@ deleting a notebook or project reclaims the subtree with everything else.
 #### Private live run captures
 
 After runner exit, `JobRunner` reads `__marimo__/.job_{snapshot,events}.ndjson`
-from the workdir (0600, 16 MiB each including line feeds). The recorder limits
-SSE frames to 8 MiB on the wire. Storage rejects decoded `event`, `id` and
-`data` fields whose combined UTF-8 size alone exceeds that limit.
+from the live workdir (0600, 16 MiB each including line feeds and summary).
+The recorder caps SSE frames at 8 MiB on the wire. Storage checks the combined
+UTF-8 size of decoded `event`, `id` and `data`. Recording can stop early for
+host shutdown. Collection has up to ten seconds after HTML and logs, with
+one second reserved before the run deadline for the terminal write.
 
 `JobRunService` writes each file once per attempt. Trust only files listed in
 terminal `run.json` under `capture.snapshot` or `capture.events` with matching
@@ -1210,10 +1213,17 @@ user metadata, logs, follow pages and public links.
 
 Finalization removes unpublished files. Moves copy only published captures,
 preserving the original project ID in their summaries. Retention and hard
-deletion remove them with the run. A PUT can outlive deletion, so
-`JobRunService` first records its IDs and kind in `_system/job-capture-uploads/`.
-Maintenance checks up to 100 markers per pass, removes late unpublished bytes
-and retains unresolved markers while a write could still arrive.
+deletion remove them with the run.
+
+Before each upload, `JobRunService` records only the IDs and kind under
+`_system/job-capture-uploads/`. If marker creation fails, it removes the
+marker and skips the upload. Maintenance checks up to 100 markers per pass
+and deletes late, unpublished files. For terminal or deleted runs, a marker
+with no file expires seven days after creation. Before retiring the first
+such marker, maintenance enables a rotating scan of 100 `projects/` keys per
+pass. The scan removes late, unpublished files, deferring cleanup during
+unfinished moves. A completed move receipt stays available for replay and
+does not block cleanup.
 
 Read `marimohub.job-events.v1` as UTF-8 NDJSON with a final LF. Check the
 last line’s summary against kind, count, Hub run, job, notebook, attempt
@@ -1225,14 +1235,17 @@ and nullable source version.
   A complete snapshot gives final state only. A complete trace requires one
   uninterrupted connection through `ready` and a matching live host run
   completion. Treat reconnects, `incomplete` and `truncated` as possible gaps.
-- Track executions for `host_run_id` in first-observed order. Replace outputs
-  by ID and drop them on `output.removed`. File references may be unavailable
-  after teardown.
+- For `host_run_id`, order executions by their first running or completed
+  event. Ignore queue order. Replace outputs by ID and drop them on
+  `output.removed`. File references may be unavailable after teardown.
 
-A synthetic two-cell failure produced a 2,178-byte snapshot and 2,926-byte
-trace. Median `JobRunner.execute` time was 0.42 ms without files and 0.53 ms
-with both (100 alternating samples per case after 20 warmups). The fake
-sandbox and in-memory bucket exclude Python recording and network costs.
+The [local benchmark](../docs/testing-locally.md#live-job-run-integration-tests)
+on marimo 0.26.1 produced an 8,828-byte snapshot and a 15,741-byte trace for
+three synthetic cells with an output replacement and a failure. Across ten
+pairs, median runner time was 2.108 s without recording and 1.964 s with it.
+Paired differences ranged from −758 to +293 ms, so the timing variation
+obscured any recording cost. Times include host startup, HTML export and
+shutdown, and exclude bucket transfer.
 
 ### 4.14 Pretty app links
 

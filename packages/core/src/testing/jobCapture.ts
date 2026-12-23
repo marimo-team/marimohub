@@ -58,7 +58,7 @@ export function captureFixture(
 		output('temp', 'loading');
 		emit('output.removed', { id: 'temp' });
 		output('one', 'old');
-		emit('console', '{"value":NaN}');
+		emit('analysis', '{"value":NaN}');
 	}
 	output('one', '42');
 	output('two', './@file/gone.png', 'image/png');

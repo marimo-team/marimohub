@@ -20,7 +20,8 @@ import type {
 import { paths } from '../../paths';
 import type { VersionPaths } from '../../paths';
 import { currentPublication } from '../content/localPublication';
-import { JOB_CAPTURE_MAX_BYTES, readStored, VersionSchema } from '../../schema';
+import { JOB_CAPTURE_FILES, MAX_JOB_CAPTURE_BYTES } from './liveCapture';
+import { readStored, VersionSchema } from '../../schema';
 import type { GitSourceRevision, JobDefinition, JobRun, Project, RunError } from '../../schema';
 import { utf8Tail } from '../../text';
 import { Stopwatch } from '../../timing';
@@ -35,7 +36,12 @@ import { resolveLaunchStrategyForSession } from '../runtime/launchStrategy';
 import { resolveNotebookLaunchSource } from '../runtime/notebookLaunchSource';
 import { SandboxProvisioner } from '../runtime/SandboxProvisioner';
 import type { BucketConfig, PreparedSandbox, SessionEnv } from '../runtime/SandboxProvisioner';
-import { listFileSizes, readBoundedBytes, readCappedFile } from '../runtime/sandboxFiles';
+import {
+	CAPTURE_READ_TIMEOUT_MS,
+	listFileSizes,
+	readBoundedBytes,
+	readCappedFile,
+} from '../runtime/sandboxFiles';
 import { shellQuote } from '../runtime/shell';
 import type { JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
@@ -475,15 +481,19 @@ export class JobRunner {
 		deadlineAt: number,
 	) {
 		// Leave time for the terminal CAS even if a sandbox or bucket stops responding.
-		const timeoutMs = Math.min(10_000, deadlineAt - Date.now() - 1000);
+		const timeoutMs = Math.min(
+			CAPTURE_READ_TIMEOUT_MS,
+			deadlineAt - Date.now() - Millis.seconds(1),
+		);
 		if (timeoutMs <= 0) return;
 		const collect = (kind: CaptureKind) =>
 			withDeadline(
 				async (signal) => {
 					const file = await readBoundedBytes(
 						sandbox,
-						`${workdir}/__marimo__/.job_${kind}.ndjson`,
-						JOB_CAPTURE_MAX_BYTES,
+						`${workdir}/__marimo__/${JOB_CAPTURE_FILES[kind]}`,
+						MAX_JOB_CAPTURE_BYTES,
+						timeoutMs,
 					);
 					if (!file?.success || signal.aborted) return;
 					return this.deps.runs.putCapture(run, kind, file.bytes, signal);

@@ -414,6 +414,7 @@ export const paths = {
 	jobCaptureUploadsPrefix: '_system/job-capture-uploads/',
 	jobCaptureUpload: (id: string) => `_system/job-capture-uploads/${id}.json`,
 	jobCaptureCleanupCursor: '_system/job-capture-cleanup-cursor.json',
+	jobCaptureOrphanCursor: '_system/job-capture-orphan-cursor.json',
 	/**
 	 * One immutable marker per run. Terminal markers remain until the scheduler
 	 * completes the run's durable finalization work.

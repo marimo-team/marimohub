@@ -5,7 +5,12 @@ const outputSchema = z.object({
 	output: z.object({ id: z.string(), media: z.object({ data: z.string() }).nullable() }),
 });
 const executionSchema = z.object({
-	execution: z.object({ id: z.string(), run_id: z.string().nullable(), cell_id: z.string() }),
+	execution: z.object({
+		id: z.string(),
+		run_id: z.string().nullable(),
+		cell_id: z.string(),
+		state: z.object({ status: z.string(), outcome: z.object({ kind: z.string() }).nullish() }),
+	}),
 });
 const runSchema = z.object({
 	run: z.object({ id: z.string(), state: z.object({ status: z.string() }) }),
@@ -15,6 +20,7 @@ const removedSchema = z.object({ id: z.string() });
 export function reconstruct(text: string) {
 	const lines = text.trimEnd().split('\n');
 	const summary: CaptureSummary = JSON.parse(lines.pop()!);
+	const failedCells = new Set<string>();
 	const outputs = new Map<string, string>();
 	const executions = new Map<string, string>();
 	let ready = false;
@@ -33,6 +39,7 @@ export function reconstruct(text: string) {
 				case 'reset':
 					gap = true;
 					ready = false;
+					failedCells.clear();
 					outputs.clear();
 					executions.clear();
 					finished = false;
@@ -43,8 +50,11 @@ export function reconstruct(text: string) {
 					break;
 				case 'execution': {
 					const { execution } = executionSchema.parse(JSON.parse(frame.data));
-					if (execution.run_id && execution.run_id === summary.host_run_id)
+					if (!execution.run_id || execution.run_id !== summary.host_run_id) break;
+					// The host queues the batch before starting any cell.
+					if (execution.state.status === 'running' || execution.state.status === 'completed')
 						executions.set(execution.id, execution.cell_id);
+					if (execution.state.outcome?.kind === 'failed') failedCells.add(execution.cell_id);
 					break;
 				}
 				case 'output': {
@@ -71,6 +81,7 @@ export function reconstruct(text: string) {
 		}
 	}
 	return {
+		failedCells,
 		outputs,
 		order: [...executions.values()],
 		completeHistory:

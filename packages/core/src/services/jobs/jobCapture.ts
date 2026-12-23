@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { JOB_CAPTURE_MAX_BYTES, JobCaptureFileSchema, JobCaptureUploadSchema } from '../../schema';
+import { MAX_JOB_CAPTURE_BYTES, MAX_JOB_FRAME_BYTES } from './liveCapture';
+import { JobCaptureFileSchema, JobCaptureUploadSchema } from '../../schema';
 import type { JobRun } from '../../schema';
 
 export type CaptureKind = CaptureSummary['kind'];
@@ -39,17 +40,16 @@ const eventSchema = z.strictObject({
 export type CaptureSummary = z.infer<typeof summarySchema>;
 export type CaptureEvent = z.infer<typeof eventSchema>;
 
-const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
 
 function exceedsFrameLimit({ data, event, id }: CaptureEvent) {
 	// Each UTF-16 code unit contributes at most three UTF-8 bytes.
 	const units = data.length + event.length + (id?.length ?? 0);
-	if (units * 3 <= MAX_FRAME_BYTES) return false;
+	if (units * 3 <= MAX_JOB_FRAME_BYTES) return false;
 	return (
-		units > MAX_FRAME_BYTES ||
+		units > MAX_JOB_FRAME_BYTES ||
 		encoder.encode(data).length + encoder.encode(event).length + encoder.encode(id ?? '').length >
-			MAX_FRAME_BYTES
+			MAX_JOB_FRAME_BYTES
 	);
 }
 
@@ -58,7 +58,7 @@ const completedRun = z.object({
 });
 
 export function inspectCapture(run: JobRun, kind: CaptureKind, bytes: Uint8Array) {
-	if (bytes.length > JOB_CAPTURE_MAX_BYTES || bytes.at(-1) !== 10) return;
+	if (bytes.length > MAX_JOB_CAPTURE_BYTES || bytes.at(-1) !== 10) return;
 	const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 	const end = text.length - 1;
 	const start = text.lastIndexOf('\n', end - 1) + 1;

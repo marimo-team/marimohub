@@ -5,6 +5,7 @@ import { createRunCredential, hashRunCredential, parseRunCredential } from './ru
 import { readRetentionCursor, writeRetentionCursor } from '../catalog/retentionCursor';
 import type { RetentionCursor } from '../catalog/retentionCursor';
 import { encodeTime } from 'ulidx';
+import { readNotebookMove } from '../content/notebookMoveRecord';
 import { copyMovePrefix, moveJson } from '../content/moveObjects';
 import type { Bucket } from '../../ports/bucket';
 import { noopMetrics } from '../../ports/metrics';
@@ -20,8 +21,8 @@ import {
 	NotFoundError,
 	UnavailableError,
 } from '../../errors';
-import { createRunId, JobId, NotebookId, RunId } from '../../ids';
-import type { ProjectId, UserId, VersionId } from '../../ids';
+import { createRunId, JobId, NotebookId, ProjectId, RunId } from '../../ids';
+import type { UserId, VersionId } from '../../ids';
 import { logOperationalError } from '../../operationalLog';
 import { paths } from '../../paths';
 import type { JobPaths, JobRunPaths } from '../../paths';
@@ -70,6 +71,10 @@ import {
 import { occurrenceKey, occurrenceKeyToInstant } from './cron';
 import { isTerminalRunStatus, nextRunStatus } from './runState';
 import type { RunEvent } from './runState';
+
+function captureKind(key: string) {
+	return JOB_CAPTURE_KINDS.find((name) => key.endsWith(`/${name}.ndjson`));
+}
 
 function assertRunKey(key: string, expected: string) {
 	if (key !== expected)
@@ -127,6 +132,7 @@ export interface RunPage {
  * marker's record may still be on its way.
  */
 export const DANGLING_MARKER_GRACE_MS = Millis.minutes(10);
+const CAPTURE_UPLOAD_GRACE_MS = Millis.days(7);
 const JOB_OPERATION_TTL_MS = Millis.seconds(30);
 const JOB_OPERATION_WAIT_ATTEMPTS = 200;
 const JOB_OPERATION_WAIT_MS = 25;
@@ -174,11 +180,10 @@ export class JobRunService {
 		await copyMovePrefix(this.bucket, prefix, paths.project(destination).notebook(nid).jobsPrefix, {
 			include: async (key) => {
 				if (key.endsWith('/job.json')) return false;
-				const kind = JOB_CAPTURE_KINDS.find((name) => key.endsWith(`/${name}.ndjson`));
+				const kind = captureKind(key);
 				if (!kind) return true;
 				const record = `${prefix}${key.slice(0, key.lastIndexOf('/'))}/run.json`;
-				const run = await this.loadRun(record);
-				return !!run && isTerminalRunStatus(run.status) && !!run.capture?.[kind];
+				return (await this.captureState(record, kind)) === 'published';
 			},
 			transform: (key, bytes) =>
 				key.endsWith('/run.json')
@@ -1050,7 +1055,13 @@ export class JobRunService {
 
 			const upload = JobCaptureUploadSchema.parse({ ...current, id: crypto.randomUUID(), kind });
 			const marker = paths.jobCaptureUpload(upload.id);
-			if (!(await putIfAbsent(this.bucket, marker, JSON.stringify(upload)))) return;
+			try {
+				if (!(await putIfAbsent(this.bucket, marker, JSON.stringify(upload)))) return;
+			} catch {
+				// This dispatch owns a fresh UUID. Only its marker could have landed.
+				await this.bucket.delete(marker);
+				return;
+			}
 			if (signal?.aborted) {
 				await this.bucket.delete(marker);
 				return;
@@ -1059,7 +1070,7 @@ export class JobRunService {
 			const created = await putIfAbsent(this.bucket, key, bytes, {
 				httpMetadata: { contentType: 'application/x-ndjson' },
 			}).catch(() => false);
-			if (await this.reconcileCaptureUpload(upload, created)) return;
+			if (await this.reconcileCaptureUpload(upload, created ? 'confirmed' : 'unknown')) return;
 			// A failed PUT can mean a lost acknowledgement or a different winning write.
 			if (!created) {
 				const object = await this.bucket.get(key);
@@ -1077,27 +1088,41 @@ export class JobRunService {
 		}
 	}
 
+	private async captureState(record: string, kind: CaptureKind) {
+		const run = await this.loadRun(record);
+		if (run && !isTerminalRunStatus(run.status)) return 'pending';
+		return run?.capture?.[kind] ? 'published' : 'unpublished';
+	}
+
 	// A PUT can outlive the run, its finalization marker, and even its project.
 	private async reconcileCaptureUpload(
 		upload: JobCaptureUpload,
-		acknowledged = false,
+		state: 'confirmed' | 'unknown' | 'expired',
 	): Promise<boolean> {
 		const files = this.runPaths(upload);
-		const run = await this.loadRun(files.record);
-		if (run && !isTerminalRunStatus(run.status)) return false;
-		if (!run?.capture?.[upload.kind]) {
+		const capture = await this.captureState(files.record, upload.kind);
+		if (capture === 'pending') return false;
+		if (capture === 'unpublished') {
 			const key = files[upload.kind];
-			// An absent object may still be in flight. Keep its marker for the next sweep.
-			if (!acknowledged && !(await this.bucket.head(key))) return true;
-			await this.bucket.delete(key);
+			if (state === 'confirmed' || (await this.bucket.head(key))) {
+				await this.bucket.delete(key);
+			} else {
+				if (state !== 'expired') return true;
+				// Absence cannot prove a failed PUT. Enable discovery before dropping the locator.
+				await putIfAbsent(this.bucket, paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
+			}
 		}
 		await this.bucket.delete(paths.jobCaptureUpload(upload.id));
 		return true;
 	}
 
-	private async sweepCaptureUploads() {
-		const prefix = paths.jobCaptureUploadsPrefix;
-		const cursor = await readRetentionCursor(this.bucket, paths.jobCaptureCleanupCursor);
+	private async sweepCapturePage(
+		prefix: string,
+		cursorKey: string,
+		visit: (key: string) => Promise<void>,
+	) {
+		const cursor = await readRetentionCursor(this.bucket, cursorKey);
+		if (cursorKey === paths.jobCaptureOrphanCursor && cursor.etag === undefined) return;
 		const page = await this.bucket.list({
 			prefix,
 			limit: 100,
@@ -1105,11 +1130,7 @@ export class JobRunService {
 		});
 		await mapWithConcurrency(page.objects, BUCKET_SCAN_CONCURRENCY, async ({ key }) => {
 			try {
-				const object = await this.bucket.get(key);
-				if (!object) return;
-				const upload = await readStored(JobCaptureUploadSchema, object, key);
-				assertRunKey(key, paths.jobCaptureUpload(upload.id));
-				await this.reconcileCaptureUpload(upload);
+				await visit(key);
 			} catch (error) {
 				logOperationalError(
 					'job_capture_cleanup_failed',
@@ -1120,7 +1141,35 @@ export class JobRunService {
 		});
 		const after = page.truncated ? (page.objects.at(-1)?.key ?? '') : '';
 		if (after || cursor.after || cursor.reset)
-			await writeRetentionCursor(this.bucket, paths.jobCaptureCleanupCursor, after, cursor);
+			await writeRetentionCursor(this.bucket, cursorKey, after, cursor);
+	}
+
+	private async sweepCaptureUploads(now: number) {
+		await this.sweepCapturePage(
+			paths.jobCaptureUploadsPrefix,
+			paths.jobCaptureCleanupCursor,
+			async (key) => {
+				const object = await this.bucket.get(key);
+				if (!object) return;
+				const upload = await readStored(JobCaptureUploadSchema, object, key);
+				assertRunKey(key, paths.jobCaptureUpload(upload.id));
+				const expired = now - object.uploaded.getTime() >= CAPTURE_UPLOAD_GRACE_MS;
+				await this.reconcileCaptureUpload(upload, expired ? 'expired' : 'unknown');
+			},
+		);
+		await this.sweepCapturePage('projects/', paths.jobCaptureOrphanCursor, async (key) => {
+			const kind = captureKind(key);
+			if (!kind) return;
+			const [, pid, , nid, , jid, , rid] = key.split('/');
+			if (!ProjectId.is(pid) || !NotebookId.is(nid) || !JobId.is(jid) || !RunId.is(rid)) return;
+			const files = paths.project(pid).notebook(nid).job(jid).run(rid);
+			if (key !== files[kind]) return;
+			// Copies can precede run.json. Completed moves retain their receipt for replay.
+			const record = await readNotebookMove(this.bucket, paths.notebookMove(nid));
+			if (record && record.move.phase !== 'complete') return;
+			if ((await this.captureState(files.record, kind)) === 'unpublished')
+				await this.bucket.delete(key);
+		});
 	}
 
 	/** Write-once captured outputs; returns the byte counts to stamp on the record. */
@@ -1461,7 +1510,7 @@ export class JobRunService {
 				);
 			}
 		}
-		await this.sweepCaptureUploads();
+		await this.sweepCaptureUploads(now);
 		return pruned;
 	}
 }

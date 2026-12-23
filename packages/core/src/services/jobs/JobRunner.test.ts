@@ -1,7 +1,8 @@
+import { JOB_CAPTURE_FILES, MAX_JOB_CAPTURE_BYTES } from './liveCapture';
 import type { CaptureKind } from './jobCapture';
 import { JobRunService } from './JobRunService';
 import { reconstruct } from '../../testing/readJobCapture';
-import { toPublicJobRun } from '../../schema';
+import { JOB_CAPTURE_KINDS, toPublicJobRun } from '../../schema';
 import { toSharedJobRunSummary } from './access';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_ARTIFACT_BYTES } from '../../constants';
@@ -65,8 +66,10 @@ function makeJobSandbox(
 	if (opts.html !== undefined) {
 		files[opts.workdir ? `${opts.workdir}/__marimo__/job_output.html` : OUTPUT] = opts.html;
 	}
-	for (const [kind, text] of Object.entries(opts.capture ?? {})) {
-		files[`${opts.workdir ?? WORKDIR}/__marimo__/.job_${kind}.ndjson`] = text;
+	for (const kind of JOB_CAPTURE_KINDS) {
+		const text = opts.capture?.[kind];
+		if (text !== undefined)
+			files[`${opts.workdir ?? WORKDIR}/__marimo__/${JOB_CAPTURE_FILES[kind]}`] = text;
 	}
 	const { instance, calls } = makeFakeSandbox({ files });
 	const jobCommands: string[] = [];
@@ -489,10 +492,10 @@ describe('JobRunner', () => {
 		const run = await env.jobRuns.getRun(pid, nid, job.id, queued.run_id);
 		expect(run.status).toBe('failed');
 		const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
-		for (const kind of ['snapshot', 'events'] as const) {
+		for (const kind of JOB_CAPTURE_KINDS) {
 			expect(read).toHaveBeenCalledWith(
 				`/workspace/__marimo__/.job_${kind}.ndjson`,
-				expect.objectContaining({ maxBytes: 16777216 }),
+				expect.objectContaining({ maxBytes: MAX_JOB_CAPTURE_BYTES }),
 			);
 			const stored = await env.bucket.get(files[kind]);
 			expect(run.capture?.[kind]).toEqual({
@@ -516,6 +519,25 @@ describe('JobRunner', () => {
 			expect(view).not.toHaveProperty('capture');
 		expect(await env.jobRuns.readLogs(run)).toBe('notebook output');
 		expect(await env.jobRuns.readHtml(run)).toBe('<html/>');
+	});
+
+	it('uses execution order even when the host queues the batch in reverse order', async () => {
+		const trace = editTrace(await enqueue(), (frames) => {
+			const queued = frames
+				.filter((frame) => frame.event === 'execution')
+				.reverse()
+				.map((frame) => {
+					const { execution } = JSON.parse(frame.data);
+					execution.state = { status: 'queued' };
+					return { ...frame, data: JSON.stringify({ execution }) };
+				});
+			frames.splice(frames.findIndex((frame) => frame.event === 'ready') + 1, 0, ...queued);
+			return frames;
+		});
+		const state = reconstruct(trace);
+		expect(state.completeHistory).toBe(true);
+		expect(state.order).toEqual(['a', 'b']);
+		expect([...state.failedCells]).toEqual(['b']);
 	});
 
 	it('does not infer history from an unterminated summary or a missing host run', async () => {
@@ -561,45 +583,74 @@ describe('JobRunner', () => {
 		},
 	);
 
-	it('sweeps a timed-out PUT after hard deletion, restart and a cleanup failure', async () => {
+	it.each([0, 8])(
+		'sweeps a PUT arriving %i days after hard deletion despite restart and a cleanup failure',
+		async (days) => {
+			vi.useFakeTimers();
+			try {
+				const queued = await enqueue();
+				const sandbox = makeJobSandbox({
+					html: '<html/>',
+					capture: { events: captureFixture(queued, 'events') },
+				});
+				const files = paths.project(pid).notebook(nid).job(job.id).run(queued.run_id);
+				const upload = delayedCaptureUpload(env.bucket, files.events);
+				vi.spyOn(env.bucket, 'put').mockImplementation(upload.intercept);
+				const pending = runner(sandbox, { liveRuns: true }).execute(queued);
+				await vi.advanceTimersByTimeAsync(Millis.seconds(11));
+				const run = await pending;
+				expect(run.status).toBe('succeeded');
+				expect(run.capture).toBeUndefined();
+				expect(sandbox.calls.destroy).toBe(1);
+				const uploads = () => listAllKeys(env.bucket, paths.jobCaptureUploadsPrefix);
+				expect(await uploads()).toHaveLength(1);
+				await env.jobRuns.deleteMarker(run);
+				await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+				await env.jobRuns.deleteProjectLocators(pid, nid, job.id);
+				await env.jobs.finishDelete(pid, nid, job.id);
+				const sweep = () => new JobRunService(env.bucket).pruneStaleMarkers();
+				vi.setSystemTime(Date.now() + Millis.days(days));
+				await sweep();
+				expect(await uploads()).toHaveLength(days === 0 ? 1 : 0);
+				await upload.commit();
+				expect(await env.bucket.head(files.events)).not.toBeNull();
+				const remove = env.bucket.delete.bind(env.bucket);
+				const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
+					if ([keys].flat().includes(files.events)) throw new Error('cleanup unavailable');
+					await remove(keys);
+				});
+				await sweep();
+				fault.mockRestore();
+				expect(await env.bucket.head(files.events)).not.toBeNull();
+				expect(await uploads()).toHaveLength(days === 0 ? 1 : 0);
+				await sweep();
+				expect(await env.bucket.head(files.events)).toBeNull();
+				expect(await uploads()).toHaveLength(0);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it.each([500, 2500])('reserves terminal publication time with %i ms left', async (remaining) => {
 		vi.useFakeTimers();
 		try {
 			const queued = await enqueue();
-			const sandbox = makeJobSandbox({
-				html: '<html/>',
-				capture: { events: captureFixture(queued, 'events') },
+			const sandbox = makeJobSandbox({ html: '<html/>' });
+			const read = vi.spyOn(sandbox.instance, 'readFileBounded');
+			const put = env.jobRuns.putOutputs.bind(env.jobRuns);
+			vi.spyOn(env.jobRuns, 'putOutputs').mockImplementation(async (run, output) => {
+				const result = await put(run, output);
+				vi.setSystemTime(Date.parse(run.deadline_at!) - remaining);
+				return result;
 			});
-			const files = paths.project(pid).notebook(nid).job(job.id).run(queued.run_id);
-			const upload = delayedCaptureUpload(env.bucket, files.events);
-			vi.spyOn(env.bucket, 'put').mockImplementation(upload.intercept);
-			const pending = runner(sandbox, { liveRuns: true }).execute(queued);
-			await vi.advanceTimersByTimeAsync(Millis.seconds(11));
-			const run = await pending;
+			const run = await runner(sandbox, { liveRuns: true }).execute(queued);
 			expect(run.status).toBe('succeeded');
 			expect(run.capture).toBeUndefined();
+			const reads = read.mock.calls.filter(([path]) => path.endsWith('.ndjson'));
+			expect(reads).toHaveLength(remaining < 1000 ? 0 : 2);
+			for (const [, options] of reads) expect(options.timeoutMs).toBe(remaining - 1000);
 			expect(sandbox.calls.destroy).toBe(1);
-			const uploads = () => listAllKeys(env.bucket, paths.jobCaptureUploadsPrefix);
-			expect(await uploads()).toHaveLength(1);
-			await env.jobRuns.deleteMarker(run);
-			await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
-			await env.jobRuns.deleteProjectLocators(pid, nid, job.id);
-			await env.jobs.finishDelete(pid, nid, job.id);
-			const sweep = () => new JobRunService(env.bucket).pruneStaleMarkers();
-			await sweep();
-			expect(await uploads()).toHaveLength(1);
-			await upload.commit();
-			expect(await env.bucket.head(files.events)).not.toBeNull();
-			const remove = env.bucket.delete.bind(env.bucket);
-			const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
-				if ([keys].flat().includes(files.events)) throw new Error('cleanup unavailable');
-				await remove(keys);
-			});
-			await sweep();
-			fault.mockRestore();
-			expect(await uploads()).toHaveLength(1);
-			await sweep();
-			expect(await env.bucket.head(files.events)).toBeNull();
-			expect(await uploads()).toHaveLength(0);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -615,7 +666,7 @@ describe('JobRunner', () => {
 			});
 			const read = sandbox.instance.readFileBounded!;
 			sandbox.instance.readFileBounded = (path, options) =>
-				path.endsWith('.job_events.ndjson') ? new Promise(() => {}) : read(path, options);
+				path.endsWith(JOB_CAPTURE_FILES.events) ? new Promise(() => {}) : read(path, options);
 			const pending = runner(sandbox, { liveRuns: true }).execute(queued);
 			await vi.advanceTimersByTimeAsync(Millis.seconds(11));
 			const run = await pending;
@@ -633,8 +684,8 @@ describe('JobRunner', () => {
 		const sandbox = makeJobSandbox({ html: '<html/>' });
 		const read = sandbox.instance.readFileBounded!;
 		sandbox.instance.readFileBounded = async (path, opts) => {
-			if (path.endsWith('.job_events.ndjson')) throw new Error(SOURCE_MARKER);
-			if (path.endsWith('.job_snapshot.ndjson'))
+			if (path.endsWith(JOB_CAPTURE_FILES.events)) throw new Error(SOURCE_MARKER);
+			if (path.endsWith(JOB_CAPTURE_FILES.snapshot))
 				return { success: true, content: 'x'.repeat(opts.maxBytes + 1) };
 			return read(path, opts);
 		};

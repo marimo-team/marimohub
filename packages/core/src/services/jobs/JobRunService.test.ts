@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ulid } from 'ulidx';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Millis } from '../../duration';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { NotFoundError } from '../../errors';
 import { createRunId, RunId, SandboxId } from '../../ids';
@@ -18,6 +19,7 @@ import {
 } from '../../testing';
 import { DANGLING_MARKER_GRACE_MS, JobRunService } from './JobRunService';
 import { occurrenceKey } from './cron';
+import { MAX_JOB_CAPTURE_BYTES, MAX_JOB_FRAME_BYTES } from './liveCapture';
 import type { CaptureKind } from './jobCapture';
 import { reconstruct } from '../../testing/readJobCapture';
 
@@ -79,6 +81,15 @@ describe('JobRunService', () => {
 		return startLiveRun(runs, queued);
 	}
 
+	async function deleteJob() {
+		await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
+		await runs.deleteProjectLocators(pid, nid, job.id);
+		await env.jobs.finishDelete(pid, nid, job.id);
+	}
+
+	const markers = async () =>
+		(await env.bucket.list({ prefix: paths.jobCaptureUploadsPrefix })).objects;
+	const sweep = (now = Date.now()) => new JobRunService(env.bucket).pruneStaleMarkers(now);
 	const filesFor = (run: JobRun) => paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
 	const encode = (text: string) => new TextEncoder().encode(text);
 
@@ -144,7 +155,7 @@ describe('JobRunService', () => {
 		'rejects a frame over 8 MiB in %s',
 		async (mode) => {
 			const run = await liveRun();
-			const limit = 8 * 1024 * 1024;
+			const limit = MAX_JOB_FRAME_BYTES;
 			const trace = editTrace(run, (frames) => {
 				const frame = frames[0];
 				frame.data =
@@ -229,6 +240,95 @@ describe('JobRunService', () => {
 		expect(await env.bucket.head(filesFor(run).events)).toBeNull();
 	});
 
+	it.each([false, true])(
+		'retires an undispatched upload after losing the marker ack (delete fails: %s)',
+		async (failDelete) => {
+			const run = await liveRun();
+			const put = env.bucket.put.bind(env.bucket);
+			const writes = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+				const object = await put(key, body, options);
+				if (key.startsWith(paths.jobCaptureUploadsPrefix)) throw new Error('lost marker ack');
+				return object;
+			});
+			if (failDelete)
+				vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('unavailable'));
+			expect(await stage(run, 'events')).toBeUndefined();
+			expect(writes.mock.calls.some(([key]) => key === filesFor(run).events)).toBe(false);
+			expect(await markers()).toHaveLength(failDelete ? 1 : 0);
+			await runs.cancel(run, ACTOR);
+			await runs.deleteMarker(run);
+			await deleteJob();
+			await sweep(Date.now() + Millis.days(365));
+			expect(await markers()).toHaveLength(0);
+			expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+		},
+	);
+
+	it('retires an absent upload after grace and finds bytes arriving even later without an acknowledgement', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		const snapshot = await stage(run, 'snapshot');
+		const put = env.bucket.put.bind(env.bucket);
+		const fault = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (key === files.events) throw new Error('upload outcome unknown');
+			return put(key, body, options);
+		});
+		expect(await stage(run, 'events')).toBeUndefined();
+		fault.mockRestore();
+		const [marker] = await markers();
+		const expiry = marker.uploaded.getTime() + Millis.days(7);
+		await runs.transition(run, 'fail', () => ({ capture: { snapshot } }));
+		await runs.deleteMarker(run);
+		await sweep(expiry - 1);
+		expect(await markers()).toHaveLength(1);
+		expect(await env.bucket.head(paths.jobCaptureOrphanCursor)).toBeNull();
+		const blocked = vi.spyOn(env.bucket, 'put').mockImplementation(async (key, body, options) => {
+			if (key === paths.jobCaptureOrphanCursor) throw new Error('cursor unavailable');
+			return put(key, body, options);
+		});
+		await sweep(expiry);
+		blocked.mockRestore();
+		expect(await markers()).toHaveLength(1);
+		await sweep(expiry);
+		expect(await markers()).toHaveLength(0);
+		await put(files.events, 'late');
+		await sweep(expiry + Millis.days(1));
+		expect(await env.bucket.head(files.events)).toBeNull();
+		expect(await env.bucket.head(files.snapshot)).not.toBeNull();
+	});
+
+	it('scans for late writes only after expiry and skips active runs and workspace files', async () => {
+		const run = await liveRun();
+		const active = filesFor(run).events;
+		await stage(run, 'events');
+		const nb = paths.project(pid).notebook(nid);
+		const orphan = nb.job(job.id).run(createRunId()).events;
+		const workspace = nb.workspaceFile('events.ndjson');
+		await env.bucket.put(orphan, 'late');
+		await env.bucket.put(workspace, 'unrelated');
+		const list = vi.spyOn(env.bucket, 'list');
+		await sweep();
+		expect(list).not.toHaveBeenCalledWith(expect.objectContaining({ prefix: 'projects/' }));
+		await env.bucket.put(paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
+		for (let i = 0; i < 100; i++)
+			await env.bucket.put(`projects/${pid}/conversations/a/${i}.json`, '{}');
+		await sweep();
+		expect(await env.bucket.head(orphan)).not.toBeNull();
+		await sweep();
+		expect(await env.bucket.head(orphan)).toBeNull();
+		expect(await env.bucket.head(active)).not.toBeNull();
+		expect(await env.bucket.head(workspace)).not.toBeNull();
+	});
+
+	it('defers cleanup if a move receipt claiming completion is unreadable', async () => {
+		const key = paths.project(pid).notebook(nid).job(job.id).run(createRunId()).events;
+		await env.bucket.put(key, 'late');
+		await env.bucket.put(paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
+		await env.bucket.put(paths.notebookMove(nid), JSON.stringify({ phase: 'complete' }));
+		await sweep();
+		expect(await env.bucket.head(key)).not.toBeNull();
+	});
+
 	it('preserves pending and published bytes if marker removal fails', async () => {
 		const run = await liveRun();
 		const files = filesFor(run);
@@ -241,8 +341,7 @@ describe('JobRunService', () => {
 		const events = await stage(run, 'events');
 		fault.mockRestore();
 		expect(events).toBeDefined();
-		const markers = () => env.bucket.list({ prefix: paths.jobCaptureUploadsPrefix });
-		const [marker] = (await markers()).objects;
+		const [marker] = await markers();
 		expect(await (await env.bucket.get(marker.key))?.json()).toEqual({
 			id: expect.any(String),
 			project_id: pid,
@@ -251,13 +350,13 @@ describe('JobRunService', () => {
 			run_id: run.run_id,
 			kind: 'events',
 		});
-		await runs.pruneStaleMarkers();
-		expect((await markers()).objects).toHaveLength(1);
+		await sweep(Date.now() + Millis.days(8));
+		expect(await markers()).toHaveLength(1);
 		expect(await env.bucket.head(files.events)).not.toBeNull();
 		await runs.transition(run, 'fail', () => ({ capture: { events } }));
 		await runs.deleteMarker(run);
 		await new JobRunService(env.bucket).pruneStaleMarkers();
-		expect((await markers()).objects).toHaveLength(0);
+		expect(await markers()).toHaveLength(0);
 		expect(await (await env.bucket.get(files.events))?.text()).toBe(captureFixture(run, 'events'));
 	});
 
@@ -288,7 +387,6 @@ describe('JobRunService', () => {
 		vi.spyOn(env.bucket, 'list').mockImplementation((options) =>
 			list(options?.prefix === paths.jobCaptureUploadsPrefix ? { ...options, limit: 1 } : options),
 		);
-		const sweep = () => new JobRunService(env.bucket).pruneStaleMarkers();
 		await sweep();
 		expect(await env.bucket.head(first)).not.toBeNull();
 		expect(await env.bucket.head(second)).not.toBeNull();
@@ -322,7 +420,7 @@ describe('JobRunService', () => {
 	it('accepts exactly 16 MiB including UTF-8 and the final LF, and refuses one more byte', async () => {
 		const run = await liveRun();
 		const text = captureFixture(run, 'events').replace('loading', '🌱');
-		const remaining = 16 * 1024 * 1024 - encode(text).length;
+		const remaining = MAX_JOB_CAPTURE_BYTES - encode(text).length;
 		const full = encode(
 			text
 				.replace('old', `old${'x'.repeat(Math.floor(remaining / 2))}`)
@@ -332,7 +430,7 @@ describe('JobRunService', () => {
 		oversized[0] = 32;
 		oversized.set(full, 1);
 		expect(await runs.putCapture(run, 'events', oversized)).toBeUndefined();
-		expect((await runs.putCapture(run, 'events', full))?.bytes).toBe(16777216);
+		expect((await runs.putCapture(run, 'events', full))?.bytes).toBe(MAX_JOB_CAPTURE_BYTES);
 	});
 
 	it('isolates retry files and collects them with retention and hard deletion', async () => {
@@ -363,9 +461,7 @@ describe('JobRunService', () => {
 		}
 		const last = await liveRun();
 		await finish(last);
-		await env.jobs.beginDelete(pid, nid, job.id, ACTOR);
-		await runs.deleteProjectLocators(pid, nid, job.id);
-		await env.jobs.finishDelete(pid, nid, job.id);
+		await deleteJob();
 		expect(await env.bucket.head(filesFor(last).events)).toBeNull();
 		expect(await env.bucket.head(filesFor(last).snapshot)).toBeNull();
 	});
