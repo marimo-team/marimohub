@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Millis } from '../../duration';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { NotFoundError } from '../../errors';
-import { createNotebookId, createRunId, RunId, SandboxId } from '../../ids';
+import { createNotebookId, createRunId, createVersionId, RunId, SandboxId } from '../../ids';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import type { JobDefinition, JobRun } from '../../schema';
@@ -234,6 +234,53 @@ describe('JobRunService', () => {
 			});
 			expect(await stage(run, 'events')).toBeUndefined();
 			expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+		},
+	);
+
+	it('rejects a valid capture from a stale attempt or source before staging a marker', async () => {
+		const run = await liveRun();
+		const put = vi.spyOn(env.bucket, 'put');
+		for (const stale of [{ attempt: run.attempt + 1 }, { source_version_id: createVersionId() }]) {
+			expect(await stage({ ...run, ...stale }, 'events')).toBeUndefined();
+		}
+		expect(put).not.toHaveBeenCalled();
+		expect(await stage(run, 'events')).toBeDefined();
+	});
+
+	it('retires the marker without uploading if cancellation races marker creation', async () => {
+		const run = await liveRun();
+		const controller = new AbortController();
+		beforeNextPut(async () => controller.abort());
+		const bytes = encode(captureFixture(run, 'events'));
+		expect(await runs.putCapture(run, 'events', bytes, controller.signal)).toBeUndefined();
+		expect(await markers()).toHaveLength(0);
+		expect(await env.bucket.head(filesFor(run).events)).toBeNull();
+	});
+
+	it.each(['upload marker', 'run record'])(
+		'preserves bytes when cleanup finds a misplaced %s',
+		async (misplaced) => {
+			const run = await liveRun();
+			const files = filesFor(run);
+			vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('marker unavailable'));
+			expect(await stage(run, 'events')).toBeDefined();
+			const [marker] = await markers();
+			await runs.cancel(run, ACTOR);
+			await runs.deleteMarker(run);
+			await env.bucket.put(files.events, 'late');
+			const key = misplaced === 'upload marker' ? marker.key : files.record;
+			const original = (await env.bucket.get(key))!;
+			const record = await original.text();
+			const mismatch =
+				misplaced === 'upload marker' ? { id: crypto.randomUUID() } : { run_id: createRunId() };
+			await env.bucket.put(key, JSON.stringify({ ...JSON.parse(record), ...mismatch }));
+			await sweep();
+			expect(await env.bucket.head(marker.key)).not.toBeNull();
+			expect(await env.bucket.head(files.events)).not.toBeNull();
+			await env.bucket.put(key, record);
+			await sweep();
+			expect(await env.bucket.head(marker.key)).toBeNull();
+			expect(await env.bucket.head(files.events)).toBeNull();
 		},
 	);
 
