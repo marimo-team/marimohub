@@ -145,6 +145,18 @@ describe('Notebook header', () => {
 		expect(fetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
 	});
 
+	it('opens the job editor in place with the saved notebook context', async () => {
+		const user = setupUser();
+		makeFetch({ role: 'editor' });
+		renderPage();
+		await screen.findByRole('button', { name: /Session Running/ });
+		await user.click(screen.getByRole('button', { name: 'Forecast — notebook menu' }));
+		await user.click(screen.getByRole('menuitem', { name: 'New job…' }));
+		const dialog = await screen.findByRole('dialog', { name: 'New job' });
+		expect(dialog).toHaveTextContent('latest saved version of Forecast');
+		expect(dialog).toHaveTextContent('Unsaved edits are excluded');
+	});
+
 	it('groups notebook actions with attribution and opens the rename dialog', async () => {
 		const user = setupUser();
 		makeFetch({ role: 'editor' });
@@ -208,7 +220,9 @@ describe('Notebook header', () => {
 		await screen.findByRole('button', { name: 'Session Running · Temporary — details' });
 		expect(screen.getByText(/session is temporary and your changes won't be saved/)).toBeVisible();
 		await user.click(screen.getByRole('button', { name: 'Forecast — notebook menu' }));
-		expect(screen.queryByRole('menuitem', { name: /Rename|Edit tags|thumbnail/ })).toBeNull();
+		expect(
+			screen.queryByRole('menuitem', { name: /New job|Rename|Edit tags|thumbnail/ }),
+		).toBeNull();
 		expect(screen.getByRole('menuitem', { name: 'Jobs & schedules' })).toBeVisible();
 	});
 

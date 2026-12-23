@@ -9,6 +9,8 @@ import type {
 import { capabilitiesQueryOptions } from '@/api/hooks';
 import { useInvalidate } from '@/api/mutation';
 import { loadBrowserSource, saveBrowserSource, saveBrowserWorkspace } from '@/api/browserRuntime';
+import { JobFormDialog } from '@/components/Jobs/JobFormDialog';
+import { useDisclosure } from '@/hooks/useDisclosure';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Button } from '@/components/ui/Button';
 import { PageTitle } from '@/components/ui/PageTitle';
@@ -20,14 +22,17 @@ export function BrowserNotebookPage() {
 }
 function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 	const navigate = useNavigate();
+	const newJob = useDisclosure();
 	const cache = useQueryClient();
 	const invalidate = useInvalidate();
 	const { data: loaded, error: loadError } = useQuery({
 		queryKey: notebookKeys.browserSource(pid, nid),
 		queryFn: async ({ signal }) => {
-			const { browser_runtime_url: url } = await cache.ensureQueryData(capabilitiesQueryOptions());
+			const { browser_runtime_url: url, jobs } = await cache.ensureQueryData(
+				capabilitiesQueryOptions(),
+			);
 			if (!url) throw new Error('Browser compute is not enabled on this Hub.');
-			return { url, ...(await loadBrowserSource(pid, nid, signal)) };
+			return { url, jobs: jobs?.available, ...(await loadBrowserSource(pid, nid, signal)) };
 		},
 		// Refetching a launch snapshot would tear down the live kernel and discard edits.
 		staleTime: 'static',
@@ -142,6 +147,7 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 				<strong className="truncate">{loaded?.title ?? 'Notebook'}</strong>
 				<span className="text-xs text-muted-foreground">Browser compute</span>
 				<output className="ml-auto text-sm">{status()}</output>
+				{active && loaded.jobs && <Button onPress={newJob.open}>New job</Button>}
 				<Button isDisabled={disabled} onPress={() => void act('download')}>
 					Download Python
 				</Button>
@@ -155,6 +161,16 @@ function BrowserEditor({ pid, nid }: { pid: string; nid: string }) {
 					Save and stop
 				</Button>
 			</header>
+			{active && loaded.jobs && newJob.isOpen && (
+				<JobFormDialog
+					isOpen
+					onClose={newJob.close}
+					projectId={pid}
+					notebookId={nid}
+					notebookTitle={loaded.title}
+					unsaved={state.dirty}
+				/>
+			)}
 			{error && (
 				<p role="alert" className="border-b p-3 text-sm text-destructive">
 					{error}

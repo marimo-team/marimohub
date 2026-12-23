@@ -9,6 +9,7 @@ export function parseJobParameters(text: string): Record<string, string> {
 		if (!line.trim()) continue;
 		const match = PARAMETER_LINE.exec(line);
 		if (!match) throw new Error(`"${line}" is not key=value (keys: letters, digits, _ or -)`);
+		if (Object.hasOwn(parameters, match[1])) throw new Error(`Duplicate parameter "${match[1]}"`);
 		let value = match[2];
 		if (value.startsWith('"')) {
 			try {

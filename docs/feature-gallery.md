@@ -191,8 +191,8 @@ Give an app a short, memorable [link](./apps.md#authenticated-app-links). Recipi
 [Schedule a notebook job](./jobs.md), or run it on demand. Jobs keep a run history with rendered output and logs.
 
 <figure class="doc-screenshot doc-screenshot--narrow">
-  <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 UTC (new tab)">
-    <img src="/screenshots/job-schedule.png" alt="New job form with a weekday schedule at 09:00 UTC" width="670" height="334" loading="lazy" decoding="async" />
+  <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 in Berlin (new tab)">
+    <img src="/screenshots/job-schedule.png" alt="New job form with a weekday schedule at 09:00 in Berlin" width="670" height="908" loading="lazy" decoding="async" />
   </a>
 </figure>
 

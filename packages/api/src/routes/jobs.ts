@@ -46,6 +46,7 @@ import {
 	requestJobRunStop,
 } from '../jobs/operations';
 import { ProjectJobListQuery, listProjectJobs } from '../jobs/projectJobs';
+import schedulePreview from './jobSchedulePreview';
 import { runFollowView } from '../jobs/follow';
 import { idempotentCreate } from '../idempotency';
 import { appendAudit, describeError, logEvent } from '../log';
@@ -372,6 +373,8 @@ app.openapi(
 		return c.json({ success: true as const, data }, 200);
 	},
 );
+
+app.route('/', schedulePreview);
 
 app.openapi(listJobs, async (c) => {
 	const deps = c.get('deps');

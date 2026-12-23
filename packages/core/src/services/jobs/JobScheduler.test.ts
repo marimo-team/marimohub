@@ -348,6 +348,29 @@ describe('JobScheduler', () => {
 		},
 	);
 
+	it.each([
+		{ cron: '0 8 * * *', timezone: '+02:00', nextDay: 1 },
+		{ cron: 'Wed Sep 2 2026 06:00', timezone: 'UTC', nextDay: 0 },
+	])(
+		'preserves and fires a saved $cron in $timezone after a rename',
+		async ({ nextDay, ...schedule }) => {
+			const job = await createJob();
+			const key = paths.project(pid).notebook(nid).job(job.id).head;
+			await env.bucket.put(key, JSON.stringify({ ...job, schedule }));
+			const renamed = await env.jobs.updateJob(pid, nid, job.id, { name: 'Renamed' }, ACTOR);
+			expect(renamed.schedule).toEqual(schedule);
+			const clock = scheduler(fakeRunner(env, 'succeed', () => now));
+			expect(await clock.tick()).toMatchObject({ fired: 1, errors: 0 });
+			expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
+				{ scheduled_for: '2026-09-02T06:00:00.000Z' },
+			]);
+			await settle(clock);
+			now += DAY;
+			expect((await clock.tick()).fired).toBe(nextDay);
+			await settle(clock);
+		},
+	);
+
 	it('evaluates snapshot schedules in their configured timezone', async () => {
 		const due = await createJob({
 			schedule: { cron: '0 23 * * *', timezone: 'America/Los_Angeles' },
@@ -387,6 +410,37 @@ describe('JobScheduler', () => {
 		expect(await clock.tick()).toMatchObject({ fired: 0, repaired: 0, skipped: 0, errors: 0 });
 		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
 			{ scheduled_for: occurrence },
+		]);
+	});
+
+	it.each([
+		{ cron: '30 1 * * *', start: '2026-04-04T14:29Z', minutes: [1] },
+		{ cron: '25,40 2 * * *', start: '2026-10-03T15:29Z', minutes: [11, 26] },
+	])('dispatches $cron once per due instant in Lord Howe', async ({ cron, start, minutes }) => {
+		await createJob({ schedule: { cron, timezone: 'Australia/Lord_Howe' } });
+		const runner = fakeRunner(env, 'succeed', () => now);
+		const clock = scheduler(runner);
+		for (let minute = 0; minute <= 45; minute += 5) {
+			now = Date.parse(start) + minute * MINUTE;
+			expect(await clock.tick()).toMatchObject({ errors: 0 });
+			await settle(clock);
+		}
+		expect(runner.executed.map((run) => run.scheduled_for)).toEqual(
+			minutes.map((m) => new Date(Date.parse(start) + m * MINUTE).toISOString()),
+		);
+	});
+
+	it('fires a shifted spring occurrence with the normal ten-minute catch-up window', async () => {
+		const job = await createJob({ schedule: { cron: '30 2 * * *', timezone: 'Europe/Berlin' } });
+		const clock = scheduler(fakeRunner(env), { config: NO_DISPATCH_CONFIG });
+		now = Date.parse('2026-03-29T01:29Z');
+		expect(await clock.tick()).toMatchObject({ fired: 0, errors: 0 });
+		now += 5 * MINUTE;
+		expect(await clock.tick()).toMatchObject({ fired: 1, errors: 0 });
+		now += 5 * MINUTE;
+		expect(await clock.tick()).toMatchObject({ fired: 0, errors: 0 });
+		expect(await env.jobRuns.listRuns(pid, nid, job.id)).toMatchObject([
+			{ scheduled_for: '2026-03-29T01:30:00.000Z' },
 		]);
 	});
 

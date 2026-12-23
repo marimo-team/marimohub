@@ -189,6 +189,8 @@ function makeFetch(world: World = {}) {
 			if (target) target.status = 'cancelled';
 			return jsonOk(target);
 		}
+		if (url.endsWith('/preview-schedule'))
+			return jsonOk({ evaluated_at: '2026-01-01T00:00:00Z', occurrences: [] });
 		if (method === 'POST' && url.endsWith('/jobs')) {
 			const body = init?.body ? (JSON.parse(String(init.body)) as Partial<Job>) : {};
 			const created = job({ id: 'job-2', ...body });
@@ -511,7 +513,7 @@ describe('JobsPage', () => {
 		await user.click(screen.getByRole('button', { name: /New job/ }));
 		const dialog = await screen.findByRole('dialog');
 		await user.type(within(dialog).getByLabelText('Name'), 'Weekly report');
-		await user.click(within(dialog).getByRole('switch', { name: /Manual runs only/ }));
+		await user.selectOptions(within(dialog).getByLabelText('Schedule'), 'custom');
 		const cron = within(dialog).getByLabelText(/Cron/);
 		await user.clear(cron);
 		await user.type(cron, '0 9 * * mon');
@@ -546,6 +548,7 @@ describe('JobsPage', () => {
 		await user.click(await screen.findByRole('button', { name: /Edit/ }));
 		const dialog = await screen.findByRole('dialog');
 		await user.clear(within(dialog).getByLabelText('Parameters'));
+		await user.click(within(dialog).getByText('Retries, timeout and overlap'));
 		const retries = within(dialog).getByLabelText('Retries on failure');
 		await user.clear(retries);
 		await user.type(retries, '0');
@@ -556,8 +559,8 @@ describe('JobsPage', () => {
 			expect(patch?.body).toMatchObject({
 				parameters: null,
 				retry: null,
-				schedule: { cron: '0 6 * * *' },
 			});
+			expect(patch?.body).not.toHaveProperty('schedule');
 		});
 	});
 

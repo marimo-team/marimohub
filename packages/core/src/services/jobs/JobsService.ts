@@ -39,7 +39,7 @@ import { nextIsoTimestamp } from '../../utcDate';
 import { mutateObject, mutateObjectWithOutcome, putIfAbsent } from '../catalog/cas';
 import { listAllKeys } from '../catalog/storage';
 import type { CatalogService } from '../catalog/CatalogService';
-import { isValidTimeZone, nextOccurrence, parseCron } from './cron';
+import { nextOccurrence, parseStoredCron, validateJobSchedule } from './cron';
 
 export interface CreateJobInput {
 	name: string;
@@ -87,16 +87,6 @@ export interface IndexedJob {
 	entry: SnapshotJobEntry;
 }
 
-export function validateJobSchedule(schedule: JobSchedule) {
-	const cron = parseCron(schedule.cron);
-	if (!isValidTimeZone(schedule.timezone)) {
-		throw new ValidationError(
-			`Unknown time zone "${schedule.timezone}"; use an IANA name such as UTC or Europe/Berlin`,
-		);
-	}
-	return cron;
-}
-
 function validateTimeout(timeoutSeconds: number | undefined, limits: JobLimits): void {
 	if (
 		timeoutSeconds !== undefined &&
@@ -122,7 +112,7 @@ export function jobIndexEntry(job: JobDefinition): SnapshotJobEntry {
 export function nextScheduledAt(job: Pick<JobDefinition, 'enabled' | 'schedule'>, now: number) {
 	if (!job.enabled || !job.schedule) return;
 	try {
-		const next = nextOccurrence(validateJobSchedule(job.schedule), job.schedule.timezone, now);
+		const next = nextOccurrence(parseStoredCron(job.schedule.cron), job.schedule.timezone, now);
 		return next === null ? undefined : new Date(next).toISOString();
 	} catch {
 		return;

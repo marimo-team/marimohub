@@ -3638,6 +3638,58 @@
 			"accepts_idempotency_key": false
 		},
 		{
+			"id": "jobs.previewSchedule",
+			"command": ["jobs", "previewSchedule"],
+			"method": "POST",
+			"path": "/api/v1/projects/{pid}/notebooks/{nid}/jobs/preview-schedule",
+			"summary": "Preview the next five occurrences of a notebook schedule",
+			"description": "Returns UTC instants strictly after the server evaluation time. Does not save a job or predict queue admission, overlap handling or catch-up.",
+			"parameters": [
+				{
+					"name": "nid",
+					"cli_name": "nid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				},
+				{
+					"name": "pid",
+					"cli_name": "pid",
+					"in": "path",
+					"required": true,
+					"value_type": "string",
+					"repeatable": false
+				}
+			],
+			"body": {
+				"required": true,
+				"properties": [
+					{
+						"name": "cron",
+						"cli_name": "cron",
+						"required": true,
+						"description": "Five-field cron expression (minute hour day-of-month month day-of-week).",
+						"value_type": "string",
+						"repeatable": false
+					},
+					{
+						"name": "timezone",
+						"cli_name": "timezone",
+						"required": true,
+						"description": "IANA time zone the cron fields are evaluated in.",
+						"value_type": "string",
+						"repeatable": false
+					}
+				]
+			},
+			"destructive": false,
+			"paginated": false,
+			"response_kind": "json",
+			"accepts_if_match": false,
+			"accepts_idempotency_key": false
+		},
+		{
 			"id": "jobs.runs.cancel",
 			"command": ["jobs", "runs", "cancel"],
 			"method": "POST",

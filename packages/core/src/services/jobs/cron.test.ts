@@ -8,25 +8,110 @@ import {
 	occurrenceKeyToInstant,
 	parseCron,
 	previousOccurrence,
+	previewJobSchedule,
 } from './cron';
 
 const at = (iso: string) => Date.parse(iso);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-/** The first `count` occurrences after `after`, as ISO strings. */
-function occurrences(expression: string, timeZone: string, after: string, count: number): string[] {
-	const schedule = parseCron(expression);
-	const out: string[] = [];
-	let cursor = at(after);
-	for (let i = 0; i < count; i++) {
-		const next = nextOccurrence(schedule, timeZone, cursor);
-		if (next === null) break;
-		out.push(new Date(next).toISOString());
-		cursor = next;
-	}
-	return out;
+function occurrences(cron: string, timezone: string, after: string, count: number): string[] {
+	return previewJobSchedule({ cron, timezone }, at(after)).occurrences.slice(0, count);
 }
+
+describe('previewJobSchedule', () => {
+	it.each([
+		['30 2 * * *', 'Europe/Berlin', '2026-03-28T23:00Z', '2026-03-29T01:30Z'],
+		['30 2 * * *', 'Europe/Berlin', '2026-10-24T23:00Z', '2026-10-25T00:30Z'],
+		['0 0 31 * *', 'UTC', '2026-04-01T00:00Z', '2026-05-31T00:00Z'],
+	])('matches scheduler for %s in %s after %s', (cron, timezone, start, first) => {
+		const preview = previewJobSchedule({ cron, timezone }, at(start));
+		expect(preview.occurrences).toHaveLength(5);
+		expect(at(preview.occurrences[0])).toBe(at(first));
+		for (const timestamp of preview.occurrences) {
+			expect(previousOccurrence(parseCron(cron), timezone, at(timestamp), 3 * HOUR)).toBe(
+				at(timestamp),
+			);
+		}
+	});
+
+	it.each([
+		['Europe/Berlin', '30 2 * * *', '2026-03-29T01:30Z'],
+		['America/New_York', '30 2 * * *', '2026-03-08T07:30Z'],
+		['Europe/London', '30 1 * * *', '2026-03-29T01:30Z'],
+		['Australia/Lord_Howe', '15 2 * * *', '2026-10-03T15:45Z'],
+	])('keeps shifted times in short windows after the jump in %s', (timezone, cron, iso) => {
+		const instant = at(iso);
+		const window = 10 * 60_000;
+		const schedule = parseCron(cron);
+		expect(nextOccurrence(schedule, timezone, instant - window)).toBe(instant);
+		expect(previousOccurrence(schedule, timezone, instant, window)).toBe(instant);
+		expect(previousOccurrence(schedule, timezone, instant + window, window)).toBe(instant);
+		expect(previousOccurrence(schedule, timezone, instant + window + 1, window)).toBeNull();
+		expect(previewJobSchedule({ cron, timezone }, instant).occurrences[0]).not.toBe(
+			new Date(instant).toISOString(),
+		);
+	});
+
+	it('merges shifted occurrences with real times only inside the gap', () => {
+		const timezone = 'Europe/Berlin';
+		expect(occurrences('*/15 2,3 * * *', timezone, '2026-03-29T01:14:59Z', 5)).toEqual([
+			'2026-03-29T01:15:00.000Z',
+			'2026-03-29T01:30:00.000Z',
+			'2026-03-29T01:45:00.000Z',
+			'2026-03-30T00:00:00.000Z',
+			'2026-03-30T00:15:00.000Z',
+		]);
+		expect(occurrences('15 3 * * *', timezone, '2026-03-29T01:16Z', 1)).toEqual([
+			'2026-03-30T01:15:00.000Z',
+		]);
+	});
+
+	it('does not replay earlier UTC instants inside the second fall-back hour', () => {
+		const now = at('2026-10-25T01:10Z');
+		const timezone = 'Europe/Berlin';
+		const cron = '30 2 * * *';
+		expect(previewJobSchedule({ cron, timezone }, now).occurrences[0]).toBe(
+			'2026-10-26T01:30:00.000Z',
+		);
+		expect(previousOccurrence(parseCron(cron), timezone, now, 5 * 60_000)).toBeNull();
+		expect(nextOccurrence(parseCron('* * * * *'), timezone, now)).toBe(at('2026-10-25T02:00Z'));
+	});
+
+	it.each([
+		['30 1 * * *', '2026-04-04T14:29Z', ['2026-04-04T14:30Z', '2026-04-05T15:00Z']],
+		['* * * * *', '2026-04-04T14:59Z', ['2026-04-04T15:30Z', '2026-04-04T15:31Z']],
+		['* * * * *', '2026-04-04T15:02Z', ['2026-04-04T15:30Z', '2026-04-04T15:31Z']],
+		['25,40 2 * * *', '2026-10-03T15:29Z', ['2026-10-03T15:40Z', '2026-10-03T15:55Z']],
+		['25,40 2 * * *', '2026-10-03T15:30Z', ['2026-10-03T15:40Z', '2026-10-03T15:55Z']],
+		['0,30 2 * * *', '2026-10-03T15:29Z', ['2026-10-03T15:30Z', '2026-10-04T15:00Z']],
+		['0,25,30,40 2 * * *', '2026-10-03T15:40Z', ['2026-10-03T15:55Z', '2026-10-04T15:00Z']],
+	] as const)('orders %s across the Lord Howe transition after %s', (cron, start, expected) => {
+		const timezone = 'Australia/Lord_Howe';
+		expect(occurrences(cron, timezone, start, expected.length).map(at)).toEqual(expected.map(at));
+		for (const instant of expected.map(at)) {
+			expect(previousOccurrence(parseCron(cron), timezone, instant, 10 * 60_000)).toBe(instant);
+		}
+	});
+
+	it('shows every minute even when a Workers tick only considers the latest', () => {
+		const start = at('2026-09-02T06:00Z');
+		const cron = '* * * * *';
+		const preview = previewJobSchedule({ cron, timezone: 'UTC' }, start);
+		expect(preview.occurrences.map(at)).toEqual([1, 2, 3, 4, 5].map((i) => start + i * 60000));
+		expect(previousOccurrence(parseCron(cron), 'UTC', start + 300000, 300000)).toBe(
+			at(preview.occurrences[4]),
+		);
+	});
+
+	it('distinguishes an impossible date from an invalid zone', () => {
+		const cron = '0 0 31 2 *';
+		expect(previewJobSchedule({ cron, timezone: 'UTC' }, 0).occurrences).toEqual([]);
+		expect(() => previewJobSchedule({ cron, timezone: 'Mars/Olympus' }, 0)).toThrow(
+			ValidationError,
+		);
+	});
+});
 
 describe('parseCron', () => {
 	it('normalizes whitespace and keeps the five fields', () => {
@@ -65,6 +150,7 @@ describe('parseCron', () => {
 	it.each([
 		['* * * *', 'expected 5 fields'],
 		['0 0 0 * * *', 'expected 5 fields'],
+		['Jan 1 2030 12:34 GMT', 'one-time'],
 		['@daily', 'expected 5 fields'],
 		['60 * * * *', 'minute'],
 		['* 24 * * *', 'hour'],
@@ -87,6 +173,9 @@ describe('isValidTimeZone', () => {
 	it('accepts IANA names and rejects garbage or padding', () => {
 		expect(isValidTimeZone('UTC')).toBe(true);
 		expect(isValidTimeZone('Europe/Berlin')).toBe(true);
+		expect(isValidTimeZone('Etc/GMT+1')).toBe(true);
+		expect(isValidTimeZone('+02:00')).toBe(false);
+		expect(isValidTimeZone('-0400')).toBe(false);
 		expect(isValidTimeZone('Mars/Olympus_Mons')).toBe(false);
 		expect(isValidTimeZone(' UTC')).toBe(false);
 		expect(isValidTimeZone('')).toBe(false);
