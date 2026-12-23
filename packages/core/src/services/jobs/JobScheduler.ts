@@ -296,14 +296,8 @@ export class JobScheduler {
 				try {
 					if (
 						now - Date.parse(marker.created_at) > DANGLING_GRACE_MS &&
-						!(await this.deps.runs.runExists(
-							marker.project_id,
-							marker.notebook_id,
-							marker.job_id,
-							marker.run_id,
-						))
+						(await this.deps.runs.pruneDanglingMarker(marker))
 					) {
-						await this.deps.runs.pruneDanglingMarker(marker);
 						result.markersPruned++;
 					}
 				} catch (err) {
