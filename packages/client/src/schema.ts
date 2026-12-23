@@ -2252,7 +2252,7 @@ export interface paths {
 		};
 		/**
 		 * Rendered notebook output of a run
-		 * @description Serves the HTML the run exported, raw. 404 with code `NO_RUN_OUTPUT` when the run captured none (still running, cancelled, or failed before exporting).
+		 * @description Returns rendered HTML. The full export requires both source and log access. Returns 404 with code `NO_RUN_OUTPUT` if output is missing or cannot be safely rendered.
 		 */
 		get: operations['jobs.runs.html'];
 		put?: never;

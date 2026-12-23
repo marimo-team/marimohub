@@ -10,9 +10,16 @@ import type {
 	UserId,
 	ViewerMode,
 } from '@marimo-hub/core';
-import { ACTOR, makeFakeSandbox, uid } from '@marimo-hub/core/testing';
+import {
+	ACTOR,
+	localResourceSecurity,
+	makeFakeSandbox,
+	makeSubjectContext,
+	uid,
+} from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { DEFAULT_JOBS_CONFIG } from '../context';
+import type { ApiDeps } from '../context';
 import { createInitializedBucket, createTestApi, expectError, expectOk } from '../testing';
 import { RUN_FOLLOW_PATH } from './follow';
 
@@ -144,8 +151,9 @@ describe('following a live run', () => {
 	};
 	const body = (response: Response) => response.text();
 
-	const followPath = (run: JobRun) =>
-		`/projects/${pid}/notebooks/${nid}/jobs/${jid}/runs/${run.run_id}/follow`;
+	const runPath = (run: JobRun) =>
+		`/projects/${pid}/notebooks/${nid}/jobs/${jid}/runs/${run.run_id}`;
+	const followPath = (run: JobRun) => `${runPath(run)}/follow`;
 
 	async function view(run: JobRun, who = api(), headers?: Record<string, string>) {
 		const response = await who.request('POST', followPath(run), undefined, headers);
@@ -459,14 +467,9 @@ describe('following a live run', () => {
 		const run = await liveRun();
 		const who = api();
 
-		expect(
-			(
-				await expectOk(
-					await who.request('GET', followPath(run).replace('/follow', '')),
-					'jobs.runs.get',
-				)
-			).live,
-		).toBe(true);
+		expect((await expectOk(await who.request('GET', runPath(run)), 'jobs.runs.get')).live).toBe(
+			true,
+		);
 		const { html, expires_at, token } = await view(run, who);
 
 		expect(html).toContain('"url": "https://hub.example/api/run-follow/v1"');
@@ -601,12 +604,11 @@ describe('following a live run', () => {
 		expect(cursors).toEqual([]);
 	});
 
-	async function appFollower() {
-		const user = uid('app-user');
-		await services.projects.addMember(pid, { user_id: user }, 'app-user', ACTOR);
-		const run = await liveRun(true, { triggeredBy: user });
-		const who = api(user);
-		return { user, run, who, ...(await view(run, who)) };
+	async function consumerView(role: 'viewer' | 'app-user') {
+		if (role === 'app-user') await services.projects.updateMemberRole(pid, VIEWER, role, ACTOR);
+		const run = await liveRun(true, { triggeredBy: VIEWER });
+		const who = api(VIEWER);
+		return { run, who, ...(await view(run, who)) };
 	}
 
 	function completedExecution(outcome: Record<string, unknown>, marker = 'private') {
@@ -634,7 +636,7 @@ describe('following a live run', () => {
 	}
 
 	it('keeps source out of the app user’s shell, snapshot and resumed stream', async () => {
-		const { run, who, html, token } = await appFollower();
+		const { run, who, html, token } = await consumerView('app-user');
 		await expectError(await who.request('GET', `/projects/${pid}/notebooks/${nid}/content`), 404);
 		expect(html).not.toContain('private-shell');
 		expect(html).toContain('"showAppCode":false');
@@ -696,53 +698,133 @@ describe('following a live run', () => {
 		expect(cursors).toEqual(['', 'e:2', 'e:1', 'e:2']);
 	});
 
-	it('preserves an output-only token’s limits after a promotion and hides failure details', async () => {
-		const { user, run, who, token } = await appFollower();
-		await services.projects.updateMemberRole(pid, user, 'editor', ACTOR);
-		const failure = {
-			kind: 'failed',
-			error: { message: 'private-error', traceback: { data: 'private-trace' } },
-		};
-		const skipped = { kind: 'skipped', message: 'private-reason' };
-		batches = [
-			events(
-				completedExecution(failure),
-				completedExecution(skipped),
-				{ event: 'output.removed', data: '{"id":"out","code":"private-code"}' },
-				{
-					event: 'output',
-					data: '{"output":{"id":"out","execution_id":"exec","media":{"mimetype":"text/plain","data":"visible"}}}',
-				},
-				{ event: 'ready', id: 'e:2', data: '{}' },
-			),
-			'{"gone":true}',
-		];
-		const response = await stream(who.app, token, { 'Last-Event-ID': 'e:1' });
-		await services.jobRuns.transition(run, 'fail');
-		expect(response.status).toBe(200);
-		const text = await response.text();
-		expect(text).not.toContain('private');
-		expect(text).toContain('Cell failed');
-		expect(text).toContain('Cell skipped');
-		expect(text).toContain('event: output.removed');
-		expect(text).toContain('visible');
-	});
+	const failure = {
+		kind: 'failed',
+		error: { message: 'private-error', traceback: { data: 'private-trace' } },
+	};
 
-	it('ends a source-bearing stream on loss of source access even for the triggerer', async () => {
-		vi.useFakeTimers({ toFake: ['Date'] });
-		const run = await liveRun(true, { triggeredBy: VIEWER });
-		const who = api(VIEWER);
-		const { token, html } = await view(run, who);
-		expect(html).toContain('private-shell');
-		exec = async () => {
-			await services.projects.updateMemberRole(pid, VIEWER, 'app-user', ACTOR);
-			vi.setSystemTime(Date.now() + 10_000);
-			return { success: true, stdout: events({ event: 'cell', data: 'private-cell' }), stderr: '' };
-		};
-		expect(await (await stream(who.app, token)).text()).toBe('');
-		expect((await stream(who.app, token)).status).toBe(404);
-		expect((await view(run, who)).html).not.toContain('private-shell');
-	});
+	it.each([
+		['viewer', false],
+		['viewer', true],
+		['app-user', true],
+	] as const)(
+		'filters failure details on a %s’s own stream (promoted after issuance: %s)',
+		async (role, promote) => {
+			const { run, who, token, html } = await consumerView(role);
+			await expectError(await who.request('GET', `${runPath(run)}/logs`), 403);
+			if (promote) await services.projects.updateMemberRole(pid, VIEWER, 'editor', ACTOR);
+			const skipped = { kind: 'skipped', message: 'private-reason' };
+			batches = [
+				events(
+					completedExecution(failure),
+					completedExecution(skipped),
+					{ event: 'console', data: 'private-console' },
+					{ event: 'output.removed', data: '{"id":"out","code":"private-code"}' },
+					{
+						event: 'output',
+						data: '{"output":{"id":"out","execution_id":"exec","media":{"mimetype":"text/plain","data":"visible"}}}',
+					},
+					{ event: 'ready', id: 'e:2', data: '{}' },
+				),
+				'{"gone":true}',
+			];
+			const response = await stream(who.app, token, { 'Last-Event-ID': 'e:1' });
+			await services.jobRuns.transition(run, 'fail');
+			expect(response.status).toBe(200);
+			const text = await response.text();
+			expect(text).not.toContain('private');
+			expect(text).toContain('Cell failed');
+			expect(text).toContain('Cell skipped');
+			expect(text).toContain('event: output.removed');
+			expect(text).toContain('visible');
+			expect(html).not.toContain('private-shell');
+		},
+	);
+
+	it.each(['viewer', 'app-user'] as const)(
+		'ends unfiltered access on demotion to %s even for the triggerer',
+		async (role) => {
+			vi.useFakeTimers({ toFake: ['Date'] });
+			const run = await liveRun(true, { triggeredBy: EDITOR });
+			const who = api(EDITOR);
+			const { token, html } = await view(run, who);
+			expect(html).toContain('private-shell');
+			exec = async () => {
+				await services.projects.updateMemberRole(pid, EDITOR, role, ACTOR);
+				vi.setSystemTime(Date.now() + 10_000);
+				return { success: true, stdout: events(completedExecution(failure)), stderr: '' };
+			};
+			expect(await (await stream(who.app, token)).text()).toBe('');
+			expect((await stream(who.app, token)).status).toBe(404);
+			expect((await view(run, who)).html).not.toContain('private-shell');
+		},
+	);
+
+	function patApi(resourceSecurity?: ApiDeps['resourceSecurity']) {
+		return createTestApi({
+			bucket,
+			deps: {
+				...api().deps,
+				resourceSecurity,
+				authenticator: composeAuthenticators(services.tokens, { authenticate: async () => null }),
+			},
+		});
+	}
+
+	it.each(['project.read', 'notebook.write'] as const)(
+		'rechecks %s on a labeled notebook for an editor PAT',
+		async (action) => {
+			const run = await liveRun();
+			const security = localResourceSecurity(['UNCLASSIFIED', 'SECRET'], makeSubjectContext());
+			const evaluate = security.constraints.evaluate.bind(security.constraints);
+			vi.spyOn(security.constraints, 'evaluate').mockImplementation(
+				async (context, requested, resource, signal) =>
+					requested === action && context?.classification !== 'SECRET'
+						? { satisfied: false, reason: 'constraint' }
+						: evaluate(context, requested, resource, signal),
+			);
+			await services.notebooks.setSecurityLabels(
+				pid,
+				nid,
+				{ classification: 'UNCLASSIFIED', compartments: [] },
+				ACTOR,
+			);
+			await api().request('GET', '/me');
+			const issued = await services.tokens.create(
+				{
+					name: 'follow',
+					grant: { projects: [pid], actions: ['app.read', 'project.read', 'notebook.write'] },
+				},
+				ACTOR,
+			);
+			const who = patApi(security);
+			const headers = { Authorization: `Bearer ${issued.token}` };
+			const full = await view(run, who, headers);
+			expect(full.html).toContain('private-shell');
+			const failedBatch = () => [events(completedExecution(failure)), '{"error":true}'];
+			batches = failedBatch();
+			expect(await (await stream(who.app, full.token)).text()).toContain('private-trace');
+
+			vi.spyOn(who.deps.services.jobRuns, 'readHtml').mockImplementationOnce(async () => {
+				vi.spyOn(security.subjectContext!, 'resolve').mockResolvedValue(
+					makeSubjectContext({ classification: 'UNCLASSIFIED' }),
+				);
+				return '<html>private-export</html>';
+			});
+			await expectError(
+				await who.request('GET', `${runPath(run)}/html`, undefined, headers),
+				404,
+				'NO_RUN_OUTPUT',
+			);
+			expect((await stream(who.app, full.token)).status).toBe(404);
+			const limited = await view(run, who, headers);
+			expect(limited.html).not.toContain('private-shell');
+			batches = failedBatch();
+			const text = await (await stream(who.app, limited.token)).text();
+			expect(text).not.toContain('private');
+			expect(text).toContain('Cell failed');
+		},
+	);
 
 	it.each(['expiry', 'revocation'])('ends new and open streams on PAT %s', async (reason) => {
 		vi.useFakeTimers({ toFake: ['Date'] });
@@ -751,14 +833,7 @@ describe('following a live run', () => {
 		const deadline = Date.parse(issued.record.expires_at!);
 		vi.setSystemTime(deadline - 30_000);
 		const run = await liveRun();
-		const who = api();
-		const pat = createTestApi({
-			bucket,
-			deps: {
-				...who.deps,
-				authenticator: composeAuthenticators(services.tokens, { authenticate: async () => null }),
-			},
-		});
+		const pat = patApi();
 		const { token, expires_at } = await view(run, pat, { Authorization: `Bearer ${issued.token}` });
 		expect(expires_at).toBe(issued.record.expires_at);
 		exec = async () => {
@@ -853,18 +928,18 @@ describe('following a live run', () => {
 		it.each(['revocation', 'demotion', 'completion'] as const)(
 			'withholds the follow shell after %s during a read',
 			async (reason) => {
-				const run = await liveRun(true, { triggeredBy: VIEWER });
-				const issued = await services.tokens.create({ name: 'view' }, VIEWER);
+				const run = await liveRun(true, { triggeredBy: EDITOR });
+				const issued = await services.tokens.create({ name: 'view' }, EDITOR);
 				const { instance } = makeFakeSandbox();
 				instance.readFile = async () => {
-					if (reason === 'revocation') await services.tokens.revoke(VIEWER, issued.record.id);
+					if (reason === 'revocation') await services.tokens.revoke(EDITOR, issued.record.id);
 					if (reason === 'demotion')
-						await services.projects.updateMemberRole(pid, VIEWER, 'app-user', ACTOR);
+						await services.projects.updateMemberRole(pid, EDITOR, 'viewer', ACTOR);
 					if (reason === 'completion') await services.jobRuns.transition(run, 'succeed');
 					return { success: true, content: SHELL };
 				};
 				compute = { ...compute, connectExisting: () => instance };
-				const who = api(VIEWER, true, { kind: 'personal-access-token', id: issued.record.id });
+				const who = api(EDITOR, true, { kind: 'personal-access-token', id: issued.record.id });
 				const response = await who.request('POST', followPath(run));
 				expect(response.status).toBe(reason === 'completion' ? 409 : 404);
 				expect(await response.text()).not.toContain('private-shell');

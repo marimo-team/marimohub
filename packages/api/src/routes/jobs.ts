@@ -39,13 +39,12 @@ import {
 	resolveJobAccess,
 	jobProjection,
 	getJobCapabilities,
-	canReadRunSource,
 	loadAuthorizedJob,
 	authorizeJobNotebook,
 	listNotebookJobs,
 	loadJobRun,
-	loadReadableRun,
-	recheckReadableRun,
+	loadRunView,
+	recheckRunView,
 	createNotebookJob,
 	updateNotebookJob,
 	triggerJobRun,
@@ -278,7 +277,7 @@ const getRunHtml = createRoute({
 	tags: ['Jobs'],
 	summary: 'Rendered notebook output of a run',
 	description:
-		'Serves the HTML the run exported, raw. 404 with code `NO_RUN_OUTPUT` when the run captured none (still running, cancelled, or failed before exporting).',
+		'Returns rendered HTML. The full export requires both source and log access. Returns 404 with code `NO_RUN_OUTPUT` if output is missing or cannot be safely rendered.',
 	request: { params: RunIdParam },
 	responses: {
 		200: {
@@ -652,11 +651,11 @@ app.openapi(getRunHtml, async (c) => {
 	const deps = c.get('deps');
 	const { pid, nid, jid, rid } = c.req.valid('param');
 	const user = c.get('user');
-	const { run } = await loadReadableRun(deps, user, pid, nid, jid, rid);
+	const { run, unfiltered } = await loadRunView(deps, user, pid, nid, jid, rid);
 	let html = await deps.services.jobRuns.readHtml(run);
 	if (html !== null) {
-		const { target } = await recheckReadableRun(deps, user, pid, nid, jid, rid);
-		if (!(await canReadRunSource(deps, target))) html = renderedRunHtml(html);
+		const current = await recheckRunView(deps, user, pid, nid, jid, rid);
+		if (!unfiltered || !current.unfiltered) html = renderedRunHtml(html);
 	}
 	if (html === null) return fail(c, 'NO_RUN_OUTPUT', 'This run captured no output', 404);
 	rawOutputHeaders(c, run);
@@ -669,8 +668,8 @@ app.openapi(getRunHtml, async (c) => {
 app.openapi(followRun, async (c) => {
 	const deps = c.get('deps');
 	const { pid, nid, jid, rid } = c.req.valid('param');
-	const { target, run } = await loadReadableRun(deps, c.get('user'), pid, nid, jid, rid);
-	const view = await runFollowView(deps, target, run, c.req.raw);
+	const access = await loadRunView(deps, c.get('user'), pid, nid, jid, rid);
+	const view = await runFollowView(deps, access, c.req.raw);
 	if (!view) throw new RunNotFollowableError();
 	return c.json({ success: true, data: view }, 200);
 });

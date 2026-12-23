@@ -1137,13 +1137,30 @@ describe('Job routes', () => {
 		expect((await read()).status).toBe('cancelled');
 	});
 
-	it.each(['ordinary', 'live'])(
-		'serves only rendered %s exports to output-only consumers',
-		async (kind) => {
-			const actor = uid('app-user');
-			await services.projects.addMember(pid, { user_id: actor }, 'app-user', ACTOR);
+	const outputConsumers = {
+		'app-user': async () => {
+			const user = uid('app-user');
+			await services.projects.addMember(pid, { user_id: user }, 'app-user', ACTOR);
+			return as(user);
+		},
+		viewer: () => as(VIEWER),
+		'app token': () => withPat(['app.read', 'job.trigger']),
+		'source without logs': () => withPat(['project.read', 'job.trigger']),
+		'logs without source': () => withPat(['app.read', 'notebook.write']),
+	};
+
+	it.each([
+		['ordinary', 'app-user', 'succeed'],
+		['live', 'app token', 'succeed'],
+		['ordinary', 'viewer', 'fail'],
+		['live', 'viewer', 'fail'],
+		['ordinary', 'source without logs', 'fail'],
+		['live', 'logs without source', 'fail'],
+	] as const)(
+		'preserves rendered results without diagnostics in %s exports for %s',
+		async (kind, caller, outcome) => {
 			const job = await createJob({ name: 'report', consumer_execution: true });
-			const consumer = kind === 'ordinary' ? as(actor) : await withPat(['app.read', 'job.trigger']);
+			const consumer = await outputConsumers[caller]();
 			const url = `${base()}/${job.id}/runs`;
 			const queued = await expectOk(await consumer('POST', url), 'jobs.runs.trigger', 201);
 			const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
@@ -1180,7 +1197,7 @@ describe('Job routes', () => {
 				},
 			)})})</script><marimo-code hidden>${hidden}-encoded</marimo-code>`;
 			const output = await services.jobRuns.putOutputs(running.run, { html });
-			await services.jobRuns.transition(running.run, 'succeed', () => ({ output }));
+			await services.jobRuns.transition(running.run, outcome, () => ({ output }));
 			const path = `${url}/${queued.run_id}/html`;
 			const response = await consumer('GET', path);
 			expect(response.status).toBe(200);
@@ -1195,19 +1212,26 @@ describe('Job routes', () => {
 		},
 	);
 
-	it('rechecks source permission after reading a stored export', async () => {
-		const job = await createJob({ name: 'report', consumer_execution: true });
-		const url = `${base()}/${job.id}/runs`;
-		const who = createTestApi({ bucket, userId: VIEWER });
-		const run = await expectOk(await who.request('POST', url), 'jobs.runs.trigger', 201);
-		vi.spyOn(who.deps.services.jobRuns, 'readHtml').mockImplementationOnce(async () => {
-			await services.projects.updateMemberRole(pid, VIEWER, 'app-user', ACTOR);
-			return '<html>private-export</html>';
-		});
-		const response = await who.request('GET', `${url}/${run.run_id}/html`);
-		expect(response.status).toBe(404);
-		expect(await response.text()).not.toContain('private-export');
-	});
+	it.each([
+		[EDITOR, 'viewer'],
+		[EDITOR, 'app-user'],
+		[VIEWER, 'editor'],
+	] as const)(
+		'withholds raw exports when %s changes to %s during the read',
+		async (userId, role) => {
+			const job = await createJob({ name: 'report', consumer_execution: true });
+			const url = `${base()}/${job.id}/runs`;
+			const who = createTestApi({ bucket, userId });
+			const run = await expectOk(await who.request('POST', url), 'jobs.runs.trigger', 201);
+			vi.spyOn(who.deps.services.jobRuns, 'readHtml').mockImplementationOnce(async () => {
+				await services.projects.updateMemberRole(pid, userId, role, ACTOR);
+				return '<html>private-export</html>';
+			});
+			const response = await who.request('GET', `${url}/${run.run_id}/html`);
+			expect(response.status).toBe(404);
+			expect(await response.text()).not.toContain('private-export');
+		},
+	);
 
 	it('serves run output raw and logs to editors, enveloped 404 when absent', async () => {
 		const job = await createJob();
