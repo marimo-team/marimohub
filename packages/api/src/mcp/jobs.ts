@@ -24,7 +24,7 @@ import type { AuthorizedNotebook, JobAction, JobNotebookAction } from '../jobs/o
 import {
 	JobResponseSchema,
 	CreateJobBody,
-	JobScheduleShape,
+	JobScheduleSchema,
 	TriggerRunBody,
 } from '../jobs/schemas';
 import { IdempotencyKeyHeader } from '../shared';
@@ -182,7 +182,7 @@ export function registerJobTools(
 		'Change or clear a job’s cron schedule, or pause/resume it with enabled. Omitted fields stay unchanged; schedule=null makes it manual-only. Requires the job’s updated_at from list_jobs, get_notebook, or a previous mutation.',
 		JobSelector.extend({
 			expected_updated_at: utcTimestamp(),
-			schedule: JobScheduleShape.nullable().optional(),
+			schedule: JobScheduleSchema.nullable().optional(),
 			enabled: z.boolean().optional(),
 		}).refine((input) => input.schedule !== undefined || input.enabled !== undefined, {
 			error: 'At least one of schedule or enabled is required.',

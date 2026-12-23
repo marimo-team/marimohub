@@ -24,7 +24,10 @@ it('shares typed job rules across reads and writes while triggers stay string-va
 	type Update = components['schemas']['JobUpdateBody'];
 	type Trigger = components['schemas']['JobRunTriggerBody'];
 	expectTypeOf<Create['parameter_schema']>().toEqualTypeOf<Job['parameter_schema']>();
-	expectTypeOf<Update['parameter_schema']>().toEqualTypeOf<Job['parameter_schema'] | null>();
+	type Clearable = 'schedule' | 'parameters' | 'parameter_schema' | 'retry' | 'notifications';
+	expectTypeOf<Pick<Update, Clearable>>().toEqualTypeOf<{
+		[K in Clearable]?: Create[K] | null;
+	}>();
 	expectTypeOf<{ parameters: { count: string; publish: string } }>().toExtend<Trigger>();
 	expectTypeOf<{ parameters: { count: number; publish: boolean } }>().not.toExtend<Trigger>();
 });

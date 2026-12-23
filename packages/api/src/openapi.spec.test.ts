@@ -187,11 +187,15 @@ describe('OpenAPI spec', () => {
 		expect(parameterNames('delete')).toContain('header:if-match');
 	});
 
-	it('requires unique notification events for job creation and updates', () => {
+	it('references the same job fields on create and allows PATCH to clear them', () => {
 		const schemas = (doc as { components: { schemas: Record<string, SchemaNode> } }).components
 			.schemas;
 		expect(property(schemas.JobNotifications, 'on').uniqueItems).toBe(true);
-		expect(property(property(schemas.JobUpdateBody, 'notifications'), 'on').uniqueItems).toBe(true);
+		for (const name of ['schedule', 'parameters', 'parameter_schema', 'retry', 'notifications']) {
+			const field = property(schemas.JobCreateBody, name);
+			expect(field).toHaveProperty('$ref');
+			expect(property(schemas.JobUpdateBody, name)).toEqual({ oneOf: [field, { type: 'null' }] });
+		}
 	});
 
 	it('publishes typed response vocabularies with an unknown fallback', () => {

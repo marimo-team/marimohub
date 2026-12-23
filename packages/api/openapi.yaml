@@ -5890,161 +5890,21 @@ components:
         enabled:
           type: boolean
         schedule:
-          type:
-            - object
-            - 'null'
-          properties:
-            cron:
-              type: string
-              minLength: 1
-              maxLength: 100
-              description: Five-field cron expression (minute hour day-of-month month
-                day-of-week).
-              example: 0 6 * * 1-5
-            timezone:
-              type: string
-              minLength: 1
-              maxLength: 64
-              description: IANA time zone the cron fields are evaluated in.
-              example: Europe/Berlin
-          required:
-            - cron
-            - timezone
+          oneOf:
+            - $ref: '#/components/schemas/JobSchedule'
+            - type: 'null'
         parameters:
-          type:
-            - object
-            - 'null'
-          additionalProperties:
-            type: string
-            maxLength: 4096
-          maxProperties: 32
-          propertyNames: *a4
+          oneOf:
+            - $ref: '#/components/schemas/JobParameters'
+            - type: 'null'
         parameter_schema:
-          type:
-            - object
-            - 'null'
-          properties:
-            fields:
-              type: object
-              additionalProperties:
-                oneOf:
-                  - type: object
-                    properties:
-                      label:
-                        type: string
-                        minLength: 1
-                        maxLength: 120
-                      help:
-                        type: string
-                        minLength: 1
-                        maxLength: 500
-                      required:
-                        type: boolean
-                      type:
-                        type: string
-                        enum:
-                          - string
-                    required:
-                      - type
-                    additionalProperties: false
-                  - type: object
-                    properties:
-                      label:
-                        type: string
-                        minLength: 1
-                        maxLength: 120
-                      help:
-                        type: string
-                        minLength: 1
-                        maxLength: 500
-                      required:
-                        type: boolean
-                      type:
-                        type: string
-                        enum:
-                          - boolean
-                    required:
-                      - type
-                    additionalProperties: false
-                  - type: object
-                    properties:
-                      label:
-                        type: string
-                        minLength: 1
-                        maxLength: 120
-                      help:
-                        type: string
-                        minLength: 1
-                        maxLength: 500
-                      required:
-                        type: boolean
-                      type:
-                        type: string
-                        enum:
-                          - choice
-                      choices:
-                        type: array
-                        items:
-                          type: string
-                          minLength: 1
-                          maxLength: 128
-                          pattern: ^[^\r\n]+$
-                        minItems: 1
-                        maxItems: 50
-                        uniqueItems: true
-                    required:
-                      - type
-                      - choices
-                    additionalProperties: false
-                  - type: object
-                    properties:
-                      label:
-                        type: string
-                        minLength: 1
-                        maxLength: 120
-                      help:
-                        type: string
-                        minLength: 1
-                        maxLength: 500
-                      required:
-                        type: boolean
-                      type:
-                        type: string
-                        enum:
-                          - number
-                      min:
-                        type: number
-                      max:
-                        type: number
-                    required:
-                      - type
-                    additionalProperties: false
-              maxProperties: 32
-              propertyNames: *a4
-            unknown_keys:
-              type: string
-              enum:
-                - allow
-                - reject
-          required:
-            - fields
-          additionalProperties: false
+          oneOf:
+            - $ref: '#/components/schemas/JobParameterSchema'
+            - type: 'null'
         retry:
-          type:
-            - object
-            - 'null'
-          properties:
-            max_retries:
-              type: integer
-              minimum: 0
-              maximum: 5
-            backoff_seconds:
-              type: integer
-              minimum: 0
-              maximum: 3600
-              default: 60
-          required:
-            - max_retries
+          oneOf:
+            - $ref: '#/components/schemas/JobRetryPolicy'
+            - type: 'null'
         timeout_seconds:
           type:
             - integer
@@ -6059,21 +5919,9 @@ components:
             - forbid
             - allow
         notifications:
-          type:
-            - object
-            - 'null'
-          properties:
-            on:
-              type: array
-              items:
-                type: string
-                enum:
-                  - failure
-                  - success
-              minItems: 1
-              uniqueItems: true
-          required:
-            - on
+          oneOf:
+            - $ref: '#/components/schemas/JobNotifications'
+            - type: 'null'
       additionalProperties: false
     JobRun:
       type: object
@@ -24271,24 +24119,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                cron:
-                  type: string
-                  minLength: 1
-                  maxLength: 100
-                  description: Five-field cron expression (minute hour day-of-month month
-                    day-of-week).
-                  example: 0 6 * * 1-5
-                timezone:
-                  type: string
-                  minLength: 1
-                  maxLength: 64
-                  description: IANA time zone the cron fields are evaluated in.
-                  example: Europe/Berlin
-              required:
-                - cron
-                - timezone
+              $ref: '#/components/schemas/JobSchedule'
       responses:
         '200':
           description: Upcoming occurrences, empty if the schedule never matches

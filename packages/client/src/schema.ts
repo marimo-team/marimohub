@@ -5896,64 +5896,10 @@ export interface components {
 			 */
 			consumer_history?: 'private' | 'shared';
 			enabled?: boolean;
-			schedule?: {
-				/**
-				 * @description Five-field cron expression (minute hour day-of-month month day-of-week).
-				 * @example 0 6 * * 1-5
-				 */
-				cron: string;
-				/**
-				 * @description IANA time zone the cron fields are evaluated in.
-				 * @example Europe/Berlin
-				 */
-				timezone: string;
-			} | null;
-			parameters?: {
-				[key: string]: string;
-			} | null;
-			parameter_schema?: {
-				fields: {
-					[key: string]:
-						| {
-								label?: string;
-								help?: string;
-								required?: boolean;
-								/** @enum {string} */
-								type: 'string';
-						  }
-						| {
-								label?: string;
-								help?: string;
-								required?: boolean;
-								/** @enum {string} */
-								type: 'boolean';
-						  }
-						| {
-								label?: string;
-								help?: string;
-								required?: boolean;
-								/** @enum {string} */
-								type: 'choice';
-								choices: string[];
-						  }
-						| {
-								label?: string;
-								help?: string;
-								required?: boolean;
-								/** @enum {string} */
-								type: 'number';
-								min?: number;
-								max?: number;
-						  };
-				};
-				/** @enum {string} */
-				unknown_keys?: 'allow' | 'reject';
-			} | null;
-			retry?: {
-				max_retries: number;
-				/** @default 60 */
-				backoff_seconds: number;
-			} | null;
+			schedule?: components['schemas']['JobSchedule'] | null;
+			parameters?: components['schemas']['JobParameters'] | null;
+			parameter_schema?: components['schemas']['JobParameterSchema'] | null;
+			retry?: components['schemas']['JobRetryPolicy'] | null;
 			/**
 			 * @description Run deadline in seconds; capped by MARIMOHUB_JOBS_MAX_TIMEOUT_SECONDS.
 			 * @example 1800
@@ -5961,9 +5907,7 @@ export interface components {
 			timeout_seconds?: number | null;
 			/** @enum {string} */
 			concurrency_policy?: 'forbid' | 'allow';
-			notifications?: {
-				on: ('failure' | 'success')[];
-			} | null;
+			notifications?: components['schemas']['JobNotifications'] | null;
 		};
 		JobRun: {
 			metadata?: {
@@ -21905,18 +21849,7 @@ export interface operations {
 		};
 		requestBody: {
 			content: {
-				'application/json': {
-					/**
-					 * @description Five-field cron expression (minute hour day-of-month month day-of-week).
-					 * @example 0 6 * * 1-5
-					 */
-					cron: string;
-					/**
-					 * @description IANA time zone the cron fields are evaluated in.
-					 * @example Europe/Berlin
-					 */
-					timezone: string;
-				};
+				'application/json': components['schemas']['JobSchedule'];
 			};
 		};
 		responses: {
