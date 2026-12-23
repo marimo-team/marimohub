@@ -6,9 +6,11 @@ import { gzipSync } from 'node:zlib';
 // Intentional growth should update these measured thresholds with a justification;
 // accidental growth should be fixed at the import or dependency that caused it.
 const BUDGETS_KIB = {
-	// Project run history, filters and job actions raise gzipped JS from
-	// 3301.4 to 3311.7 KiB with the shared job form loaded on demand.
-	js: 3312,
+	// Guided schedules and live previews bring gzipped JS to 3300.3 KiB.
+	// Project run history, filters and job actions bring it to 3310.6 KiB
+	// with the shared job form loaded on demand.
+	js: 3311,
+	// Provider logos and the responsive Catalog table raised CSS to 20.5 KiB.
 	css: 21,
 };
 
