@@ -915,11 +915,17 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 
 	async function openEditor(
 		options: Partial<Pick<FetchOpts, 'kinds' | 'patchError' | 'probe'>> = {},
+		via: 'link' | 'button' = 'button',
 	) {
 		const user = setupUser();
 		const details = { i_1: detail };
-		const result = setup({}, { kinds: [secretKind], entries: [entry()], details, ...options });
-		await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
+		const result = setup(
+			{ modalEditor: via === 'link' },
+			{ kinds: [secretKind], entries: [entry()], details, ...options },
+			via === 'link' ? '/projects/p_1/integrations?iid=i_1' : undefined,
+		);
+		if (via === 'button')
+			await user.click(await screen.findByRole('button', { name: 'Edit prod-db' }));
 		return { ...result, user, details };
 	}
 
@@ -1231,26 +1237,58 @@ describe('ProjectIntegrationsPanel — edit flow', () => {
 		},
 	);
 
-	it('closes the draft when a detail refresh finds the integration gone', async () => {
-		const { user, client, details } = await openEditor();
+	it('keeps the linked draft and its original If-Match through list errors, removal and a newer detail', async () => {
+		const { user, details, calls, client } = await openEditor({ patchError: staleVersion }, 'link');
 		await user.type(await screen.findByLabelText('Host'), '-draft');
-		const refresh = () =>
-			act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
-		for (const response of [notFound(), serverError()]) {
-			vi.mocked(fetch).mockResolvedValueOnce(response);
-			await refresh();
-			expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
-			expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
-		}
-
+		const key = projectKeys.integrations(PID);
+		const refreshList = () => act(() => client.refetchQueries({ queryKey: key, exact: true }));
+		await vi.mocked(fetch).withImplementation(
+			async () => serverError(),
+			async () => {
+				await refreshList();
+			},
+		);
+		expect(client.getQueryState(key)?.status).toBe('error');
+		expect(screen.getByLabelText('Host')).toHaveValue('db.internal-draft');
+		vi.mocked(fetch).mockResolvedValueOnce(ok({ items: [], next_cursor: null }));
+		await refreshList();
+		expect(client.getQueryData(key)).toEqual([]);
 		details.i_1 = {
 			...detail,
 			current_version: 2,
-			config: { ...detail.config, host: 'restored.internal' },
+			config: { ...detail.config, host: 'new.internal' },
 		};
-		await refresh();
-		expect(await screen.findByLabelText('Host')).toHaveValue('restored.internal');
+		await act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+		expect(await screen.findByText(/newer version is available/)).toBeVisible();
+		expect(screen.getByLabelText('Host')).toHaveValue('db.internal-draft');
+		await user.click(screen.getByRole('button', { name: 'Save changes' }));
+		expect(await screen.findByText(/integration changed while/)).toBeVisible();
+		expect(calls.find((call) => call.method === 'PATCH')?.headers['if-match']).toBe('"1"');
 	});
+
+	it.each(['link', 'button'] as const)(
+		'closes the draft opened by %s when a detail refresh finds the integration gone',
+		async (via) => {
+			const { user, details, client } = await openEditor({}, via);
+			await user.type(await screen.findByLabelText('Host'), '-draft');
+			const refresh = () =>
+				act(() => client.refetchQueries({ queryKey: projectKeys.integration(PID, 'i_1') }));
+			for (const response of [notFound(), serverError()]) {
+				vi.mocked(fetch).mockResolvedValueOnce(response);
+				await refresh();
+				expect(await screen.findByText(/Could not load this integration/)).toBeInTheDocument();
+				expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument();
+			}
+
+			details.i_1 = {
+				...detail,
+				current_version: 2,
+				config: { ...detail.config, host: 'restored.internal' },
+			};
+			await refresh();
+			expect(await screen.findByLabelText('Host')).toHaveValue('restored.internal');
+		},
+	);
 
 	it('omits absent vended S3 settings from R2 readiness, connection tests, and saves', async () => {
 		const user = setupUser();
@@ -2562,24 +2600,40 @@ describe('ProjectIntegrationsPanel — inherited org defaults', () => {
 	const tools = entry({ id: 'org-tools', name: 'tools', kind: 'mcp_server', scope: 'org' });
 	const team = entry({ scope: 'org', kind: 'agent_context', name: 'team' });
 
-	it('opens the read-only tool settings for an inherited MCP server', async () => {
-		const user = setupUser();
+	it('keeps inherited links on the summary for non-managers', async () => {
+		const inheritedSettings = vi.fn(notFound);
 		setup(
-			{},
-			{
-				kinds: [],
-				inheritedSettings: () =>
-					ok({ kind: 'mcp_server', allowed_tools: [{ name: 'search' }], send_user_identity: true }),
-				entries: [tools],
-			},
+			{ project: project({ your_role: 'editor' }) },
+			{ kinds: [], entries: [tools], inheritedSettings },
+			'/projects/p_1/integrations?iid=org-tools',
 		);
-		await user.click(await screen.findByRole('button', { name: 'View tools' }));
 		const dialog = within(await screen.findByRole('dialog', { name: 'tools' }));
-		expect(await dialog.findByText('search')).toBeInTheDocument();
-		expect(dialog.getByText('Yes')).toBeInTheDocument();
-		expect(dialog.getByText(/Super admins manage this entry in Org defaults/)).toBeVisible();
-		expect(dialog.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
+		expect(dialog.getByText(/Organization default/)).toBeVisible();
+		expect(inheritedSettings).not.toHaveBeenCalled();
 	});
+
+	it.each(['link', 'button'] as const)(
+		'opens the inherited MCP settings from a %s',
+		async (via) => {
+			const user = setupUser();
+			const inheritedSettings = vi.fn(() =>
+				ok({ kind: 'mcp_server', allowed_tools: [{ name: 'search' }], send_user_identity: true }),
+			);
+			setup(
+				{},
+				{ kinds: [], entries: [tools], inheritedSettings },
+				via === 'link' ? '/projects/p_1/integrations?iid=org-tools' : undefined,
+			);
+			if (via === 'button')
+				await user.click(await screen.findByRole('button', { name: 'View tools' }));
+			const dialog = within(await screen.findByRole('dialog', { name: 'tools' }));
+			expect(await dialog.findByText('search')).toBeInTheDocument();
+			expect(inheritedSettings).toHaveBeenCalledOnce();
+			expect(dialog.getByText('Yes')).toBeInTheDocument();
+			expect(dialog.getByText(/Super admins manage this entry in Org defaults/)).toBeVisible();
+			expect(dialog.queryByRole('button', { name: /save/i })).not.toBeInTheDocument();
+		},
+	);
 
 	it.each([403, 404, 503])(
 		'hides cached settings during a refetch and after HTTP %i',
@@ -3815,7 +3869,66 @@ describe('guided connection setup', () => {
 		},
 	);
 
-	it('reveals the exact inherited settings row and links only active connections back to Data', async () => {
+	it('follows history and clears only iid on a guarded close', async () => {
+		const user = setupUser();
+		const saved = entry();
+		makeFetch({
+			kinds: [tables],
+			entries: [saved, entry({ id: 'i_2', name: 'second' })],
+			details: {
+				i_1: { ...saved, config: { host: 'example.org' } },
+				i_2: { ...saved, id: 'i_2', name: 'second', config: { host: 'another.org' } },
+			},
+		});
+		const list = '/projects/p_1/integrations';
+		const router = createMemoryRouter(
+			[{ path: list, element: <ProjectIntegrationsPanel project={project()} modalEditor /> }],
+			{ initialEntries: [`${list}?iid=i_2`, `${list}?iid=i_1&keep=yes#section`] },
+		);
+		render(
+			<QueryClientProvider client={createTestQueryClient()}>
+				<RouterProvider router={router} />
+			</QueryClientProvider>,
+		);
+		await screen.findByDisplayValue('example.org');
+		await act(async () => {
+			await router.navigate(-1);
+		});
+		await screen.findByDisplayValue('another.org');
+		await act(async () => {
+			await router.navigate(1);
+		});
+		await user.type(await screen.findByDisplayValue('example.org'), 'x');
+		await act(async () => {
+			await router.navigate(-1);
+		});
+		await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+		expect(router.state.location.search).toContain('iid=i_1');
+		expect(screen.getByLabelText('Host')).toHaveValue('example.orgx');
+		await user.click(screen.getByRole('button', { name: 'Close' }));
+		await user.click(await screen.findByRole('button', { name: 'Discard changes' }));
+		await waitFor(() => expect(router.state.location.search).toBe('?keep=yes'));
+		expect(router.state.location.hash).toBe('#section');
+		expect(router.state.historyAction).toBe('REPLACE');
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it.each(['viewer', 'editor'] as const)('shows only list metadata on a %s link', async (role) => {
+		setup(
+			{ project: project({ your_role: role }) },
+			{ kinds: [tables], entries: [entry()] },
+			'/projects/p_1/integrations?iid=i_1',
+		);
+		const summary = within(await screen.findByRole('dialog', { name: 'prod-db' }));
+		expect(summary.getByText(/Project integration/)).toBeVisible();
+		expect(summary.getByText(/Ask a project manager/)).toBeVisible();
+		expect(
+			vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/integrations/i_1')),
+		).toBe(false);
+	});
+
+	it('opens a shared summary and links only active connections back to Data', async () => {
+		const user = setupUser();
 		const inherited = entry({ scope: 'org', id: 'org_2' });
 		setup(
 			{},
@@ -3830,10 +3943,16 @@ describe('guided connection setup', () => {
 			},
 			'/projects/p_1/integrations?iid=org_2',
 		);
+		const summary = within(await screen.findByRole('dialog', { name: 'prod-db' }));
+		expect(summary.getByText(/Organization default/)).toBeVisible();
+		expect(summary.getByRole('link', { name: 'Open prod-db in Data' })).toHaveAttribute(
+			'href',
+			'/projects/p_1/data/org_2',
+		);
+		await user.keyboard('{Escape}');
 		const link = await screen.findByRole('link', { name: 'Open prod-db in Data' });
 		expect(link).toHaveAttribute('href', '/projects/p_1/data/org_2');
-		expect(link.closest('li')).toHaveAttribute('aria-current', 'true');
-		expect(link.closest('li')).toHaveFocus();
+		expect(link.closest('li')).not.toHaveAttribute('aria-current');
 		expect(
 			within(link.closest('li')!).getByText(/Ask a super admin to change this in Org defaults/),
 		).toBeVisible();
@@ -4030,14 +4149,10 @@ describe('guided connection setup', () => {
 		await waitFor(() => expect(calls[1]?.body).toEqual({ name: saved.name, config }));
 	});
 
-	it.each([
-		{ enabled: false, scope: 'project' as const },
-		{ shadowed: true, scope: 'org' as const },
-	])('highlights an inactive $scope entry without opening it or linking to Data', async (state) => {
-		const user = setupUser();
-		const inactive = entry(state);
+	it('opens disabled project settings without offering Data', async () => {
+		const inactive = entry({ enabled: false });
 		setup(
-			{},
+			{ modalEditor: true },
 			{
 				kinds: [tables],
 				entries: [inactive],
@@ -4046,21 +4161,27 @@ describe('guided connection setup', () => {
 			},
 			'/projects/p_1/integrations?iid=i_1',
 		);
-		const row = await screen.findByTestId('integration-row');
-		expect(row).toHaveFocus();
-		expect(row).toHaveAttribute('aria-current', 'true');
+		expect(await screen.findByRole('button', { name: 'Save changes' })).toBeEnabled();
+		expect(screen.queryByRole('button', { name: 'Save and explore' })).toBeNull();
 		expect(screen.queryByRole('link')).toBeNull();
-		expect(screen.queryByRole('dialog')).toBeNull();
-		if (state.scope === 'org') {
-			expect(screen.queryByRole('button', { name: 'Edit prod-db' })).toBeNull();
-			expect(
-				within(row).getByText(/Ask a super admin to change this in Org defaults/),
-			).toBeVisible();
-		} else {
-			await user.click(screen.getByRole('button', { name: 'Edit prod-db' }));
-			expect(await screen.findByRole('button', { name: 'Save changes' })).toBeEnabled();
-			expect(screen.queryByRole('button', { name: 'Save and explore' })).toBeNull();
-		}
+	});
+
+	it('explains an overridden default without fetching settings', async () => {
+		const inheritedSettings = vi.fn(notFound);
+		setup(
+			{},
+			{
+				kinds: [tables],
+				entries: [entry({ scope: 'org', shadowed: true, kind: 'agent_context' })],
+				dataAvailable: true,
+				inheritedSettings,
+			},
+			'/projects/p_1/integrations?iid=i_1',
+		);
+		const summary = within(await screen.findByRole('dialog', { name: 'prod-db' }));
+		expect(summary.getByText(/overrides this shared integration/)).toBeVisible();
+		expect(summary.queryByRole('link')).toBeNull();
+		expect(inheritedSettings).not.toHaveBeenCalled();
 	});
 
 	it('only offers the Snowflake probe for OAuth and removes its result on method changes', async () => {

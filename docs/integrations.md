@@ -172,9 +172,10 @@ yields silently when integrations or the probe are off; an explicit `metadata`
 or `full` setting fails at startup instead.
 
 Choose **Data** in the project sidebar or **Browse data** on the project page.
-Select a connection to open `/projects/{pid}/data/{iid}`. Use **Integration settings**
-to return to **Integrations**, where you can also configure connections when
-browsing is off.
+Select a connection to open `/projects/{pid}/data/{iid}`. **Integration settings**
+opens the editor for connections you manage and a summary or
+[shared settings](#organization-wide-integrations) for others.
+When browsing is off, use **Integrations** in the sidebar.
 
 Viewers can read connection summaries. Editors and higher roles can browse
 without a notebook session. Disabled connections and shared connections

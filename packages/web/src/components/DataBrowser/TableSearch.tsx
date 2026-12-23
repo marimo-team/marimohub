@@ -85,7 +85,7 @@ function SearchResults({
 	return (
 		<section
 			aria-label="Source search results"
-			className="max-h-[45%] overflow-y-auto border-b pb-2 text-xs max-lg:max-h-[22vh]"
+			className="max-h-[40vh] overflow-y-auto border-b pb-2 text-xs max-lg:max-h-[22vh]"
 		>
 			<div className="sticky top-0 flex items-center justify-between gap-2 bg-card">
 				<span aria-live="polite" className="min-w-0 break-words font-medium">
