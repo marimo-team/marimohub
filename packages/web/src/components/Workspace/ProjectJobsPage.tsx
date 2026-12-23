@@ -6,6 +6,7 @@ import { Button, DialogModal, EmptyState, Page, SearchField } from '@/components
 import { PageFallback } from '@/components/ui/PageFallback';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import type { NotebookEntry } from '@/types';
+import { jobAccessRole } from '@/lib/jobPermissions';
 import { canEditProject } from '@/lib/roles';
 import { ProjectJobForm } from './ProjectJobForm';
 import { ProjectJobCatalog } from './ProjectJobCatalog';
@@ -17,6 +18,7 @@ export function ProjectJobsPage() {
 	const project = useProjectQuery(pid);
 	const capabilities = useCapabilitiesQuery();
 	const [params] = useSearchParams();
+	const role = jobAccessRole(project.data.your_role);
 	const catalog = params.get('tab') === 'jobs';
 	if (capabilities.isPending) return <PageFallback />;
 	if (capabilities.isError)
@@ -38,11 +40,12 @@ export function ProjectJobsPage() {
 		);
 	return (
 		<Page
+			key={`${pid}/${role}`}
 			title="Jobs"
 			context={project.data.name}
 			width="wide"
 			mobileActions="inline"
-			actions={canEditProject(project.data.your_role) && <NewJob key={pid} pid={pid} />}
+			actions={canEditProject(role) && <NewJob pid={pid} />}
 		>
 			<nav aria-label="Project jobs" className="mb-4 flex gap-5 border-b text-sm font-medium">
 				{[
@@ -60,7 +63,11 @@ export function ProjectJobsPage() {
 					</Link>
 				))}
 			</nav>
-			{catalog ? <ProjectJobCatalog key={pid} pid={pid} /> : <ProjectRuns key={pid} pid={pid} />}
+			{catalog ? (
+				<ProjectJobCatalog role={role} pid={pid} />
+			) : (
+				<ProjectRuns role={role} pid={pid} />
+			)}
 		</Page>
 	);
 }

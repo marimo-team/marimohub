@@ -4,7 +4,7 @@ import { jobKeys, notebookKeys, projectKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
 import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { JobsPage } from './JobsPage';
-import type { Job, JobRun } from '@/types';
+import type { Job, JobRun, ProjectRole } from '@/types';
 import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
 
 const PID = 'proj-x';
@@ -66,7 +66,7 @@ const runningRun = (overrides: Partial<JobRun> = {}) =>
 	});
 
 interface World {
-	role?: 'viewer' | 'editor' | 'app-user';
+	role?: ProjectRole;
 	versionsDenied?: boolean;
 	jobs?: Job[];
 	runs?: JobRun[];
@@ -574,6 +574,28 @@ describe('JobsPage', () => {
 		await screen.findByText('Run queued');
 		expect(screen.getByRole('status', { name: 'Current search' })).toHaveTextContent('?job=job-2');
 		expect(screen.getByRole('heading', { name: 'Weekly report' })).toBeVisible();
+	});
+
+	it('allows a second job to run while the first submission is pending', async () => {
+		const gate = deferred();
+		const world = makeFetch({
+			jobs: [job(), job({ id: 'job-2', name: 'Weekly report' })],
+			triggerGate: gate.promise,
+			runs: [],
+		});
+		const user = setupUser();
+		renderPage('?job=job-1');
+		const runNow = () => screen.findByRole('button', { name: 'Run now' });
+		await user.click(await runNow());
+		await user.click(screen.getByRole('button', { name: /Weekly report/ }));
+		await user.click(await runNow());
+		const requests = triggerCalls(world);
+		gate.resolve();
+		expect(requests.map((request) => request.url)).toEqual([
+			expect.stringMatching(/\/jobs\/job-1\/runs$/),
+			expect.stringMatching(/\/jobs\/job-2\/runs$/),
+		]);
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Run now' })).toBeEnabled());
 	});
 
 	it('cancels an in-progress run after confirmation', async () => {
@@ -1215,6 +1237,31 @@ it('shows the owner a plain text summary and output without granting log access'
 	await openOutput();
 });
 
+it('closes output when action hints disappear and waits for another explicit request', async () => {
+	const { runs, calls } = makeFetch();
+	const { client, container } = renderPage(selected);
+	const refresh = () =>
+		client.refetchQueries({ queryKey: jobKeys.run(PID, NID, 'job-1', 'run_01') });
+	await openOutput();
+	await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+	runs[0] = run({ actions: undefined });
+	await act(refresh);
+	await waitFor(() => expect(screen.queryByRole('tab', { name: 'Output' })).toBeNull());
+	expect(screen.queryByRole('tab', { name: 'Logs' })).toBeNull();
+	expect(screen.queryByRole('button', { name: 'Run again' })).toBeNull();
+	expect(container.querySelector('iframe')).toBeNull();
+	runs[0] = run();
+	await act(refresh);
+	expect(await screen.findByRole('tab', { name: 'Output' })).toHaveAttribute(
+		'aria-selected',
+		'false',
+	);
+	expect(calls.filter((c) => c.url.endsWith('/html'))).toHaveLength(1);
+	await openOutput();
+	await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
+	expect(calls.filter((c) => c.url.endsWith('/html'))).toHaveLength(2);
+});
+
 it('removes cached output and run actions when the detail loses access', async () => {
 	const world: World = {};
 	makeFetch(world);
@@ -1369,6 +1416,33 @@ describe('typed run review', () => {
 		expect(triggerCalls(world)[0].body).toEqual({});
 	});
 
+	it('keeps text edits and applies new typed rules when the schema arrives mid-edit', async () => {
+		const source = job();
+		const options: World = { jobs: [source] };
+		const world = makeFetch(options);
+		const user = setupUser();
+		renderPage();
+		const open = await screen.findByRole('button', { name: 'Run with inputs' });
+		const gate = deferred();
+		options.jobsGate = gate.promise;
+		source.parameter_schema = { fields: { count: { type: 'number', min: 1 } } };
+		await user.click(open);
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Queue run' });
+		const field = dialog.getByLabelText('Parameters');
+		await user.type(field, 'count=0');
+		gate.resolve();
+		await waitFor(() => expect(submit).toBeEnabled());
+		await user.click(submit);
+		expect(dialog.getByRole('alert')).toHaveTextContent(/at least 1/);
+		expect(triggerCalls(world)).toHaveLength(0);
+		expect(field).toHaveValue('count=0');
+		await user.type(field, '2.0');
+		await user.click(submit);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		expect(triggerCalls(world)[0].body).toEqual({ parameters: { count: '2' } });
+	});
+
 	it('does not fill an empty previous map with required saved defaults', async () => {
 		const world = makeFetch({ jobs: [saved], runs: [run({ parameters: {} })] });
 		const user = setupUser();
@@ -1520,6 +1594,45 @@ describe('run edge cases', () => {
 		await screen.findByRole('button', { name: 'Open run visible' });
 		expect(screen.queryByRole('button', { name: 'Open run old' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Open run run_01' })).toBeNull();
+	});
+
+	it('preserves the notebook draft through an editor to manager role change', async () => {
+		const world: World = { role: 'editor' };
+		makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Edit' }));
+		await user.type(await screen.findByLabelText('Parameters'), 'region=us');
+		world.role = 'manager';
+		await act(() => client.refetchQueries({ queryKey: projectKeys.detail(PID) }));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+		expect(screen.getByLabelText('Parameters')).toHaveValue('region=us');
+	});
+
+	it('withholds cached viewer grants until the notebook jobs refresh', async () => {
+		const world: World = {
+			role: 'viewer',
+			jobs: [job({ actions: { manage: false, trigger: true } })],
+		};
+		const { jobs } = makeFetch(world);
+		const { client } = renderPage();
+		const refresh = () => act(() => client.refetchQueries({ queryKey: projectKeys.detail(PID) }));
+		await screen.findByRole('button', { name: 'Run now' });
+		world.role = 'editor';
+		jobs[0] = job();
+		await refresh();
+		await screen.findByRole('button', { name: 'Edit' });
+		const gate = deferred();
+		world.jobsGate = gate.promise;
+		world.role = 'viewer';
+		jobs[0] = job({ actions: { manage: false, trigger: false } });
+		await refresh();
+		await waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull());
+		const cachedAction = screen.queryByRole('button', { name: 'Run now' });
+		gate.resolve();
+		expect(cachedAction).toBeNull();
+		await waitFor(() => expect(client.isFetching({ queryKey: jobKeys.list(PID, NID) })).toBe(0));
+		expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull();
 	});
 
 	it('drops an active editor view and its parameters on a role downgrade', async () => {
@@ -2011,6 +2124,23 @@ describe('job access and refresh', () => {
 		expect(first.key).toBeTruthy();
 		expect(retry.key).toBe(first.key);
 		expect(world.runs).toHaveLength(2);
+	});
+
+	it('preserves an uncertain Run now key when an unrelated input review is cancelled', async () => {
+		const world = makeFetch({ lostResponse: 'malformed' });
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Run now' }));
+		await screen.findByText(/malformed response envelope/);
+		await user.click(screen.getByRole('button', { name: 'Run with inputs' }));
+		await user.click(
+			within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }),
+		);
+		await user.click(screen.getByRole('button', { name: 'Run now' }));
+		await screen.findByRole('region', { name: 'Run run_02' });
+		const [first, retry] = triggerCalls(world);
+		expect(first.key).toBeTruthy();
+		expect(retry.key).toBe(first.key);
 	});
 
 	it('uses a fresh key after a definitive rejection', async () => {

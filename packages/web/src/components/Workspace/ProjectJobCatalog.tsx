@@ -2,10 +2,12 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { CalendarClock, Copy, MoreHorizontal, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { useTriggerJobRun } from '@/api/jobRuns';
+import { useTriggerJobRun } from '@/api/jobRunMutations';
 import { notebooksQueryOptions, useDeleteJob, useUpdateJob } from '@/api/hooks';
 import { useInvalidate } from '@/api/mutation';
-import { isListUnavailable, projectJobsKey, useProjectJobs } from '@/api/projectJobs';
+import { jobPermissions } from '@/lib/jobPermissions';
+import { lostJobAccess } from '@/api/jobQueries';
+import { projectJobsKey, useProjectJobs } from '@/api/projectJobs';
 import type { DataTableColumn } from '@/components/ui';
 import {
 	ConfirmDialog,
@@ -16,7 +18,7 @@ import {
 	SearchField,
 } from '@/components/ui';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
-import type { Job } from '@/types';
+import type { Job, ProjectRole } from '@/types';
 import { ProjectJobForm } from './ProjectJobForm';
 import { JobLinks, ProjectJobList, RefreshList, useJobSearch } from './ProjectJobList';
 
@@ -82,22 +84,34 @@ function duplicateDraft(job: Job): Job {
 type Draft = { type: 'edit' | 'duplicate'; job: Job };
 type OpenDraft = (draft: Draft) => void;
 
-function JobActions({ job, stale, openDraft }: { job: Job; stale: boolean; openDraft: OpenDraft }) {
+type CatalogStatus = Pick<ReturnType<typeof useProjectJobs>, 'isRefetchError' | 'isRefetching'>;
+
+function JobActions({
+	job,
+	status,
+	openDraft,
+}: {
+	job: Job;
+	status: CatalogStatus;
+	openDraft: OpenDraft;
+}) {
+	const stale = status.isRefetchError;
 	const { project_id: pid, notebook_id: nid } = job;
 	const deletion = useDialogTarget<Job>();
 	const invalidate = useInvalidate();
-	const trigger = useTriggerJobRun(pid, nid);
+	const trigger = useTriggerJobRun(pid, nid, job.id);
 	const update = useUpdateJob(pid, nid);
 	const remove = useDeleteJob(pid, nid);
 	const pending = trigger.isPending || update.isPending || remove.isPending;
-	const manage = job.actions?.manage === true;
+	const { manage, trigger: canTrigger } = jobPermissions(job, 'catalog');
 	const refresh = () => invalidate(projectJobsKey(pid));
 
 	const label = job.name || job.id;
 	const revision = { jobId: job.id, updatedAt: job.updated_at };
 
 	// Per-call mutation callbacks are dropped when a tab change unmounts the row.
-	async function perform(request: Promise<unknown>, message: string) {
+	async function perform(request: Promise<unknown> | undefined, message: string) {
+		if (!request) return;
 		try {
 			await request;
 			toast.success(message);
@@ -108,14 +122,15 @@ function JobActions({ job, stale, openDraft }: { job: Job; stale: boolean; openD
 	}
 
 	const target = deletion.target;
+	if (target && (stale || !manage || target.updated_at !== job.updated_at)) deletion.close();
 	return (
 		<div className="flex items-center justify-end gap-1">
-			{!stale && job.actions?.trigger === true && (
+			{!stale && canTrigger && (
 				<IconButton
 					label={`Run ${label}`}
-					tooltip="Run now"
+					tooltip={pending ? undefined : 'Run now'}
 					isDisabled={pending}
-					onPress={() => void perform(trigger.submit(job.id), 'Run queued')}
+					onPress={() => void perform(trigger.submit(), 'Run queued')}
 					className="max-md:size-10"
 				>
 					<Play className="size-4" />
@@ -160,6 +175,7 @@ function JobActions({ job, stale, openDraft }: { job: Job; stale: boolean; openD
 					title="Delete job?"
 					description={`Deleting “${target.name || target.id}” also deletes its run history. This cannot be undone.`}
 					confirmLabel="Delete job"
+					confirmDisabled={status.isRefetching}
 					isPending={pending}
 					onClose={deletion.close}
 					onConfirm={() =>
@@ -188,12 +204,12 @@ function NoJobs({ pid }: { pid: string }) {
 	);
 }
 
-export function ProjectJobCatalog({ pid }: { pid: string }) {
+export function ProjectJobCatalog({ pid, role }: { pid: string; role: ProjectRole | null }) {
 	const [params, setParams] = useSearchParams();
 	const { field, q, pending } = useJobSearch('Search jobs', params.get('q') ?? '', (value) => {
 		setParams(value ? { tab: 'jobs', q: value } : { tab: 'jobs' }, { replace: true });
 	});
-	const query = useProjectJobs(pid, { q: q || undefined });
+	const query = useProjectJobs(pid, { q: q || undefined }, role);
 	const { target: draft, open, close } = useDialogTarget<Draft>();
 	// Only a complete, unfiltered catalog can establish that a missing job is gone.
 	if (draft) {
@@ -201,9 +217,9 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 			(job) => job.id === draft.job.id && job.notebook_id === draft.job.notebook_id,
 		);
 		const unavailable = current
-			? current.actions?.manage !== true
+			? !jobPermissions(current, 'catalog').manage
 			: query.isSuccess && !query.hasNextPage && !q;
-		if (unavailable || isListUnavailable(query.error)) close();
+		if (unavailable || lostJobAccess(query.error)) close();
 	}
 	return (
 		<>
@@ -223,7 +239,7 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 							label="Project jobs"
 							items={query.items}
 							getRowKey={(job) => `${job.notebook_id}/${job.id}`}
-							columns={jobColumns(pid, query.isRefetchError, open)}
+							columns={jobColumns(pid, query, open)}
 						/>
 						<p className="mt-3 text-xs text-muted-foreground">
 							Times use each schedule’s time zone. Runs may start later if capacity is limited.
@@ -234,6 +250,8 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 			{draft && (
 				<ProjectJobForm
 					projectId={pid}
+					refreshing={query.isRefetching}
+					retryRefresh={query.isRefetchError ? () => void query.refetch() : undefined}
 					notebookId={draft.job.notebook_id}
 					notebookTitle={draft.job.notebook_title || draft.job.notebook_id}
 					job={draft.type === 'edit' ? draft.job : undefined}
@@ -245,7 +263,11 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 	);
 }
 
-function jobColumns(pid: string, stale: boolean, openDraft: OpenDraft): DataTableColumn<Job>[] {
+function jobColumns(
+	pid: string,
+	status: CatalogStatus,
+	openDraft: OpenDraft,
+): DataTableColumn<Job>[] {
 	return [
 		{
 			id: 'job',
@@ -279,7 +301,7 @@ function jobColumns(pid: string, stale: boolean, openDraft: OpenDraft): DataTabl
 			id: 'actions',
 			header: <span className="sr-only">Actions</span>,
 			className: 'w-28',
-			cell: (job) => <JobActions job={job} stale={stale} openDraft={openDraft} />,
+			cell: (job) => <JobActions job={job} status={status} openDraft={openDraft} />,
 		},
 	];
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { canEditProject, canReadProjectSource } from '@/lib/roles';
+import { canInspectRun } from '@/lib/jobPermissions';
+import { canReadProjectSource } from '@/lib/roles';
 import { useNotebookVersionsQuery, useUserQuery } from '@/api/hooks';
 import { notebookPath } from '@/api/request';
 import { Skeleton } from '@/components/ui';
@@ -52,7 +53,7 @@ function fields(
 	role: ProjectRole | null,
 	userId?: string,
 ) {
-	const shared = (r: JobRun) => !canEditProject(role) && !(userId && r.triggered_by === userId);
+	const shared = (r: JobRun) => !canInspectRun(r, role, userId);
 	const timeline: Field[] = [
 		{ label: 'Queued', value: (r) => r.queued_at, format: 'date' },
 		{ label: 'Retry eligible', value: (r) => r.eligible_at, format: 'date' },

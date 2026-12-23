@@ -2,6 +2,7 @@ import { JobsPage } from '@/components/Jobs/JobsPage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { projectKeys } from '@/api/queryKeys';
 import { projectJobsKey } from '@/api/projectJobs';
 import type { RouteHandler, StubRequest } from '@/test/apiStub';
 import { stubApi } from '@/test/apiStub';
@@ -338,6 +339,132 @@ describe('Project runs', () => {
 });
 
 describe('Project catalog', () => {
+	it('restores the second page and focus on Back until an explicit refresh', async () => {
+		const { user, calls } = setup({
+			search: catalogSearch,
+			routes: {
+				[jobs]: ({ url }) =>
+					url.searchParams.has('cursor')
+						? page([job])
+						: page([{ ...job, id: 'other', name: 'First job' }], 'next'),
+			},
+		});
+		await user.click(await screen.findByRole('button', { name: 'Load more jobs' }));
+		await user.click(await screen.findByRole('link', { name: 'Sales' }));
+		await user.click(await screen.findByRole('button', { name: '/projects/p/jobs?tab=jobs' }));
+		const restored = await screen.findByRole('link', { name: 'Sales' });
+		expect(restored).toHaveFocus();
+		expect(restored).toHaveAttribute('aria-current', 'true');
+		expect(screen.getByRole('button', { name: 'Run Sales' })).toBeEnabled();
+		expect(queries(calls, jobs)).toEqual([{}, { cursor: 'next' }]);
+
+		await user.click(screen.getByRole('button', { name: 'Refresh' }));
+		await screen.findByRole('button', { name: 'Load more jobs' });
+		expect(screen.queryByRole('link', { name: 'Sales' })).toBeNull();
+		expect(queries(calls, jobs)).toEqual([{}, { cursor: 'next' }, {}]);
+	});
+
+	function setupRoleChange(
+		initial: ProjectRole,
+		load: (role: ProjectRole) => Promise<ReturnType<typeof page<Job | JobRun>> | Response>,
+		path = jobs,
+	) {
+		let role = initial;
+		const { user, client } = setup({
+			search: path === jobs ? catalogSearch : '',
+			routes: {
+				'/api/v1/projects/p': () => ({ id: 'p', name: 'Analysis', your_role: role }),
+				[path]: () => load(role),
+			},
+		});
+		async function changeRole(next: ProjectRole) {
+			role = next;
+			await act(() => client.refetchQueries({ queryKey: projectKeys.detail('p') }));
+		}
+		return { user, changeRole };
+	}
+
+	it.each([
+		['jobs', jobs, 'No jobs yet'],
+		['runs', runs, 'No runs yet'],
+	])('rechecks %s on Back after a role change away from the list', async (_, path, empty) => {
+		let shared = true;
+		const { user, changeRole } = setupRoleChange(
+			'viewer',
+			async () => (shared ? page([path === jobs ? job : retry]) : page([])),
+			path,
+		);
+		await user.click(await screen.findByRole('link', { name: /^Sales/ }));
+		const back = await screen.findByRole('button', { name: /^\/projects\/p\/jobs/ });
+		await changeRole('editor');
+		shared = false;
+		await changeRole('viewer');
+		await user.click(back);
+		await screen.findByText(empty);
+		expect(screen.queryByRole('link', { name: /^Sales/ })).toBeNull();
+	});
+
+	it('keeps unsaved parameters when the project role changes from editor to manager', async () => {
+		const { user, changeRole } = setupRoleChange('editor', async () => page([job]));
+		await chooseJobAction(user, 'Edit');
+		await user.type(await screen.findByLabelText('Parameters'), 'region=us');
+		await changeRole('manager');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+		expect(screen.getByLabelText('Parameters')).toHaveValue('region=us');
+	});
+
+	it.each(['revoked', 'failed'])(
+		'withholds cached viewer grants on return (%s refresh)',
+		async (result) => {
+			const gate = deferred();
+			let returning = false;
+			const { user, changeRole } = setupRoleChange('viewer', async (role) => {
+				if (role === 'editor') return page([job]);
+				if (returning) {
+					await gate.promise;
+					if (result === 'failed') return jsonError('UNAVAILABLE', 'Offline', 503);
+					return page([
+						{ ...job, name: 'Updated sales', actions: { manage: false, trigger: false } },
+					]);
+				}
+				return page([{ ...job, actions: { manage: false, trigger: true } }]);
+			});
+			await screen.findByRole('button', { name: 'Run Sales' });
+			await changeRole('editor');
+			await screen.findByRole('button', { name: 'Actions for Sales' });
+			returning = true;
+			await changeRole('viewer');
+			await waitFor(() => expect(screen.queryByRole('button', { name: 'New job' })).toBeNull());
+			const cachedAction = screen.queryByRole('button', { name: 'Run Sales' });
+			gate.resolve();
+			expect(cachedAction).toBeNull();
+			await screen.findByText(result === 'failed' ? 'Could not load jobs.' : 'Updated sales');
+			expect(screen.queryByRole('button', { name: /^Run / })).toBeNull();
+			if (result === 'failed') {
+				returning = false;
+				await user.click(screen.getByRole('button', { name: 'Retry' }));
+				await screen.findByRole('button', { name: 'Run Sales' });
+			}
+		},
+	);
+
+	it('drops the editor draft and cached actions while checking a new role', async () => {
+		const gate = deferred();
+		const { user, changeRole } = setupRoleChange('editor', async (role) => {
+			if (role === 'editor') return page([job]);
+			await gate.promise;
+			return page([{ ...job, actions: { manage: false, trigger: true } }]);
+		});
+		await chooseJobAction(user, 'Edit');
+		await screen.findByLabelText('Name');
+		await changeRole('viewer');
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(screen.queryByRole('button', { name: 'Run Sales' })).toBeNull();
+		gate.resolve();
+		await screen.findByRole('button', { name: 'Run Sales' });
+		expect(screen.queryByRole('button', { name: 'Actions for Sales' })).toBeNull();
+	});
+
 	it('renders server times, duplicate names and explicit grants only', async () => {
 		setup({
 			search: catalogSearch,
@@ -590,6 +717,80 @@ describe('Project catalog', () => {
 			expect(keys).toEqual([keys[0], keys[0]]);
 		},
 	);
+	it('keeps a pending submission disabled after remounting its catalog row', async () => {
+		const gate = deferred();
+		const { user, calls } = setup({
+			search: catalogSearch,
+			routes: {
+				[`POST ${endpoint}/runs`]: async () => {
+					await gate.promise;
+					return { ...retry };
+				},
+			},
+		});
+		const button = () => screen.findByRole('button', { name: 'Run Sales' });
+		await user.click(await button());
+		await user.click(screen.getByRole('link', { name: 'Runs' }));
+		await screen.findByText('No runs yet');
+		await user.click(screen.getByRole('link', { name: 'Jobs' }));
+		const remounted = await button();
+		const disabled = remounted.hasAttribute('disabled');
+		gate.resolve();
+		await screen.findByText('Run queued');
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Run Sales' })).toBeEnabled());
+		expect(disabled).toBe(true);
+		expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+	});
+
+	it('blocks keyboard deletion during catalog revalidation', async () => {
+		const gate = deferred();
+		let checking = false;
+		const { user, client, calls } = setup({
+			search: catalogSearch,
+			routes: {
+				[jobs]: async () => {
+					if (checking) await gate.promise;
+					return page([job]);
+				},
+			},
+		});
+		await chooseJobAction(user, 'Delete job');
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Delete job' });
+		checking = true;
+		const refresh = client.refetchQueries({ queryKey: projectJobsKey('p') });
+		await waitFor(() => expect(submit).toBeDisabled());
+		fireEvent.submit(submit.closest('form')!);
+		gate.resolve();
+		await act(() => refresh);
+		await waitFor(() => expect(submit).toBeEnabled());
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+	});
+
+	it.each(['revoked', 'changed', 'failed'])(
+		'discards a delete confirmation after a %s catalog refresh',
+		async (change) => {
+			let response: ReturnType<typeof page<Job>> | Response = page([job]);
+			const { user, client, calls } = setup({
+				search: catalogSearch,
+				routes: { [jobs]: () => response },
+			});
+			await chooseJobAction(user, 'Delete job');
+			await screen.findByRole('dialog');
+			const refresh = () => client.refetchQueries({ queryKey: projectJobsKey('p') });
+			if (change === 'revoked') response = page([{ ...job, actions: undefined }]);
+			if (change === 'changed') response = page([{ ...job, updated_at: '2026-03-01T00:00:00Z' }]);
+			if (change === 'failed') response = jsonError('UNAVAILABLE', 'Offline', 503);
+			await act(refresh);
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			response = page([job]);
+			await act(refresh);
+			await screen.findByRole('button', { name: 'Actions for Sales' });
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+		},
+	);
+
 	it('refreshes grants after a denied trigger', async () => {
 		let granted = true;
 		const { user } = setup({
@@ -625,14 +826,14 @@ describe('Catalog drafts during refresh', () => {
 
 	async function refreshDraft(
 		action: 'Edit' | 'Duplicate',
-		response: ReturnType<typeof page<Job>> | Response = latest,
+		...responses: (ReturnType<typeof page<Job>> | Response)[]
 	) {
 		let refreshed = false;
 		const context = setup({
 			search: catalogSearch,
 			routes: {
 				[jobs]: ({ url }) => {
-					if (refreshed) return response;
+					if (refreshed) return responses.shift() ?? latest;
 					return url.searchParams.has('cursor') ? page([job]) : page([first], 'more');
 				},
 				[`PATCH ${endpoint}`]: () => jsonError('PRECONDITION_FAILED', 'Stale', 412),
@@ -703,8 +904,17 @@ describe('Catalog drafts during refresh', () => {
 	});
 
 	it('keeps a draft on a transient catalog error', async () => {
-		await refreshDraft('Duplicate', jsonError('UNAVAILABLE', 'Unavailable', 503));
+		const { calls, user } = await refreshDraft(
+			'Duplicate',
+			jsonError('UNAVAILABLE', 'Unavailable', 503),
+		);
 		await screen.findByText('Could not load jobs.');
+		const submit = screen.getByRole('button', { name: 'Create job' });
+		expect(submit).toBeDisabled();
+		fireEvent.submit(submit.closest('form')!);
+		expect(calls.some((c) => c.method === 'POST' && c.url.pathname === notebookJobs)).toBe(false);
+		await user.click(screen.getByRole('button', { name: 'Retry refresh' }));
+		await waitFor(() => expect(submit).toBeEnabled());
 		expect(screen.getByLabelText('Name')).toHaveValue('Unsaved draft');
 	});
 });

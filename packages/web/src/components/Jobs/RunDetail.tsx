@@ -7,13 +7,13 @@ import type { JobAccess } from './JobAccessAlert';
 import { StopRun } from './StopRun';
 import type { Job, JobRun, ProjectRole } from '@/types';
 import type { RunHistory } from '@/api/jobRuns';
-import { useJobRunFollowQuery, useJobRunArtifactQuery } from '@/api/jobRuns';
+import { useJobRunFollowQuery, useJobRunArtifactQuery } from '@/api/jobRunOutput';
 import { useUserQuery, useUsersQuery } from '@/api/hooks';
 import { Button, Skeleton, UserLabel } from '@/components/ui';
 import { isApiErrorCode } from '@/api/request';
-import { canEditProject } from '@/lib/roles';
+import { runPermissions } from '@/lib/jobPermissions';
 import { useNow } from '@/hooks/useNow';
-import { hasLiveDuration, isTerminalRun, runDurationMs } from '@/lib/jobs';
+import { isActiveRun, isTerminalRun, runDurationMs } from '@/lib/jobs';
 import { formatAbsolute, formatElapsed, formatRelative } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { RunStatusChip } from './RunStatusChip';
@@ -87,21 +87,17 @@ export function RunDetail({
 	history,
 	onSelect,
 }: RunDetailProps) {
-	const canEdit = canEditProject(role);
 	const { data: user } = useUserQuery();
-	const canInspect = canEdit || (user && user.id === run.triggered_by);
+	const permissions = runPermissions(run, role, user?.id);
 	const name = job.name || job.id;
 	const terminal = isTerminalRun(run);
-	const active = run.status === 'queued' || hasLiveDuration(run);
-	const followable =
-		canInspect && run.status === 'running' && run.live === true && run.actions?.follow === true;
+	const active = isActiveRun(run);
 	const tabs: RunTab[] = ['Overview'];
-	if ((terminal && canInspect && run.actions?.inspect_output === true) || followable)
-		tabs.push('Output');
-	if (terminal && canEdit && run.actions?.read_logs === true) tabs.push('Logs');
+	if (permissions.output) tabs.push('Output');
+	if (permissions.logs) tabs.push('Logs');
 	tabs.push('Compare');
-	const [selectedTab, setTab] = useState<RunTab>('Overview');
-	const tab = tabs.includes(selectedTab) ? selectedTab : 'Overview';
+	const [tab, setTab] = useState<RunTab>('Overview');
+	if (!tabs.includes(tab)) setTab('Overview');
 	const tabSetId = useId();
 	const now = useNow(active ? 1000 : null);
 	const duration = runDurationMs(run, now);
@@ -141,9 +137,7 @@ export function RunDetail({
 				<span className="font-medium text-foreground">Attempt {run.attempt}</span>
 				<code className="text-[11px] max-md:order-last max-md:basis-full">{run.run_id}</code>
 				<div className="ml-auto flex flex-wrap items-center gap-1">
-					{active && run.actions?.stop === true && (canEdit || !run.actions.manage) && (
-						<StopRun run={run} access={access} />
-					)}
+					{active && permissions.stop && <StopRun run={run} access={access} />}
 					{onAgain && (
 						<Button size="sm" isDisabled={pending} onPress={onAgain}>
 							<RotateCcw className="size-3.5" />
@@ -201,7 +195,7 @@ export function RunDetail({
 					)}
 				</output>
 			)}
-			{canInspect && run.diagnostic_summary && (
+			{permissions.inspect && run.diagnostic_summary && (
 				<p className="whitespace-pre-wrap wrap-anywhere text-sm">
 					<span className="block font-medium">Message from the job</span>
 					{run.diagnostic_summary}

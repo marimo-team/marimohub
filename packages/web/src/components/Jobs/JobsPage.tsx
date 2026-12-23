@@ -1,4 +1,3 @@
-import { useRef } from 'react';
 import { useScopedGeneration } from '@/hooks/useGeneration';
 import { asRecord } from '@marimo-hub/core/validation';
 import { canEditProject } from '@/lib/roles';
@@ -13,8 +12,10 @@ import {
 	useProjectQuery,
 	useUpdateJob,
 } from '@/api/hooks';
-import type { RunInputs } from '@/api/jobRuns';
-import { useJobRunsQuery, useTriggerJobRun } from '@/api/jobRuns';
+import { isTransientJobError } from '@/api/jobQueries';
+import type { RunInputs } from '@/api/jobRunMutations';
+import { useJobRunsQuery } from '@/api/jobRuns';
+import { useTriggerJobRun } from '@/api/jobRunMutations';
 import {
 	Tooltip,
 	Protect,
@@ -27,22 +28,24 @@ import {
 } from '@/components/ui';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import { toastError } from '@/lib/errors';
-import { describeSchedule, isTerminalRun } from '@/lib/jobs';
+import { canRerun, jobAccessRole, jobPermissions } from '@/lib/jobPermissions';
+import { describeSchedule } from '@/lib/jobs';
 import { formatElapsed } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { RunInputsDialog } from './RunInputsDialog';
-import type { Job, JobRun } from '@/types';
+import type { Job, JobRun, ProjectRole } from '@/types';
 import { JobFormDialog } from './JobFormDialog';
-import { isTransientJobError, useAttempt } from './useAttempt';
+import { useAttempt } from './useAttempt';
 import { RunDetail } from './RunDetail';
 import { LoadMoreRuns, RunTable } from './RunTable';
 
 interface NotebookJobsProps {
+	role: ProjectRole | null;
 	projectQuery: ReturnType<typeof useProjectQuery>;
 	notebookId: string;
 }
 
-function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
+function useJobsPageModel({ projectQuery, notebookId, role }: NotebookJobsProps) {
 	const project = projectQuery.data;
 	const projectId = project.id;
 	const location = useLocation();
@@ -61,7 +64,6 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 		notebook?.meta.title ??
 		(typeof locationTitle === 'string' ? locationTitle : undefined) ??
 		notebookId;
-	const canEdit = canEditProject(project.your_role);
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
 	// A failed capability probe should not hide a working Jobs API.
 	const jobsAvailable = capabilities
@@ -70,19 +72,19 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 			? true
 			: undefined;
 
-	const jobs = useJobsQuery(projectId, notebookId, jobsAvailable === true);
+	const jobs = useJobsQuery(projectId, notebookId, jobsAvailable === true, role);
 	const requestedJobId = searchParams.get('job');
 	const checks = [projectQuery, notebookQuery, jobs];
 	const failed = checks.filter((query) => query.isError);
 	const denied = failed.some((query) => !isTransientJobError(query.error));
 	const refreshing = checks.some((query) => query.isFetching || query.isPending);
-	const visibleJobs = jobsAvailable && !denied ? jobs.data : undefined;
+	const visibleJobs = jobsAvailable && !denied && jobs.isFetchedAfterMount ? jobs.data : undefined;
 	const selectedJob =
 		requestedJobId === null
 			? visibleJobs?.[0]
 			: visibleJobs?.find((job) => job.id === requestedJobId);
 	const selectedJobId = selectedJob?.id ?? null;
-	const runs = useJobRunsQuery(projectId, notebookId, selectedJobId, project.your_role);
+	const runs = useJobRunsQuery(projectId, notebookId, selectedJobId, role);
 	const selectedRunId = searchParams.get('run');
 	const {
 		run: selectedRun,
@@ -94,13 +96,11 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 		{ project_id: projectId, notebook_id: notebookId, job_id: selectedJobId },
 		runs.accessDenied ? null : selectedRunId,
 	);
-	const canCreate = canEdit && jobsAvailable === true && !denied;
-	const mayManage = (job?: Job) => canEdit && job?.actions?.manage === true;
-	const canManage = failed.length === 0 && mayManage(selectedJob);
-	const triggerAllowed =
-		selectedJob?.actions?.trigger === true && (canEdit || !selectedJob.actions.manage);
+	const canCreate = canEditProject(role) && jobsAvailable === true && !denied;
+	const { manage, trigger: triggerAllowed } = jobPermissions(selectedJob, role);
+	const canManage = failed.length === 0 && manage;
 	const canTrigger = failed.length === 0 && triggerAllowed;
-	const rerunAllowed = forReview?.actions?.trigger === true && isTerminalRun(forReview);
+	const rerunAllowed = canRerun(forReview, role);
 	const canRunAgain = canTrigger && !!selectedRun && rerunAllowed;
 	const select = (jobId: string | null, runId?: string) => {
 		const params = new URLSearchParams(searchParams);
@@ -116,7 +116,7 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 	const editing = formDialog.target;
 	if (editing && editing !== 'new') {
 		const current = visibleJobs?.find((job) => job.id === editing.id);
-		if (!mayManage(current)) formDialog.close();
+		if (!jobPermissions(current, role).manage) formDialog.close();
 	} else if (editing && !canCreate) formDialog.close();
 
 	const deleteDialog = useDialogTarget<Job>();
@@ -146,25 +146,22 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 		review.close();
 	const update = useUpdateJob(projectId, notebookId);
 	const remove = useDeleteJob(projectId, notebookId);
-	const trigger = useTriggerJobRun(projectId, notebookId, { suppressErrorToast: true });
-	const submitting = useRef(false);
+	const trigger = useTriggerJobRun(projectId, notebookId, selectedJobId ?? '', {
+		suppressErrorToast: true,
+	});
 	const openReview = (run?: JobRun) => {
 		if (!selectedJob) return;
-		trigger.resetIntent(selectedJob.id);
 		void jobs.refetch();
 		void notebookQuery.refetch();
 		review.open({ jobId: selectedJob.id, runId: run?.run_id });
 	};
 	const runNow = async (inputs?: RunInputs) => {
-		if (submitting.current || !canTrigger || !selectedJob || (inputs && retryRefresh)) return;
+		if (!canTrigger || !selectedJob || (inputs && retryRefresh)) return;
 		const jobId = selectedJob.id;
 		const generation = selection.current();
-		submitting.current = true;
 		try {
-			const run = await trigger.submit(jobId, inputs).finally(() => {
-				submitting.current = false;
-			});
-
+			const run = await trigger.submit(inputs);
+			if (!run) return;
 			toast.success('Run queued');
 			if (selection.isCurrent(generation)) {
 				review.close();
@@ -198,8 +195,7 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 	return {
 		backToProject,
 		canManage,
-		triggerAllowed,
-		triggerDisabled: !canTrigger || trigger.isPending,
+		canTrigger,
 		canRunAgain,
 		selectRun,
 		review,
@@ -237,9 +233,11 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 export function JobsPage() {
 	const { pid, nid } = useParams<{ pid: string; nid: string }>();
 	const projectQuery = useProjectQuery(pid!);
+	const role = jobAccessRole(projectQuery.data.your_role);
 	return (
 		<NotebookJobs
-			key={`${pid}/${nid}/${projectQuery.data.your_role}`}
+			key={`${pid}/${nid}/${role}`}
+			role={role}
 			projectQuery={projectQuery}
 			notebookId={nid!}
 		/>
@@ -360,13 +358,13 @@ function NotebookJobs(props: NotebookJobsProps) {
 									</div>
 
 									<div className="flex flex-wrap items-center gap-1.5">
-										<Protect can={m.triggerAllowed}>
+										<Protect can={m.canTrigger}>
 											<div className="flex">
 												<Button
 													variant="primary"
 													className="rounded-r-none"
 													size="sm"
-													isDisabled={m.triggerDisabled}
+													isDisabled={m.triggerPending}
 													onPress={() => void m.runNow()}
 												>
 													<Play className="size-3.5" />
@@ -378,7 +376,7 @@ function NotebookJobs(props: NotebookJobsProps) {
 														size="sm"
 														className="rounded-l-none border-l-primary-foreground/40 px-2 max-md:w-11"
 														aria-label="Run with inputs"
-														isDisabled={m.triggerDisabled}
+														isDisabled={m.triggerPending}
 														onPress={() => m.openReview()}
 													>
 														<ChevronDown className="size-4" />
@@ -420,7 +418,7 @@ function NotebookJobs(props: NotebookJobsProps) {
 										key={selectedRun.run_id}
 										job={selectedJob}
 										run={selectedRun}
-										role={props.projectQuery.data.your_role}
+										role={props.role}
 										access={m.runAccess}
 										onAgain={m.canRunAgain ? () => m.openReview(selectedRun) : undefined}
 										pending={m.triggerPending}

@@ -1,5 +1,4 @@
-import { ApiRequestError } from '@/api/client';
-import { shouldRetryRequest } from '@/api/queryClient';
+import { isTransientJobError } from '@/api/jobQueries';
 import { useJobRunQuery } from '@/api/jobRuns';
 import type { JobRun } from '@/types';
 
@@ -10,13 +9,6 @@ export function sameJob(run: JobRun, scope: Scope) {
 		run.job_id === scope.job_id &&
 		run.notebook_id === scope.notebook_id &&
 		run.project_id === scope.project_id
-	);
-}
-
-export function isTransientJobError(error: unknown) {
-	return (
-		shouldRetryRequest(0, error) ||
-		(error instanceof ApiRequestError && (error.status === 408 || error.status === 429))
 	);
 }
 

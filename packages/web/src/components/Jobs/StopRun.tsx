@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useCancelJobRun } from '@/api/jobRuns';
+import { useCancelJobRun } from '@/api/jobRunMutations';
 import { Button, FormDialog } from '@/components/ui';
 import { errorMessage } from '@/lib/errors';
 import type { JobRun } from '@/types';

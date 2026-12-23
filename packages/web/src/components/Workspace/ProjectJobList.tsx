@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useSearchField } from '@/hooks/useSearchField';
-import { isListUnavailable } from '@/api/projectJobs';
+import { lostJobAccess } from '@/api/jobQueries';
 import { Button, IconButton } from '@/components/ui';
 import { PageFallback } from '@/components/ui/PageFallback';
 import type { RunTarget } from '@/api/projectJobs';
@@ -85,7 +85,7 @@ export function ProjectJobList({
 	}, [query.isFetching]);
 
 	if (searchPending || query.isPending) return <PageFallback />;
-	if (isListUnavailable(query.error))
+	if (lostJobAccess(query.error))
 		return <p role="alert">These {noun} are unavailable. Check your project access.</p>;
 	const loadMore = query.hasNextPage && (!query.error || query.isFetchNextPageError);
 	const load = loadMore ? query.fetchNextPage : query.refetch;
