@@ -292,7 +292,9 @@ describe('JobRunner', () => {
 	it('runs the export headlessly, captures the output, and destroys the sandbox', async () => {
 		const log = vi.spyOn(console, 'log');
 		const sandbox = makeJobSandbox({ html: '<html>rendered</html>' });
-		const queued = await enqueue({ parameters: { name: "O'Brien" } });
+		const queued = await enqueue({
+			parameters: { name: "O'Brien", count: '-2', note: '--extra=1', expression: 'a=b', empty: '' },
+		});
 		const workspaceBefore = await listAllKeys(
 			env.bucket,
 			paths.project(pid).notebook(nid).workspacePrefix,
@@ -319,7 +321,9 @@ describe('JobRunner', () => {
 		const command = sandbox.jobCommands[0];
 		expect(command).toContain(`cd '${WORKDIR}'`);
 		expect(command).toContain("marimo export html 'notebook.py' -o '__marimo__/job_output.html'");
-		expect(command).toContain(`-- '--name=O'\\''Brien'`);
+		expect(command).toContain(
+			`-- '--name=O'\\''Brien' '--count=-2' '--note=--extra=1' '--expression=a=b' '--empty='`,
+		);
 		expect(command).toContain('timeout -k 30 900');
 		expect(sandbox.calls.mountBucket).toHaveLength(0);
 		expect(sandbox.calls.startProcess).toHaveLength(0);
@@ -1178,19 +1182,11 @@ describe('JobRunner provenance', () => {
 
 describe('jobShellCommand', () => {
 	it('bounds the command, echoes the exit status, and quotes parameters', () => {
-		const command = jobShellCommand('/w', 'uv run marimo export html', 30, {
-			k: 'v w',
-			count: '-2',
-			note: '--extra=1',
-			expression: 'a=b',
-			empty: '',
-		});
+		const command = jobShellCommand('/w', 'uv run marimo export html', 30, { k: 'v w' });
 		expect(command).toContain("cd '/w'");
 		expect(command).toContain("rm -f '__marimo__/job_output.html'");
 		expect(command).toContain('timeout -k 30 30 sh -c');
-		expect(command).toContain(
-			"uv run marimo export html -- '--k=v w' '--count=-2' '--note=--extra=1' '--expression=a=b' '--empty='",
-		);
+		expect(command).toContain("uv run marimo export html -- '--k=v w'");
 		expect(command).toContain("'__marimo__/.job_exit_status'");
 		expect(command).toContain('case "$status" in 124|137) outcome=timeout');
 		expect(command).toMatch(/printf '\\n__MARIMOHUB_JOB_EXIT__ %s %s\\n' "\$status" "\$outcome"$/);

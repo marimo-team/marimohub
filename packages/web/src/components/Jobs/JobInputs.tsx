@@ -353,9 +353,6 @@ export function JobInputs({ schema, values, onChange, onSchemaChange, status = '
 	}
 	return (
 		<div className="min-w-0 space-y-4 text-sm">
-			<p className="text-xs leading-5 text-muted-foreground">
-				Anyone who can read the job or run history may see these values. Don’t enter secrets.
-			</p>
 			{keys.map((key) => {
 				const defined = Object.hasOwn(schema.fields, key);
 				const supplied = Object.hasOwn(values, key);

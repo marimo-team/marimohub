@@ -25,13 +25,7 @@ import {
 	parseStoredJobDefinition,
 	readStoredJobDefinition,
 } from '../../schema';
-import type {
-	JobDefinition,
-	JobSchedule,
-	JobConcurrencyPolicy,
-	Snapshot,
-	SnapshotJobEntry,
-} from '../../schema';
+import type { JobDefinition, JobConcurrencyPolicy, Snapshot, SnapshotJobEntry } from '../../schema';
 import { nextIsoTimestamp } from '../../utcDate';
 import { mutateObject, mutateObjectWithOutcome, putIfAbsent } from '../catalog/cas';
 import { listAllKeys } from '../catalog/storage';

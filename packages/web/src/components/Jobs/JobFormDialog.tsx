@@ -21,12 +21,19 @@ import {
 	firstError,
 } from '@/components/form';
 import { useCapabilitiesQuery, useCreateJob, useUpdateJob } from '@/api/hooks';
+import { JobInputs } from './JobInputs';
+import { parameterText, parseJobInputs } from './jobInputValues';
+import type { InputSchema, InputValues } from './jobInputValues';
 import { toastError } from '@/lib/errors';
-import { formatJobParameters, parseJobParameters } from '@/lib/jobs';
+import { formatJobParameters } from '@/lib/jobs';
 import type { Job, JobCreateBody, JobSchedule, JobUpdateBody } from '@/types';
 
 const MIN_TIMEOUT_SECONDS = 60;
 const UNKNOWN_POLICY = 'This job uses an unsupported concurrency policy. Choose one before saving.';
+
+type DefaultInputs =
+	| { schema: InputSchema; parameters: InputValues }
+	| { schema?: undefined; parameters: string };
 
 type JobFormValues = z.input<typeof jobFormSchema>;
 
@@ -45,9 +52,9 @@ const jobFormSchema = z
 				(value) => !value || Number(value) >= MIN_TIMEOUT_SECONDS,
 				`At least ${MIN_TIMEOUT_SECONDS} seconds`,
 			),
-		parameters: z.string().superRefine((text, ctx) => {
+		inputs: z.custom<DefaultInputs>().superRefine(({ schema, parameters }, ctx) => {
 			try {
-				parseJobParameters(text);
+				parseJobInputs(schema, parameters);
 			} catch (err) {
 				ctx.addIssue({
 					code: 'custom',
@@ -88,7 +95,9 @@ function seedValues(job?: Job | null, initialJob?: Job): JobFormValues {
 		consumerHistory: job?.consumer_history ?? 'private',
 		schedule: fromJobSchedule(job?.schedule),
 		timeoutSeconds: source?.timeout_seconds?.toString() ?? '',
-		parameters: formatJobParameters(source?.parameters),
+		inputs: source?.parameter_schema
+			? { schema: source.parameter_schema, parameters: source.parameters ?? {} }
+			: { parameters: formatJobParameters(source?.parameters) },
 		maxRetries: String(source?.retry?.max_retries ?? 0),
 		backoffSeconds: String(source?.retry?.backoff_seconds ?? 60),
 		concurrencyPolicy: source?.concurrency_policy ?? 'forbid',
@@ -107,7 +116,8 @@ function notificationEvents(values: JobFormValues) {
 }
 
 function toCreateBody(values: JobFormValues): JobCreateBody {
-	const parameters = parseJobParameters(values.parameters);
+	const { schema } = values.inputs;
+	const parameters = parseJobInputs(schema, values.inputs.parameters);
 	const schedule = toJobSchedule(values.schedule);
 	const maxRetries = Number(values.maxRetries);
 	if (values.concurrencyPolicy === 'unknown') throw new Error(UNKNOWN_POLICY);
@@ -119,6 +129,7 @@ function toCreateBody(values: JobFormValues): JobCreateBody {
 		consumer_history: values.consumerHistory,
 		...(schedule ? { schedule } : {}),
 		...(Object.keys(parameters).length > 0 ? { parameters } : {}),
+		...(schema ? { parameter_schema: schema } : {}),
 		...(maxRetries > 0
 			? { retry: { max_retries: maxRetries, backoff_seconds: Number(values.backoffSeconds) } }
 			: {}),
@@ -144,7 +155,10 @@ function toUpdateBody(values: JobFormValues, original: JobFormValues): JobUpdate
 		patch.consumer_history = body.consumer_history;
 	const saved = toJobSchedule(original.schedule);
 	if (!sameSchedule(body.schedule, saved)) patch.schedule = body.schedule ?? null;
-	if (values.parameters !== original.parameters) patch.parameters = body.parameters ?? null;
+	if (formatJobParameters(body.parameters) !== parameterText(original.inputs.parameters))
+		patch.parameters = body.parameters ?? null;
+	if (body.parameter_schema !== original.inputs.schema)
+		patch.parameter_schema = body.parameter_schema ?? null;
 	if (
 		values.maxRetries !== original.maxRetries ||
 		values.backoffSeconds !== original.backoffSeconds
@@ -157,6 +171,81 @@ function toUpdateBody(values: JobFormValues, original: JobFormValues): JobUpdate
 	if (alertFields.some(({ name }) => values[name] !== original[name]))
 		patch.notifications = body.notifications ?? null;
 	return patch;
+}
+
+function DefaultParameters({
+	value: { schema, parameters },
+	onChange,
+	onBlur,
+	error,
+}: {
+	value: DefaultInputs;
+	onChange: (value: DefaultInputs) => void;
+	onBlur: () => void;
+	error?: string;
+}) {
+	return (
+		<div className="min-w-0 space-y-2">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<span className="text-sm font-medium">Default parameters</span>
+				{schema ? (
+					<Button
+						size="sm"
+						variant="ghost"
+						onPress={() => onChange({ parameters: formatJobParameters(parameters) })}
+					>
+						Remove input rules
+					</Button>
+				) : (
+					<Button
+						size="sm"
+						isDisabled={!!error}
+						onPress={() => {
+							const values = parseJobInputs(undefined, parameters);
+							const fields = Object.fromEntries(
+								Object.keys(values).map((name) => [name, { type: 'string' as const }]),
+							);
+							onChange({ schema: { fields }, parameters: values });
+						}}
+					>
+						Define typed inputs
+					</Button>
+				)}
+			</div>
+			<p className="text-xs text-muted-foreground">
+				Job and run history readers can see these values. Don’t enter secrets.
+			</p>
+			{schema ? (
+				<JobInputs
+					schema={schema}
+					values={parameters}
+					onChange={(next) => onChange({ schema, parameters: next })}
+					onSchemaChange={(next) => onChange({ schema: next, parameters })}
+				/>
+			) : (
+				<>
+					<textarea
+						aria-label="Parameters"
+						value={parameters}
+						onChange={(event) => onChange({ parameters: event.target.value })}
+						onBlur={onBlur}
+						rows={2}
+						spellCheck={false}
+						placeholder={'region=eu-west-1\nlimit=100'}
+						className="block w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+					/>
+					<p className="text-xs text-muted-foreground">
+						One <code>key=value</code> per line. Use JSON quotes to preserve whitespace.
+					</p>
+				</>
+			)}
+			{error && (
+				<p role="alert" className="text-xs text-destructive">
+					{error}
+				</p>
+			)}
+		</div>
+	);
 }
 
 function JobSettings({
@@ -348,33 +437,16 @@ function OpenJobForm({
 					/>
 				)
 			)}
-			<form.AppField name="parameters">
-				{(field) => {
-					const error = firstError(field.state.meta);
-					return (
-						<label className="flex flex-col gap-1.5">
-							<span className="text-xs font-medium text-muted-foreground">
-								Default parameters · one <code>key=value</code> per line
-							</span>
-							<textarea
-								aria-label="Parameters"
-								value={field.state.value}
-								onChange={(event) => field.handleChange(event.target.value)}
-								onBlur={field.handleBlur}
-								rows={2}
-								spellCheck={false}
-								placeholder={'region=eu-west-1\nlimit=100'}
-								className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-							/>
-							{error && <span className="text-xs text-destructive">{error}</span>}
-						</label>
-					);
-				}}
+			<form.AppField name="inputs">
+				{(field) => (
+					<DefaultParameters
+						value={field.state.value}
+						onChange={field.handleChange}
+						onBlur={field.handleBlur}
+						error={firstError(field.state.meta)}
+					/>
+				)}
 			</form.AppField>
-
-			<p className="-mt-3 text-xs text-muted-foreground">
-				Use JSON quotes to preserve whitespace. Keep secrets out of shared defaults.
-			</p>
 			<form.AppField name="enabled">
 				{(field) => (
 					<field.SwitchField>

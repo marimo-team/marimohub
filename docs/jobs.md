@@ -73,7 +73,8 @@ complete app.
    set **Time** to **09:00**, and search for **Europe/Berlin**.
 3. Compare the next five occurrences in Berlin and your local time zone.
    The preview refreshes as each time passes.
-4. Enter any defaults as one `key=value` per line and select **Create job**.
+4. Enter defaults as one `key=value` per line or [define typed inputs](#typed-job-inputs).
+   Select **Create job**.
 
 Repeated times run once, on the first pass. Missing times shift forward by the
 clock change. In Berlin, 02:30 becomes 03:30 on the spring transition day.
@@ -94,8 +95,17 @@ first, **Reload saved job** replaces your draft with their version.
 
 ## Typed job inputs
 
-Save string defaults in `parameters`. Add `parameter_schema` to validate them
-and any run overrides. Jobs without a schema accept free-form strings.
+In **New job** or **Edit job**, choose **Define typed inputs**. Existing defaults
+start as text fields. Add a key and open **Input settings** to choose a type,
+set bounds or choices, and mark a field as required. **Remove input rules**
+returns to free-form editing and keeps your values.
+
+Use **Omit** to leave out an optional text field or **Send empty** to pass
+an empty string. A job duplicate copies rules and defaults into a disabled,
+manual draft. Review them before creating the job.
+
+In the API, `parameters` holds string defaults and `parameter_schema` validates
+both defaults and run overrides.
 
 ```json
 {
@@ -213,11 +223,11 @@ its run history can read them.
 ## Run once and review attempts
 
 On the notebook's **Jobs** page, **Run now** uses saved defaults. Its arrow
-opens **Run with inputs**. Enter one unique `key=value` per line to replace
-defaults for this run only. Leave the field blank to send no parameters, or
-select **Use current defaults at submission** to pick up changes. Tags accept
-a JSON object of strings. Add initial [metadata](#run-metadata) under **Advanced**.
-Keep secrets out of these fields.
+opens **Run with inputs**. Review the typed fields or enter one unique
+`key=value` per line for a free-form job. Your values replace all defaults
+for this run only. Select **Use current defaults at submission** to pick up
+changes instead. Tags accept a JSON object of strings. Add initial
+[metadata](#run-metadata) under **Advanced**. Keep secrets out of these fields.
 
 Select an attempt to get its permalink. **Queue to start** includes retry delays
 and ends when sandbox provisioning starts. **Elapsed including provisioning**
@@ -226,8 +236,10 @@ Retry links depend on access, retention and loaded history.
 
 - **Compare** suggests a previous success. Load older attempts for more choices.
   With source access, you can open listed versions. They may omit workspace files.
-- **Run again** uses the latest saved source and job settings. You can edit prior
-  parameters and copy tags. Computed metadata stays with the original run.
+- **Run again** compares previous parameters with current defaults and uses
+  the latest saved source and rules. Replace outdated choices and omit any
+  disallowed keys before queuing. You can copy tags. Computed metadata stays
+  with the original run.
 - **Request stop** gives a running notebook [time to respond](#cooperative-stop).
   **Cancel immediately** skips that grace period. Results may be lost.
 

@@ -4,16 +4,27 @@ import {
 	JobParametersSchema,
 	normalizeJobParameters,
 } from '@marimo-hub/core/job-parameters';
+import { formatJobParameters, parseJobParameters } from '@/lib/jobs';
 import type { Job } from '@/types';
 
 export type InputSchema = NonNullable<Job['parameter_schema']>;
 export type InputField = InputSchema['fields'][string];
 export type InputValues = NonNullable<Job['parameters']>;
 
-const draft = z.object({ schema: JobParameterSchema, values: JobParametersSchema });
+const draft = z.object({ schema: JobParameterSchema.optional(), values: JobParametersSchema });
 
-export function parseJobInputs(schema: InputSchema, values: InputValues): InputValues {
-	const parsed = draft.safeParse({ schema, values });
+export function parameterText(parameters: InputValues | string): string {
+	return typeof parameters === 'string' ? parameters : formatJobParameters(parameters);
+}
+
+export function parseJobInputs(
+	schema: InputSchema | undefined,
+	values: InputValues | string,
+): InputValues {
+	const parsed = draft.safeParse({
+		schema,
+		values: typeof values === 'string' ? parseJobParameters(values) : values,
+	});
 	if (!parsed.success) {
 		const { path, message } = parsed.error.issues[0];
 		throw new Error([...path.slice(1), message].join(' — '));
