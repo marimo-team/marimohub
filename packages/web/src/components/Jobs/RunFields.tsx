@@ -9,7 +9,7 @@ import { formatAbsolute } from '@/lib/time';
 import { cn } from '@/lib/utils';
 import { sameJob, useAttempt } from './useAttempt';
 import type { JobRun, ProjectRole } from '@/types';
-import type { RunHistory } from '@/api/hooks';
+import type { RunHistory } from '@/api/jobRuns';
 import { LoadMoreRuns } from './RunTable';
 
 function VersionLink({ run }: { run: JobRun }) {

@@ -3,10 +3,12 @@ import type { KeyboardEvent } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { RunComparison, RunFields } from './RunFields';
 import { sameJob, useAttempt } from './useAttempt';
+import type { JobAccess } from './JobAccessAlert';
 import { StopRun } from './StopRun';
 import type { Job, JobRun, ProjectRole } from '@/types';
-import type { RunHistory } from '@/api/hooks';
-import { useJobRunFollowQuery, useJobRunArtifactQuery, useUsersQuery } from '@/api/hooks';
+import type { RunHistory } from '@/api/jobRuns';
+import { useJobRunFollowQuery, useJobRunArtifactQuery } from '@/api/jobRuns';
+import { useUsersQuery } from '@/api/hooks';
 import { Button, Skeleton, UserLabel } from '@/components/ui';
 import { isApiErrorCode } from '@/api/request';
 import { canEditProject } from '@/lib/roles';
@@ -21,6 +23,7 @@ interface RunDetailProps {
 	run: JobRun;
 	role: ProjectRole | null;
 	pending: boolean;
+	access: JobAccess;
 	onAgain?: () => void;
 	history: RunHistory;
 	onSelect: (run: JobRun) => void;
@@ -74,7 +77,16 @@ function focusAttempt(node: HTMLElement | null) {
 	if (node.getBoundingClientRect().top < 0) node.scrollIntoView?.({ block: 'start' });
 }
 
-export function RunDetail({ job, run, role, pending, onAgain, history, onSelect }: RunDetailProps) {
+export function RunDetail({
+	job,
+	run,
+	role,
+	pending,
+	access,
+	onAgain,
+	history,
+	onSelect,
+}: RunDetailProps) {
 	const canEdit = canEditProject(role);
 	const name = job.name || job.id;
 	const terminal = isTerminalRun(run);
@@ -128,7 +140,7 @@ export function RunDetail({ job, run, role, pending, onAgain, history, onSelect 
 				<code className="text-[11px] max-md:order-last max-md:basis-full">{run.run_id}</code>
 				<div className="ml-auto flex flex-wrap items-center gap-1">
 					{active && run.actions?.stop === true && (canEdit || !run.actions.manage) && (
-						<StopRun run={run} />
+						<StopRun run={run} access={access} />
 					)}
 					{onAgain && (
 						<Button size="sm" isDisabled={pending} onPress={onAgain}>

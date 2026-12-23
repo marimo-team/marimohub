@@ -83,8 +83,13 @@ Workers deployment checks every five minutes and can miss intervening occurrence
 
 To edit a job, open **Jobs & schedules** from the notebook title menu. Expressions
 outside the presets open unchanged in **Custom cron**. If a saved schedule
-can’t be previewed, you can still edit other settings. If another editor saves
-first, **Reload saved job** replaces your draft with their version.
+can’t be previewed, you can still edit other settings.
+
+If an access check fails temporarily, **Retry refresh** keeps your schedule
+and input edits.
+If another editor saves first, **Reload saved job** replaces your draft with
+their version. If the job changes while you’re confirming deletion, the dialog
+closes. Review the updated job before selecting **Delete** again.
 
 <figure class="doc-screenshot doc-screenshot--narrow">
   <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 in Berlin (new tab)">
@@ -101,7 +106,7 @@ set bounds or choices, and mark a field as required. **Remove input rules**
 returns to free-form editing and keeps your values.
 
 Use **Omit** to leave out an optional text field or **Send empty** to pass
-an empty string. A job duplicate copies rules and defaults into a disabled,
+an empty string. Duplicating a job copies rules and defaults into a disabled
 manual draft. Review them before creating the job.
 
 In the API, `parameters` holds string defaults and `parameter_schema` validates

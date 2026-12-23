@@ -13,9 +13,6 @@ import {
 	useDataQuerySchemaQuery,
 	useDownloadWorkspace,
 	useEditorSessionQuery,
-	useCancelJobRun,
-	useJobRunQuery,
-	useJobRunsQuery,
 	useJobsQuery,
 	useNotebookHtmlQuery,
 	useNotebookQuery,
@@ -34,6 +31,7 @@ import {
 	useUserSearchQuery,
 	useVersionQuery,
 } from './hooks';
+import { useCancelJobRun, useJobRunQuery, useJobRunsQuery } from './jobRuns';
 import { conversationKeys, useChatSkills, useDecidePermission } from './conversations';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';

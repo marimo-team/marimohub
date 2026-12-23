@@ -3,16 +3,15 @@ import { toast } from 'sonner';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSelector } from '@tanstack/react-store';
-import { useJobSchedulePreview, useReloadJob } from '@/api/jobSchedule';
+import { JobAccessAlert } from './JobAccessAlert';
+import type { JobAccess } from './JobAccessAlert';
+import { useJobSchedulePreview, useSavedJob } from '@/api/jobSchedule';
+import { jobKeys } from '@/api/queryKeys';
+import { useInvalidate } from '@/api/mutation';
 import { isApiErrorCode } from '@/api/request';
 import { Button } from '@/components/ui/Button';
-import {
-	JobScheduleEditor,
-	SchedulePreview,
-	toJobSchedule,
-	fromJobSchedule,
-	scheduleDraftSchema,
-} from './JobScheduleEditor';
+import { JobScheduleEditor, SchedulePreview } from './JobScheduleEditor';
+import { fromJobSchedule, toJobSchedule, scheduleDraftSchema } from './scheduleDraft';
 import {
 	FormDialog,
 	requiredText,
@@ -249,22 +248,25 @@ function DefaultParameters({
 }
 
 function JobSettings({
+	form,
 	title,
 	summary,
 	expanded,
 	children,
 }: {
+	form: JobFormModel['form'];
 	title: string;
-	summary: string;
+	summary: (values: JobFormValues) => string;
 	expanded?: boolean;
 	children: ReactNode;
 }) {
+	const text = useSelector(form.store, ({ values }) => summary(values));
 	return (
 		<details className="rounded-md border p-3" open={expanded}>
 			<summary className="cursor-pointer text-sm font-medium">
 				<span>{title}</span>
 				<span className="text-xs font-normal text-muted-foreground sm:float-right max-sm:block">
-					{summary}
+					{text}
 				</span>
 			</summary>
 			<div className="mt-3 flex flex-col gap-3">{children}</div>
@@ -272,7 +274,7 @@ function JobSettings({
 	);
 }
 
-interface JobFormDialogProps {
+interface JobFormDialogProps extends Partial<JobAccess> {
 	isOpen: boolean;
 	onClose: () => void;
 	projectId: string;
@@ -297,25 +299,23 @@ export function JobFormDialog(props: JobFormDialogProps) {
 	);
 }
 
-function OpenJobForm({
-	isOpen,
+function useJobForm({
 	onClose,
 	projectId,
 	notebookId,
-	notebookTitle,
-	unsaved,
 	job: editTarget,
+	refreshing = false,
+	retryRefresh,
 	initialJob,
 	onSaved,
 }: JobFormDialogProps) {
 	const [job, setJob] = useState(editTarget);
 	const [stale, setStale] = useState(false);
-	const reload = useReloadJob(projectId, notebookId);
+	const reload = useSavedJob(projectId, notebookId, job?.id);
+	const invalidate = useInvalidate();
 	const { data: capabilities, isError: capabilitiesError } = useCapabilitiesQuery();
 	const unavailable = !!capabilities && !capabilities.jobs?.available;
-	const alertsAvailable = capabilities?.project_alerts?.available ?? false;
 	const maxTimeout = capabilities?.jobs?.max_timeout_seconds;
-	const defaultTimeout = capabilities?.jobs?.default_timeout_seconds;
 	const create = useCreateJob(projectId, notebookId);
 	const update = useUpdateJob(projectId, notebookId);
 	const seed = seedValues(job, initialJob);
@@ -341,23 +341,14 @@ function OpenJobForm({
 				onSaved?.(saved);
 				onClose();
 			} catch (err) {
-				if (job && isApiErrorCode(err, 'PRECONDITION_FAILED')) setStale(true);
-				else toastError(err);
+				if (job && isApiErrorCode(err, 'PRECONDITION_FAILED')) {
+					setStale(true);
+					invalidate(jobKeys.list(projectId, notebookId));
+				} else toastError(err);
 			}
 		},
 	});
 	const draft = useSelector(form.store, (s) => s.values.schedule);
-	const policy = useSelector(form.store, (s) => s.values.concurrencyPolicy);
-	const alerts = useSelector(form.store, (s) =>
-		notificationEvents(s.values)
-			.map((event) => (event === 'failure' ? 'Failure' : 'Success'))
-			.join(' and '),
-	);
-	const access = useSelector(
-		form.store,
-		(s) =>
-			`${s.values.consumerExecution ? 'Can run' : 'Cannot run'} · ${s.values.consumerHistory} history`,
-	);
 	const timeout = useSelector(form.store, (s) => s.values.timeoutSeconds.trim());
 	// A deployment can lower its limit after a job was saved. PATCH only checks changed timeouts.
 	const overLimit =
@@ -373,27 +364,74 @@ function OpenJobForm({
 	);
 
 	const keepSavedSchedule = preview.invalid && sameSchedule(schedule, job?.schedule);
+	const accessPending = refreshing || !!retryRefresh;
 	const submitDisabled =
-		unavailable || (preview.blocked && !keepSavedSchedule) || overLimit || stale;
+		accessPending || unavailable || (preview.blocked && !keepSavedSchedule) || overLimit || stale;
 	async function reloadSaved() {
-		if (!job) return;
-		try {
-			const fresh = await reload.mutateAsync(job.id);
-			setJob(fresh);
-			form.reset(seedValues(fresh));
-			setStale(false);
-		} catch (err) {
-			toastError(err);
-		}
+		if (!job || accessPending) return;
+		const { data, error } = await reload.refetch();
+		if (error) return toastError(error);
+		if (!data) return;
+		setJob(data);
+		form.reset(seedValues(data));
+		setStale(false);
 	}
 
+	return {
+		form,
+		job,
+		capabilities,
+		unavailable,
+		schedule,
+		preview,
+		keepSavedSchedule,
+		accessPending,
+		submitDisabled,
+		stale,
+		reloadSaved,
+		overLimit,
+		expandExecution,
+		pending: create.isPending || update.isPending || reload.isFetching,
+	};
+}
+
+function OpenJobForm(props: JobFormDialogProps) {
+	return renderJobDialog(props, useJobForm(props));
+}
+
+type JobFormModel = ReturnType<typeof useJobForm>;
+
+function renderJobDialog(
+	{
+		notebookTitle,
+		notebookId,
+		onClose,
+		unsaved,
+		refreshing = false,
+		retryRefresh,
+	}: JobFormDialogProps,
+	model: JobFormModel,
+) {
+	const {
+		form,
+		job,
+		unavailable,
+		schedule,
+		preview,
+		keepSavedSchedule,
+		accessPending,
+		submitDisabled,
+		stale,
+		reloadSaved,
+		pending,
+	} = model;
 	return (
 		<FormDialog
 			form={form}
-			isPending={create.isPending || update.isPending || reload.isPending}
+			isPending={pending}
 			requireDirty={!!job}
 			submitDisabled={submitDisabled}
-			isOpen={isOpen}
+			isOpen
 			onClose={onClose}
 			title={job ? 'Edit job' : 'New job'}
 			submitLabel={job ? 'Save' : 'Create job'}
@@ -459,10 +497,31 @@ function OpenJobForm({
 				)}
 			</form.AppField>
 
+			{renderJobOptions(model)}
+			<JobAccessAlert refreshing={refreshing} retryRefresh={retryRefresh} />
+
+			{stale && (
+				<div role="alert" className="rounded-md border p-3 text-sm">
+					<p>This job changed. Reloading replaces your draft.</p>
+					<Button isDisabled={pending || accessPending} onPress={() => void reloadSaved()}>
+						Reload saved job
+					</Button>
+				</div>
+			)}
+		</FormDialog>
+	);
+}
+
+function renderJobOptions({ form, capabilities, overLimit, expandExecution }: JobFormModel) {
+	const maxTimeout = capabilities?.jobs?.max_timeout_seconds;
+	const defaultTimeout = capabilities?.jobs?.default_timeout_seconds;
+	return (
+		<>
 			<JobSettings
+				form={form}
 				title="Retries, timeout and overlap"
 				expanded={expandExecution}
-				summary={
+				summary={({ concurrencyPolicy: policy }) =>
 					policy === 'forbid'
 						? 'Skip overlaps'
 						: policy === 'allow'
@@ -501,27 +560,39 @@ function OpenJobForm({
 
 				<form.AppField name="concurrencyPolicy">
 					{(field) => (
-						<field.RadioGroupField
-							label="If the previous run is still active"
-							options={[
-								{
-									value: 'forbid',
-									label: 'Skip this fire',
-									description: 'The scheduled occurrence is recorded as skipped.',
-								},
-								{
-									value: 'allow',
-									label: 'Run anyway',
-									description: 'Runs overlap, each in its own sandbox.',
-								},
-							]}
-						/>
+						<>
+							<field.RadioGroupField
+								label="If the previous run is still active"
+								options={[
+									{
+										value: 'forbid',
+										label: 'Skip this fire',
+										description: 'Record the run as skipped.',
+									},
+									{
+										value: 'allow',
+										label: 'Run anyway',
+										description: 'Run in a separate sandbox.',
+									},
+								]}
+							/>
+							{field.state.value === 'unknown' && (
+								<p className="text-xs text-destructive">{UNKNOWN_POLICY}</p>
+							)}
+						</>
 					)}
 				</form.AppField>
-				{policy === 'unknown' && <p className="text-xs text-destructive">{UNKNOWN_POLICY}</p>}
 			</JobSettings>
-			{alertsAvailable && (
-				<JobSettings title="Project alerts" summary={alerts || 'Off'}>
+			{capabilities?.project_alerts?.available && (
+				<JobSettings
+					form={form}
+					title="Project alerts"
+					summary={(values) =>
+						notificationEvents(values)
+							.map((event) => (event === 'failure' ? 'Failure' : 'Success'))
+							.join(' and ') || 'Off'
+					}
+				>
 					{alertFields.map(({ name, label }) => (
 						<form.AppField key={name} name={name}>
 							{(field) => (
@@ -532,11 +603,17 @@ function OpenJobForm({
 						</form.AppField>
 					))}
 					<p className="text-xs text-muted-foreground">
-						Delivered to the project’s alert destinations subscribed to job events.
+						Sent to project destinations subscribed to job events.
 					</p>
 				</JobSettings>
 			)}
-			<JobSettings title="App access" summary={access}>
+			<JobSettings
+				form={form}
+				title="App access"
+				summary={({ consumerExecution, consumerHistory }) =>
+					`${consumerExecution ? 'Can run' : 'Cannot run'} · ${consumerHistory} history`
+				}
+			>
 				<form.AppField name="consumerExecution">
 					{(field) => (
 						<field.SwitchField>
@@ -552,13 +629,13 @@ function OpenJobForm({
 								{
 									value: 'private',
 									label: 'Private',
-									description: 'Visible only to the person who started the run and editors.',
+									description: 'Only the person who ran the job and editors.',
 								},
 								{
 									value: 'shared',
 									label: 'Shared',
 									description:
-										'Other authorized app users can see run summaries, metadata, and completed parameters.',
+										'App users can see run summaries, metadata and completed parameters.',
 								},
 							]}
 						/>
@@ -568,18 +645,6 @@ function OpenJobForm({
 			<p className="-mt-2 text-xs text-muted-foreground">
 				Editors can run jobs and see all results. Only editors can view logs.
 			</p>
-
-			{stale && (
-				<div role="alert" className="rounded-md border p-3 text-sm">
-					<p>
-						This job changed while you were editing. Reloading replaces your draft with the saved
-						job.
-					</p>
-					<Button isDisabled={reload.isPending} onPress={() => void reloadSaved()}>
-						Reload saved job
-					</Button>
-				</div>
-			)}
-		</FormDialog>
+		</>
 	);
 }
