@@ -27,18 +27,17 @@ Editors configure two independent settings in **New job** or **Edit job**, or th
 
 Disabling app execution does not change history sharing.
 
-Scoped credentials need `job.trigger` plus source access (`app.read` or `project.read`) to invoke an opted-in job.
-The `run` token preset includes `job.trigger`; the `read` preset does not.
-Existing `notebook.write` credentials retain editor execution without a separate read grant.
-Signed-in consumers still need current source access and the job's execution opt-in.
+To start a consumer run, a scoped token needs `job.trigger` and either
+`app.read` or `project.read`. Use the `run` preset for both grants.
+Editors can start runs with `notebook.write` alone.
 
-Shared summaries include run/source identity, status, triggerer, timestamps, tags,
-metadata, and completed parameters. Active parameters, diagnostics, and rendered output stay
-restricted to the triggerer and editors. Raw logs remain editor-only.
+Shared history shows run and source IDs, status, who started the run,
+timestamps, tags, metadata, and completed parameters. Only editors and the
+person who started the run can see active parameters, diagnostics, or output.
+Tags filter history and never grant access.
 
-Every request checks current project and notebook access. Disabling sharing restricts
-future reads but cannot recall viewed data. Deleted sources are unavailable.
-Tags only filter history: matching tags never grant access or combine job policies.
+The hub checks current project and notebook access on every request.
+Sharing changes apply to future reads. Deleted notebooks are unavailable.
 
 To reuse completed inputs, submit their parameters to the current job.
 The new run records the current caller and source version. It continues after the
@@ -180,16 +179,17 @@ A live run differs from other runs:
 Limits of the live view:
 
 - It is read-only. Table search, pagination, and other kernel calls do not work.
-- The live HTML includes notebook source. Console output is available to editors on the
-  **Logs** tab after the run ends.
+- Editors can read console output on the **Logs** tab after the run ends.
 - Outputs over 4 MiB, and outputs that reference kernel-served files, appear
   only in the stored output.
 - Each open view runs one sandbox command per event batch. An API
   replica serves at most eight views of a run.
 
-Following requires access to the run’s output. The view expires at the earliest of one hour,
-the run deadline, or the caller’s credential or entitlement expiry. Before sending more
-events, the hub rechecks access, including PAT revocation, if 10 seconds have elapsed.
+The live view lasts at most one hour and ends at the run deadline or when
+the caller’s credential or entitlement expires, whichever comes first.
+The hub checks access and personal access token (PAT) revocation on every
+connection, including reconnects. On an open stream, it repeats the check
+before sending the next event after 10 seconds.
 
 ## Run states
 
@@ -269,14 +269,19 @@ for the intended notebooks before using this configuration in production.
 | See job definitions               | Yes                               | Yes                          |
 | See run history                   | Own runs, or shared history       | Yes                          |
 | Open rendered output              | Own runs                          | Yes                          |
-| Follow a running run              | Own runs                          | Yes                          |
+| Follow a live run                 | Own runs                          | Yes                          |
 | Create, configure, or delete jobs | No                                | Yes                          |
 | Trigger a run                     | With `consumer_execution` enabled | Yes                          |
 | Stop a run                        | Own runs, with current access     | Yes                          |
 | Read raw logs                     | No                                | Yes                          |
 
-All access requires current project and notebook authorization.
-Raw logs can contain environment values and tracebacks.
+Only callers with `project.read` can see notebook source in live or stored
+output. With app access alone, people can see rendered results, including
+charts, without code, console messages, or tracebacks. The hub withholds
+exports it cannot safely render.
+
+Keep secrets out of displayed results. Raw logs may contain environment
+values and tracebacks.
 
 > **Security note.** A run executes the notebook's code with the project's
 > resolved [integration secrets](./integration-secrets.md) and federated
@@ -318,16 +323,17 @@ Job creation and manual triggers accept an `Idempotency-Key`.
 | `GET`    | `/{jid}/runs/{rid}`        | One run.                                                 |
 | `POST`   | `/{jid}/runs/{rid}/cancel` | Cancel (runs are history; never deleted individually).   |
 | `GET`    | `/{jid}/runs/{rid}/html`   | Rendered output, raw `text/html`.                        |
-| `POST`   | `/{jid}/runs/{rid}/follow` | Live view of a running run; see below.                   |
+| `POST`   | `/{jid}/runs/{rid}/follow` | Live view during execution.                              |
 | `GET`    | `/{jid}/runs/{rid}/logs`   | Captured logs, raw `text/plain`, editor-only.            |
 
 The CLI exposes the same operations under `jobs …`, except `follow`.
 
 `follow` returns `{ html, expires_at }` for a `running` run with `live: true`.
-The HTML embeds a credential for the caller and the run. Show it in a frame with
-`sandbox="allow-scripts"`, and request a new view before `expires_at`. Any other
-run answers 409 with code `RUN_NOT_FOLLOWABLE`. So does a live run in its first
-seconds; retry while it is running.
+The HTML embeds a credential scoped to the caller, run, and permitted output.
+Use a frame with `sandbox="allow-scripts"` and request a new view before
+`expires_at`. If the stream rejects the credential, request a fresh view.
+A run that cannot be followed returns 409 with code `RUN_NOT_FOLLOWABLE`.
+During startup, retry while the run is still active.
 
 ## Run metadata
 
@@ -384,9 +390,11 @@ stdout, or stderr.
 
 ## Cooperative stop
 
-Editors can stop any run. With current source access, users can stop their own runs
-even after consumer execution is disabled. Scoped credentials need `job.trigger` or
-`notebook.write` to stop a run.
+Editors can stop any run. People who still have access to the app or notebook
+can stop their own runs even after an editor disables consumer execution.
+A scoped token also needs `job.trigger` or `notebook.write`. A read-only token
+cannot stop a run, even for the person who started it.
+
 Call `jobs.stop(job_id, run_id, grace_seconds=30)`, or send `grace_seconds` to the REST cancel operation.
 Grace accepts integers from 1 through 300, capped by the execution deadline.
 Without grace, cancellation is immediate. Queued and provisioning runs always cancel immediately.

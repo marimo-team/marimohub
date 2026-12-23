@@ -17,7 +17,11 @@ import {
 	toPublicJobDefinition,
 	toPublicJobRun,
 } from '@marimo-hub/core';
-import { appendJobRunFinishEvent, isTerminalRunStatus } from '@marimo-hub/core/jobs';
+import {
+	appendJobRunFinishEvent,
+	isTerminalRunStatus,
+	renderedRunHtml,
+} from '@marimo-hub/core/jobs';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import type { JobRun } from '@marimo-hub/core';
 import type { HonoEnv } from '../context';
@@ -33,11 +37,13 @@ import {
 	resolveJobAccess,
 	visibleJobRun,
 	getJobCapabilities,
+	canReadRunSource,
 	loadAuthorizedJob,
 	authorizeJobNotebook,
 	listNotebookJobs,
 	loadJobRun,
 	loadReadableRun,
+	recheckReadableRun,
 	createNotebookJob,
 	updateNotebookJob,
 	triggerJobRun,
@@ -586,8 +592,13 @@ app.openapi(cancelRun, async (c) => {
 app.openapi(getRunHtml, async (c) => {
 	const deps = c.get('deps');
 	const { pid, nid, jid, rid } = c.req.valid('param');
-	const { run } = await loadReadableRun(deps, c.get('user'), pid, nid, jid, rid);
-	const html = await deps.services.jobRuns.readHtml(run);
+	const user = c.get('user');
+	const { run } = await loadReadableRun(deps, user, pid, nid, jid, rid);
+	let html = await deps.services.jobRuns.readHtml(run);
+	if (html !== null) {
+		const { target } = await recheckReadableRun(deps, user, pid, nid, jid, rid);
+		if (!(await canReadRunSource(deps, target))) html = renderedRunHtml(html);
+	}
 	if (html === null) return fail(c, 'NO_RUN_OUTPUT', 'This run captured no output', 404);
 	rawOutputHeaders(c, run);
 	// Notebook-authored HTML (marimo's export embeds scripts) must never run
@@ -599,8 +610,8 @@ app.openapi(getRunHtml, async (c) => {
 app.openapi(followRun, async (c) => {
 	const deps = c.get('deps');
 	const { pid, nid, jid, rid } = c.req.valid('param');
-	const { run } = await loadReadableRun(deps, c.get('user'), pid, nid, jid, rid);
-	const view = await runFollowView(deps, c.get('user'), run, c.req.raw);
+	const { target, run } = await loadReadableRun(deps, c.get('user'), pid, nid, jid, rid);
+	const view = await runFollowView(deps, target, run, c.req.raw);
 	if (!view) throw new RunNotFollowableError();
 	c.header('Cache-Control', 'private, no-store');
 	return c.json({ success: true, data: view }, 200);

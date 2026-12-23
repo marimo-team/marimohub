@@ -8,6 +8,7 @@ import { principalSchema } from '../../internal/principalSchema';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
 import type { JobRun } from '../../schema';
 import { shellQuote } from '../runtime/shell';
+import { renderedRunHtml } from './renderedOutput';
 import { JOB_OUTPUT_FILE } from './JobRunner';
 import {
 	FOLLOW_SHELL_FILE,
@@ -26,7 +27,8 @@ const BATCH_TIMEOUT_MS = 25_000;
 
 export const RUN_FOLLOW_TOKEN_TTL_MS = 60 * 60_000;
 const TOKEN_PREFIX = 'mhub_follow_';
-const AUDIENCE = 'marimohub:run-follow:v1';
+// A v1 follower ignores includeSource. Its replicas must reject these tokens.
+const AUDIENCE = 'marimohub:run-follow:v2';
 
 /**
  * Runs inside the job sandbox: relays one bounded batch of the run's notebook stream from the
@@ -38,7 +40,11 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 
 # A follower renders outputs only; console text and variable previews would be relayed unseen.
-KINDS = "output" if sys.argv[3:] == ["outputs"] else "notebook,document,cell,runtime,run,execution,output,input"
+KINDS = {
+    "outputs": "output",
+    "rendered": "document,cell,execution,output",
+    "view": "notebook,document,cell,runtime,run,execution,output,input",
+}[sys.argv[3] if len(sys.argv) > 3 else "view"]
 # Bytes of event data in one reply. An output that does not fit an empty reply is replaced.
 BATCH_LIMIT = 4 * 1024 * 1024
 TOO_LARGE = "This output is too large to follow live. It appears when the run finishes."
@@ -124,6 +130,7 @@ const RunFollowReplySchema = z.union([
 	z.object({ gone: z.literal(true) }),
 ]);
 
+export type RunFollowMode = 'view' | 'outputs' | 'rendered';
 export type RunFollowEvent = z.infer<typeof RunFollowEventSchema>;
 /** `gone` means the run's marimo host is not serving: it has not started, or it has exited. */
 export type RunFollowBatch = { events: RunFollowEvent[] } | { gone: true };
@@ -160,10 +167,10 @@ export async function readRunEvents(
 	run: LiveJobRun,
 	cursor: string | undefined,
 	signal?: AbortSignal,
-	mode: 'view' | 'outputs' = 'view',
+	mode: RunFollowMode = 'view',
 ): Promise<RunFollowBatch> {
 	const unavailable = () => new UnavailableError('The run event stream is unavailable');
-	const command = `python3 -c ${shellQuote(JOB_FOLLOW_CLIENT)} ${shellQuote(hostFile(run, HOST_DESCRIPTOR_FILE))} ${shellQuote(cursor ?? '')}${mode === 'outputs' ? ' outputs' : ''}`;
+	const command = `python3 -c ${shellQuote(JOB_FOLLOW_CLIENT)} ${shellQuote(hostFile(run, HOST_DESCRIPTOR_FILE))} ${shellQuote(cursor ?? '')}${mode === 'view' ? '' : ` ${mode}`}`;
 	const result = await withDeadline(
 		sandbox.exec(command, { timeout: BATCH_TIMEOUT_MS, maxOutputBytes: MAX_BATCH_BYTES }),
 		{ timeoutMs: BATCH_TIMEOUT_MS + 5_000, timeoutError: unavailable, signal },
@@ -187,7 +194,7 @@ export async function readRunEvents(
 export async function readRunFollowShell(
 	sandbox: SandboxInstance,
 	run: LiveJobRun,
-	target: { url: string; token: string },
+	target: { url: string; token: string; includeSource?: boolean },
 ): Promise<string | undefined> {
 	const path = hostFile(run, FOLLOW_SHELL_FILE);
 	const result = sandbox.readFileBounded
@@ -204,6 +211,7 @@ export async function readRunFollowShell(
 	if (!html.includes(FOLLOW_URL_PLACEHOLDER) || !html.includes(FOLLOW_TOKEN_PLACEHOLDER)) {
 		throw new UnavailableError('The run follow view is unavailable');
 	}
+	if (target.includeSource === false) return renderedRunHtml(html, target) ?? undefined;
 	// Both values land inside a JSON string in the page; neither may close it.
 	const embed = (value: string) => JSON.stringify(value).slice(1, -1).replaceAll('<', '\\u003c');
 	return html
@@ -215,6 +223,7 @@ const claimsSchema = z.object({
 	audience: z.literal(AUDIENCE),
 	expiresAt: z.number(),
 	principal: principalSchema,
+	includeSource: z.boolean(),
 	projectId: z.string().refine(ProjectId.is),
 	notebookId: z.string().refine(NotebookId.is),
 	jobId: z.string().refine(JobId.is),
