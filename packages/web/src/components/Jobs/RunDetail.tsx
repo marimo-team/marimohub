@@ -196,7 +196,8 @@ export function RunDetail({ job, run, role, pending, onAgain, history, onSelect 
 			)}
 			{canInspect && run.diagnostic_summary && (
 				<p className="whitespace-pre-wrap wrap-anywhere text-sm">
-					<span className="font-medium">Message from the job</span> {run.diagnostic_summary}
+					<span className="block font-medium">Message from the job</span>
+					{run.diagnostic_summary}
 				</p>
 			)}
 			{run.error && (

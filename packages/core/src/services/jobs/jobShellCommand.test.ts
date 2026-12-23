@@ -91,7 +91,7 @@ it('runs maximum-size parameters from a private script and removes it before lau
 	expect(parseExitCode(stdout)).toBe(0);
 	expect(JSON.parse(stdout.split('\n')[0])).toEqual([
 		'--',
-		...Object.entries(parameters).flatMap(([key, value]) => [`--${key}`, value]),
+		...Object.entries(parameters).map(([key, value]) => `--${key}=${value}`),
 	]);
 });
 
@@ -126,7 +126,7 @@ it('preserves quoted inline arguments when timeout is unavailable', async () => 
 		parameters: { label: value },
 	});
 	const { stdout } = await exec('sh', ['-c', `command() { return 1; }\n${command}`]);
-	expect(stdout).toContain(`--\n--label\n${value}\n`);
+	expect(stdout).toContain(`--\n--label=${value}\n`);
 	expect(parseExitCode(stdout)).toBe(0);
 	expect(calls.writeFiles).toHaveLength(0);
 });

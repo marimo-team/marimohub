@@ -248,7 +248,7 @@ Path(${JSON.stringify(received)}).write_text(json.dumps(mo.cli_args().to_dict())
 			};
 			const command = await jobShellCommand(makeFakeSandbox().instance, root, start, {
 				timeout_seconds: 60,
-				live: mode === 'live',
+				live: mode === 'live' ? { workdir: root } : undefined,
 				parameters: {
 					...text,
 					count: '-2',
