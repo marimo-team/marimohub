@@ -148,10 +148,9 @@ describe('following a live run', () => {
 		`/projects/${pid}/notebooks/${nid}/jobs/${jid}/runs/${run.run_id}/follow`;
 
 	async function view(run: JobRun, who = api(), headers?: Record<string, string>) {
-		const data = await expectOk(
-			await who.request('POST', followPath(run), undefined, headers),
-			'jobs.runs.follow',
-		);
+		const response = await who.request('POST', followPath(run), undefined, headers);
+		expect(response.headers.get('cache-control')).toBe('private, no-store');
+		const data = await expectOk(response, 'jobs.runs.follow');
 		const token = /"authToken":\s*"([^"]+)"/.exec(data.html)?.[1];
 		expect(token).toMatch(/^mhub_follow_/);
 		return { ...data, token: token! };
@@ -430,6 +429,30 @@ describe('following a live run', () => {
 			expect(await response.text()).toBe('');
 			expect(cursors).toEqual(['e:0']);
 		});
+	});
+
+	it('advertises follow for output readers on live, attachable deployments without touching compute', async () => {
+		const run = await liveRun(true, { triggeredBy: VIEWER });
+		const url = followPath(run).replace('/follow', '');
+		for (const [reader, follow] of [
+			[api(EDITOR), true],
+			[api(VIEWER), true],
+			[api(EDITOR, false), false],
+		] as const) {
+			const detail = await expectOk(await reader.request('GET', url), 'jobs.runs.get');
+			expect(detail.actions?.follow).toBe(follow);
+		}
+		const expired = await liveRun(true, { deadlineMs: -1000 });
+		const expiredUrl = followPath(expired).replace('/follow', '');
+		expect(
+			(await expectOk(await api(EDITOR).request('GET', expiredUrl), 'jobs.runs.get')).actions
+				?.follow,
+		).toBe(false);
+		compute = { ...compute, connectExisting: undefined };
+		expect(
+			(await expectOk(await api(EDITOR).request('GET', url), 'jobs.runs.get')).actions?.follow,
+		).toBe(false);
+		expect(attached).toEqual([]);
 	});
 
 	it('marks a live run and binds its view to this deployment and a private token', async () => {

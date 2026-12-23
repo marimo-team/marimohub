@@ -2096,6 +2096,26 @@ export interface paths {
 		patch?: never;
 		trace?: never;
 	};
+	'/api/v1/projects/{pid}/jobs': {
+		parameters: {
+			query?: never;
+			header?: never;
+			path?: never;
+			cookie?: never;
+		};
+		/**
+		 * List job definitions across a project
+		 * @description Includes paused, manual and never-run jobs. The scan limit (default 100, maximum 500) counts empty notebooks. Follow next_cursor even on empty pages. Restart on cursor expiry (400) or to refresh definitions.
+		 */
+		get: operations['projects.jobs.list'];
+		put?: never;
+		post?: never;
+		delete?: never;
+		options?: never;
+		head?: never;
+		patch?: never;
+		trace?: never;
+	};
 	'/api/v1/projects/{pid}/notebooks/{nid}/jobs': {
 		parameters: {
 			query?: never;
@@ -5709,6 +5729,17 @@ export interface components {
 		};
 		Job: {
 			id: string;
+			notebook_title?: string;
+			/** @description Caller-specific permissions. Treat absent actions as unavailable. */
+			actions?: {
+				trigger: boolean;
+				manage: boolean;
+			};
+			/**
+			 * Format: date-time
+			 * @description Next scheduled instant for an enabled schedule, when known.
+			 */
+			next_scheduled_at?: string;
 			notebook_id: string;
 			project_id: string;
 			name: string;
@@ -5852,6 +5883,17 @@ export interface components {
 				[key: string]: string;
 			};
 			run_id: string;
+			notebook_title?: string;
+			job_name?: string;
+			/** @description Actions available to this caller for this attempt. Treat absent actions as unavailable. */
+			actions?: {
+				trigger: boolean;
+				manage: boolean;
+				stop: boolean;
+				inspect_output: boolean;
+				follow: boolean;
+				read_logs: boolean;
+			};
 			job_id: string;
 			notebook_id: string;
 			project_id: string;
@@ -21599,6 +21641,112 @@ export interface operations {
 			};
 			/** @description Conflict */
 			409: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Request body too large */
+			413: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Validation error */
+			422: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Internal server error */
+			500: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Service unavailable */
+			503: {
+				headers: {
+					/** @description Seconds to wait before retrying. */
+					'Retry-After': string;
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+		};
+	};
+	'projects.jobs.list': {
+		parameters: {
+			query?: {
+				limit?: number;
+				cursor?: string;
+				notebook_id?: string;
+				/** @description Case-insensitive substring of the job name. */
+				q?: string;
+			};
+			header?: never;
+			path: {
+				pid: string;
+			};
+			cookie?: never;
+		};
+		requestBody?: never;
+		responses: {
+			/** @description Authorized jobs */
+			200: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': {
+						/** @enum {boolean} */
+						success: true;
+						data: components['schemas']['JobPage'];
+					};
+				};
+			};
+			/** @description Bad request */
+			400: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Authentication required */
+			401: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Access forbidden */
+			403: {
+				headers: {
+					[name: string]: unknown;
+				};
+				content: {
+					'application/json': components['schemas']['ErrorResponse'];
+				};
+			};
+			/** @description Not found */
+			404: {
 				headers: {
 					[name: string]: unknown;
 				};

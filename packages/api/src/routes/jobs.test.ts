@@ -8,6 +8,7 @@ import {
 	createServices,
 	paths,
 	SandboxId,
+	UnavailableError,
 } from '@marimo-hub/core';
 import type {
 	AuthorizationAction,
@@ -16,7 +17,7 @@ import type {
 	SandboxProvider,
 	UserId,
 } from '@marimo-hub/core';
-import { ACTOR, uid } from '@marimo-hub/core/testing';
+import { ACTOR, uid, localResourceSecurity, makeSubjectContext } from '@marimo-hub/core/testing';
 import type { MemoryBucket } from '@marimo-hub/core/testing';
 import { DEFAULT_JOBS_CONFIG } from '../context';
 import {
@@ -318,6 +319,152 @@ describe('Job routes', () => {
 				},
 			},
 		}).request;
+
+	it.each(executionGrants.filter(({ actions }) => actions[0] !== 'notebook.write'))(
+		'projects caller actions for $actions across lists and detail',
+		async ({ actions, allowed }) => {
+			const job = await createJob({ name: 'consumer', consumer_execution: true });
+			const url = `${base()}/${job.id}`;
+			const run = await expectOk(await request('POST', `${url}/runs`), 'jobs.runs.trigger', 201);
+			const read = scoped(actions);
+			const definition = await expectOk(await read('GET', url), 'jobs.get');
+			expect(definition.actions).toEqual({ trigger: allowed, manage: false });
+			expect(
+				(await expectOk(await read('GET', `/projects/${pid}/jobs`), 'projects.jobs.list')).items,
+			).toEqual([definition]);
+			const detail = `${url}/runs/${run.run_id}`;
+			const response = await read('GET', detail);
+			expect(response.headers.get('cache-control')).toBe('private, no-store');
+			const data = await expectOk(response, 'jobs.runs.get');
+			expect(data).toMatchObject({
+				job_name: 'consumer',
+				notebook_title: 'nb',
+				actions: {
+					trigger: allowed,
+					manage: false,
+					stop: allowed,
+					follow: false,
+					inspect_output: false,
+					read_logs: false,
+				},
+			});
+			expect((await expectOk(await read('GET', `${url}/runs`), 'jobs.runs.list')).items).toEqual([
+				data,
+			]);
+			expect(
+				(await expectOk(await read('GET', `/projects/${pid}/runs`), 'projects.runs.list')).items,
+			).toEqual([data]);
+			await expectOk(await request('PATCH', url, { consumer_execution: false, name: 'changed' }));
+			expect(await expectOk(await read('GET', detail), 'jobs.runs.get')).toMatchObject({
+				job_name: 'changed',
+				actions: { trigger: false, stop: allowed },
+			});
+			const stored = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(run.run_id));
+			for (const field of ['actions', 'notebook_title', 'job_name'])
+				expect(stored).not.toHaveProperty(field);
+		},
+	);
+
+	it.each([
+		{ labeled: true, hasRead: false, allowed: false },
+		{ labeled: true, hasRead: true, allowed: true },
+		{ labeled: false, hasRead: false, allowed: true },
+	])(
+		'matches management and logs to mixed grants (labeled=$labeled, project.read=$hasRead)',
+		async ({ labeled, hasRead, allowed }) => {
+			const job = await createJob();
+			const path = `${base()}/${job.id}`;
+			const run = await expectOk(await request('POST', `${path}/runs`), 'jobs.runs.trigger', 201);
+			const stored = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(run.run_id));
+			const output = await services.jobRuns.putOutputs(stored, { logs: 'diagnostic' });
+			await services.jobRuns.transition(stored, 'fail', () => ({ output }));
+			if (labeled) {
+				const meta = await services.notebooks.getNotebookMeta(pid, nid);
+				await bucket.put(
+					paths.project(pid).notebook(nid).meta,
+					JSON.stringify({
+						...meta,
+						security_labels: { classification: 'SECRET', compartments: ['finance'] },
+					}),
+				);
+			}
+			const actions: AuthorizationAction[] = ['app.read', 'notebook.write'];
+			if (hasRead) actions.push('project.read');
+			const caller = createTestApi({
+				bucket,
+				userId: EDITOR,
+				subject: {
+					credential: {
+						kind: 'personal-access-token',
+						id: 'mixed',
+						grant: { actions, projects: [pid] },
+					},
+				},
+				deps: {
+					resourceSecurity: localResourceSecurity(
+						['UNCLASSIFIED', 'SECRET'],
+						makeSubjectContext({ compartments: ['finance'] }),
+					),
+				},
+			}).request;
+			const detail = `${path}/runs/${run.run_id}`;
+			const patch = await caller('PATCH', path, { enabled: false });
+			const logs = await caller('GET', `${detail}/logs`);
+			expect(patch.status).toBe(allowed ? 200 : 404);
+			expect(logs.status).toBe(allowed ? 200 : 404);
+			const definition = await expectOk(await caller('GET', path), 'jobs.get');
+			expect(definition.actions?.manage).toBe(allowed);
+			const attempt = await expectOk(await caller('GET', detail), 'jobs.runs.get');
+			expect(attempt.actions).toMatchObject({ manage: allowed, read_logs: allowed });
+			expect(
+				(await expectOk(await caller('GET', `/projects/${pid}/runs`), 'projects.runs.list')).items,
+			).toEqual([attempt]);
+			expect(
+				(await expectOk(await caller('GET', `/projects/${pid}/jobs`), 'projects.jobs.list')).items,
+			).toEqual([definition]);
+		},
+	);
+
+	it('limits captured output actions to editors and the triggerer and omits stop for finished attempts', async () => {
+		const job = await createJob({
+			name: 'report',
+			consumer_history: 'shared',
+			consumer_execution: true,
+		});
+		const url = `${base()}/${job.id}/runs`;
+		const run = await expectOk(await as(VIEWER)('POST', url), 'jobs.runs.trigger', 201);
+		const stored = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(run.run_id));
+		await services.jobRuns.transition(stored, 'fail', () => ({
+			output: { html_bytes: 40, logs_bytes: 10 },
+		}));
+		const detail = `${url}/${run.run_id}`;
+		const other = uid('other');
+		await services.projects.addMember(pid, { user_id: other }, 'app-user', ACTOR);
+		for (const user of [other, VIEWER]) {
+			const reader = as(user);
+			const summary = await expectOk(await reader('GET', detail), 'jobs.runs.get');
+			expect(summary.actions).toEqual({
+				trigger: true,
+				manage: false,
+				stop: false,
+				inspect_output: user === VIEWER,
+				read_logs: false,
+				follow: false,
+			});
+			expect(
+				(await expectOk(await reader('GET', `/projects/${pid}/runs`), 'projects.runs.list')).items,
+			).toEqual([summary]);
+		}
+		const editor = await expectOk(await request('GET', detail), 'jobs.runs.get');
+		expect(editor.actions).toEqual({
+			trigger: true,
+			manage: true,
+			stop: false,
+			inspect_output: true,
+			read_logs: true,
+			follow: false,
+		});
+	});
 
 	it.each(executionGrants)(
 		'requires an execution grant for $actions',
@@ -750,6 +897,29 @@ describe('Job routes', () => {
 		await expectError(await api.request('GET', `${base()}/${job.id}`), 404, 'NOT_FOUND');
 	});
 
+	it('checks deletion once per job per request and propagates fence read failures', async () => {
+		const job = await createJob({ name: 'report', consumer_execution: true });
+		const path = `${base()}/${job.id}`;
+		const history = `/projects/${pid}/runs`;
+		const api = createTestApi({ bucket, userId: VIEWER });
+		for (let i = 0; i < 3; i++) await expectOk(await api.request('POST', `${path}/runs`), 201);
+		const fence = vi.spyOn(api.deps.services.jobs, 'isDeleting');
+		const list = async () =>
+			(await expectOk(await api.request('GET', history), 'projects.runs.list')).items;
+		expect((await list()).map((run) => run.actions?.trigger)).toEqual([true, true, true]);
+		expect(fence).toHaveBeenCalledOnce();
+		await services.jobs.beginDelete(pid, nid, job.id, ACTOR);
+		const runs = await list();
+		expect(runs.map((run) => run.actions?.trigger)).toEqual([false, false, false]);
+		expect(fence).toHaveBeenCalledTimes(2);
+		expect(runs[0].actions?.stop).toBe(true);
+		await expectOk(await api.request('POST', `${path}/runs/${runs[0].run_id}/cancel`));
+		fence.mockRejectedValue(new UnavailableError('unavailable'));
+		for (const url of [path, history, `${path}/runs`, `${path}/runs/${runs[0].run_id}`]) {
+			await expectError(await api.request('GET', url), 503);
+		}
+	});
+
 	it('rejects a trigger that overlaps deletion', async () => {
 		const job = await createJob();
 		const queued = await expectOk(
@@ -782,8 +952,26 @@ describe('Job routes', () => {
 			'if-match': job.updated_at,
 		});
 		await destroying;
-		await expectError(await request('POST', `${base()}/${job.id}/runs`), 404, 'NOT_FOUND');
-		releaseDestroy();
+		try {
+			const path = `${base()}/${job.id}`;
+			await expectError(await request('POST', `${path}/runs`), 404, 'NOT_FOUND');
+			await expectError(await request('PATCH', path, { enabled: false }), 404, 'NOT_FOUND');
+			const actions = { trigger: false, manage: false };
+			expect((await expectOk(await request('GET', path), 'jobs.get')).actions).toEqual(actions);
+			const detail = await expectOk(
+				await request('GET', `${path}/runs/${run.run_id}`),
+				'jobs.runs.get',
+			);
+			expect(detail.actions).toMatchObject(actions);
+			expect(
+				(await expectOk(await request('GET', `${path}/runs`), 'jobs.runs.list')).items,
+			).toEqual([detail]);
+			expect(
+				(await expectOk(await request('GET', `/projects/${pid}/runs`), 'projects.runs.list')).items,
+			).toEqual([detail]);
+		} finally {
+			releaseDestroy();
+		}
 		await expectOk(await deleting);
 		expect(await services.jobRuns.listActive()).toEqual([]);
 	});
@@ -906,6 +1094,7 @@ describe('Job routes', () => {
 
 		const html = await request('GET', `${runPath}/html`);
 		expect(html.status).toBe(200);
+		expect(html.headers.get('cache-control')).toBe('private, no-store');
 		expect(html.headers.get('content-type')).toContain('text/html');
 		expect(html.headers.get('content-security-policy')).toBe('sandbox allow-scripts');
 		expect(html.headers.get('x-marimohub-run-id')).toBe(queued.run_id);
@@ -918,6 +1107,7 @@ describe('Job routes', () => {
 
 		const logs = await request('GET', `${runPath}/logs`);
 		expect(logs.status).toBe(200);
+		expect(logs.headers.get('cache-control')).toBe('private, no-store');
 		expect(logs.headers.get('content-type')).toContain('text/plain');
 		expect(await logs.text()).toBe('line 1');
 	});
@@ -1253,20 +1443,32 @@ describe('Job routes', () => {
 			await expectError(await request('POST', `${base()}/${job.id}/runs`), 404, 'NOT_FOUND');
 		});
 
-		it('replays a create with the same Idempotency-Key instead of creating twice', async () => {
-			const headers = { 'idempotency-key': 'create-1' };
-			const a = await expectOk(
-				await request('POST', base(), { name: 'once' }, headers),
-				'jobs.create',
-				201,
-			);
-			const b = await expectOk(
-				await request('POST', base(), { name: 'once' }, headers),
-				'jobs.create',
-				201,
-			);
-			expect(b.id).toBe(a.id);
+		it('replays the original receipt without advertising deleted jobs as actionable', async () => {
+			const create = async () =>
+				expectOk(
+					await request(
+						'POST',
+						base(),
+						{ name: 'once', schedule: { cron: '0 9 * * *', timezone: 'UTC' } },
+						{ 'idempotency-key': 'create-1' },
+					),
+					'jobs.create',
+					201,
+				);
+			const first = await create();
+			expect(first.next_scheduled_at).toBeDefined();
+			expect(await create()).toEqual(first);
 			expect(await expectPage(await request('GET', base()))).toHaveLength(1);
+			const jid = JobId.parse(first.id);
+			await services.jobs.beginDelete(pid, nid, jid, ACTOR);
+			const deleting = await create();
+			await services.jobs.finishDelete(pid, nid, jid);
+			for (const replay of [deleting, await create()]) {
+				expect(replay.id).toBe(first.id);
+				expect(replay.actions).toEqual({ trigger: false, manage: false });
+				expect(replay.next_scheduled_at).toBeUndefined();
+			}
+			expect(await expectPage(await request('GET', base()))).toHaveLength(0);
 		});
 
 		it('still cancels when the sandbox destroy fails', async () => {

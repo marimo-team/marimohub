@@ -1,6 +1,6 @@
 export { renderedEventData } from './renderedEvents';
 export { renderedRunHtml } from './renderedOutput';
-export { JobsService } from './JobsService';
+export { JobsService, nextScheduledAt } from './JobsService';
 export type { CreateJobInput, JobLimits, UpdateJobInput } from './JobsService';
 export { JobRunService } from './JobRunService';
 export type { EnqueueRunInput } from './JobRunService';

@@ -5563,6 +5563,23 @@ components:
         id:
           type: string
           pattern: ^job-[0-9a-z]{16}$
+        notebook_title:
+          type: string
+        actions:
+          type: object
+          properties:
+            trigger:
+              type: boolean
+            manage:
+              type: boolean
+          required:
+            - trigger
+            - manage
+          description: Caller-specific permissions. Treat absent actions as unavailable.
+        next_scheduled_at:
+          type: string
+          format: date-time
+          description: Next scheduled instant for an enabled schedule, when known.
         notebook_id:
           type: string
         project_id:
@@ -5872,6 +5889,34 @@ components:
         run_id:
           type: string
           pattern: ^run_[0-9A-HJKMNP-TV-Z]{26}$
+        notebook_title:
+          type: string
+        job_name:
+          type: string
+        actions:
+          type: object
+          properties:
+            trigger:
+              type: boolean
+            manage:
+              type: boolean
+            stop:
+              type: boolean
+            inspect_output:
+              type: boolean
+            follow:
+              type: boolean
+            read_logs:
+              type: boolean
+          required:
+            - trigger
+            - manage
+            - stop
+            - inspect_output
+            - follow
+            - read_logs
+          description: Actions available to this caller for this attempt. Treat absent
+            actions as unavailable.
         job_id:
           type: string
         notebook_id:
@@ -23819,6 +23864,123 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/jobs:
+    get:
+      operationId: projects.jobs.list
+      tags:
+        - Jobs
+      summary: List job definitions across a project
+      description: Includes paused, manual and never-run jobs. The scan limit (default
+        100, maximum 500) counts empty notebooks. Follow next_cursor even on
+        empty pages. Restart on cursor expiry (400) or to refresh definitions.
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: integer
+            exclusiveMinimum: 0
+            example: 100
+          required: false
+          name: limit
+          in: query
+        - schema:
+            type: string
+            example: WyIyMDI1LTAzLTA1VDE0OjAwOjAwWiIsIm5iLTEiXQ
+          required: false
+          name: cursor
+          in: query
+        - schema:
+            type: string
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+          required: false
+          name: notebook_id
+          in: query
+        - schema:
+            type: string
+            maxLength: 120
+            description: Case-insensitive substring of the job name.
+          required: false
+          description: Case-insensitive substring of the job name.
+          name: q
+          in: query
+      responses:
+        '200':
+          description: Authorized jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/JobPage'
+                required:
+                  - success
+                  - data
+        '400':
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
           content:
             application/json:
               schema:

@@ -27,6 +27,30 @@ To reconnect to your active submissions across app versions, use:
 GET /runs?tag_key=app&tag_value=calibration-runner&status=active&triggered_by_me=true
 ```
 
+## Job definitions and actions
+
+`GET /jobs` includes paused, manual and never-run jobs. Filter by exact
+`notebook_id`, a case-insensitive job name substring (`q`), or both.
+Identify jobs by `notebook_id` and `id`. Use `updated_at` for conditional edits.
+
+`limit` counts scanned entries (default 100, maximum 500). Empty and
+inaccessible notebooks each cost one entry. Filtering by an inaccessible
+or nonexistent notebook returns an empty page with no cursor.
+
+Pass `next_cursor` as `cursor` with the same filters until it is null, even
+after an empty page. Pages preserve catalog order, recheck access and skip
+changed or deleted jobs. Restart to refresh or after cursor expiry (HTTP 400).
+
+Jobs may include `notebook_title` and `next_scheduled_at` (UTC). Runs may
+include `notebook_title` and `job_name`. Enable only explicit `true` values
+in `actions`. The API checks permissions again on use.
+
+- Jobs and runs report `trigger` and `manage`. Both turn off during deletion.
+- Runs also report `stop`, `inspect_output`, `follow` and `read_logs`. Editors and
+  the triggerer can inspect output and follow live runs. Only editors can read logs.
+- On labeled notebooks, `manage` and `read_logs` require both `project.read`
+  and `notebook.write`.
+
 ## Submission tags
 
 Submit immutable tags in the manual run request:

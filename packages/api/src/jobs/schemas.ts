@@ -138,9 +138,21 @@ export const TriggerRunBody = z
 	})
 	.openapi('JobRunTriggerBody');
 
+const JobActions = z.object({
+	trigger: z.boolean(),
+	manage: z.boolean(),
+});
+
 export const JobResponseSchema = z
 	.object({
 		id: z.string().regex(JobId.regex),
+		notebook_title: z.string().optional(),
+		actions: JobActions.optional().describe(
+			'Caller-specific permissions. Treat absent actions as unavailable.',
+		),
+		next_scheduled_at: utcTimestamp()
+			.optional()
+			.describe('Next scheduled instant for an enabled schedule, when known.'),
 		notebook_id: z.string(),
 		project_id: z.string(),
 		name: z.string(),
@@ -166,6 +178,18 @@ export const JobRunResponseSchema = z
 		stop_request: RunStopRequestSchema.optional(),
 		tags: RunTagsSchema.optional(),
 		run_id: z.string().regex(RunId.regex),
+		notebook_title: z.string().optional(),
+		job_name: z.string().optional(),
+		actions: JobActions.extend({
+			stop: z.boolean(),
+			inspect_output: z.boolean(),
+			follow: z.boolean(),
+			read_logs: z.boolean(),
+		})
+			.optional()
+			.describe(
+				'Actions available to this caller for this attempt. Treat absent actions as unavailable.',
+			),
 		job_id: z.string(),
 		notebook_id: z.string(),
 		project_id: z.string(),
