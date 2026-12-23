@@ -1,5 +1,5 @@
-import type { QueryKey } from '@tanstack/react-query';
-import { infiniteQueryOptions, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import type { FetchInfiniteQueryOptions, QueryKey } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import type { components, operations } from '@marimo-hub/client';
 import type { JobRun } from '@/types';
 import { apiClient, apiData, ApiRequestError } from './client';
@@ -15,6 +15,10 @@ type Page = components['schemas']['JobPage'] | components['schemas']['ProjectRun
 export type RunTarget = Pick<JobRun, 'notebook_id' | 'job_id' | 'run_id'>;
 
 export const projectJobsKey = (pid: string) => [...jobKeys.all, 'project', pid] as const;
+
+export function isListUnavailable(error: Error | null) {
+	return error instanceof ApiRequestError && [401, 403, 404].includes(error.status ?? 0);
+}
 
 const MAX_PAGES_PER_LOAD = 3;
 
@@ -44,20 +48,19 @@ function useProjectPages<T extends Page>(
 	queryKey: QueryKey,
 	load: (cursor: string | null, signal: AbortSignal) => Promise<T>,
 ) {
-	const client = useQueryClient();
-	const options = infiniteQueryOptions({
+	const options = {
 		queryKey,
-		initialPageParam: null as string | null,
+		// Refetch only the first batch. maxPages would also evict rows during Load more.
+		pages: 1,
+		initialPageParam: null,
 		queryFn: ({ pageParam, signal }) => load(pageParam, signal),
 		getNextPageParam: (page, _pages, _param, params) =>
 			params.includes(page.next_cursor) ? null : page.next_cursor,
-	});
+	} satisfies FetchInfiniteQueryOptions<T, Error, T, QueryKey, string | null>;
 	const query = useInfiniteQuery(options);
 	const stalled = !query.hasNextPage && query.data?.pages.at(-1)?.next_cursor != null;
 	return {
 		...query,
-		// A normal infinite refetch replays every previously loaded page.
-		refetch: () => client.prefetchInfiniteQuery({ ...options, staleTime: 0, pages: 1 }),
 		error: query.error ?? (stalled ? new Error('Pagination did not advance.') : null),
 		items: query.data?.pages.flatMap<T['items'][number]>((page) => page.items) ?? [],
 	};

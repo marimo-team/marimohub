@@ -4,9 +4,8 @@ import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { notebooksQueryOptions, useDeleteJob, useTriggerJobRun, useUpdateJob } from '@/api/hooks';
 import { useInvalidate } from '@/api/mutation';
-import { projectJobsKey, useProjectJobs } from '@/api/projectJobs';
+import { isListUnavailable, projectJobsKey, useProjectJobs } from '@/api/projectJobs';
 import type { DataTableColumn } from '@/components/ui';
-import { JobFormDialog } from '@/components/Jobs/JobFormDialog';
 import {
 	ConfirmDialog,
 	DataTable,
@@ -17,6 +16,7 @@ import {
 } from '@/components/ui';
 import { useDialogTarget } from '@/hooks/useDialogTarget';
 import type { Job } from '@/types';
+import { ProjectJobForm } from './ProjectJobForm';
 import { JobLinks, ProjectJobList, RefreshList, useJobSearch } from './ProjectJobList';
 
 function scheduleLabel(cron: string) {
@@ -78,9 +78,12 @@ function duplicateDraft(job: Job): Job {
 	return name.length <= MAX_JOB_NAME_LENGTH ? { ...job, name } : job;
 }
 
-function JobActions({ job, stale }: { job: Job; stale: boolean }) {
+type Draft = { type: 'edit' | 'duplicate'; job: Job };
+type OpenDraft = (draft: Draft) => void;
+
+function JobActions({ job, stale, openDraft }: { job: Job; stale: boolean; openDraft: OpenDraft }) {
 	const { project_id: pid, notebook_id: nid } = job;
-	const dialog = useDialogTarget<{ type: 'edit' | 'duplicate' | 'delete'; job: Job }>();
+	const deletion = useDialogTarget<Job>();
 	const invalidate = useInvalidate();
 	const trigger = useTriggerJobRun(pid, nid);
 	const update = useUpdateJob(pid, nid);
@@ -100,11 +103,11 @@ function JobActions({ job, stale }: { job: Job; stale: boolean }) {
 		} catch {
 			// The mutation cache already reported the error.
 		}
-		dialog.close();
+		deletion.close();
 		refresh();
 	}
 
-	const target = dialog.target;
+	const target = deletion.target;
 	return (
 		<div className="flex items-center justify-end gap-1">
 			{!stale && job.actions?.trigger === true && (
@@ -148,44 +151,30 @@ function JobActions({ job, stale }: { job: Job; stale: boolean }) {
 								update.mutateAsync({ ...revision, enabled: !job.enabled }),
 								job.enabled ? 'Schedule paused' : 'Schedule resumed',
 							);
-						} else if (type === 'edit' || type === 'duplicate' || type === 'delete') {
-							dialog.open({ type, job });
+						} else if (type === 'delete') {
+							deletion.open(job);
+						} else if (type === 'edit' || type === 'duplicate') {
+							openDraft({ type, job });
 						}
 					}}
 				/>
 			)}
-			{manage &&
-				target &&
-				(target.type === 'delete' ? (
-					<ConfirmDialog
-						isOpen
-						title="Delete job?"
-						description={`Deleting “${target.job.name || target.job.id}” also deletes its run history. This cannot be undone.`}
-						confirmLabel="Delete job"
-						isPending={pending}
-						onClose={dialog.close}
-						onConfirm={() =>
-							void perform(
-								remove.mutateAsync({ jobId: job.id, updatedAt: target.job.updated_at }),
-								'Job deleted',
-							)
-						}
-					/>
-				) : (
-					<JobFormDialog
-						isOpen
-						projectId={pid}
-						notebookId={nid}
-						notebookTitle={target.job.notebook_title || nid}
-						job={target.type === 'edit' ? target.job : undefined}
-						initialJob={target.type === 'duplicate' ? duplicateDraft(target.job) : undefined}
-						onClose={() => {
-							dialog.close();
-							if (target.type === 'edit') refresh();
-						}}
-						onSaved={target.type === 'duplicate' ? refresh : undefined}
-					/>
-				))}
+			{manage && target && (
+				<ConfirmDialog
+					isOpen
+					title="Delete job?"
+					description={`Deleting “${target.name || target.id}” also deletes its run history. This cannot be undone.`}
+					confirmLabel="Delete job"
+					isPending={pending}
+					onClose={deletion.close}
+					onConfirm={() =>
+						void perform(
+							remove.mutateAsync({ jobId: target.id, updatedAt: target.updated_at }),
+							'Job deleted',
+						)
+					}
+				/>
+			)}
 		</div>
 	);
 }
@@ -210,6 +199,17 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 		setParams(value ? { tab: 'jobs', q: value } : { tab: 'jobs' }, { replace: true });
 	});
 	const query = useProjectJobs(pid, { q: q || undefined });
+	const { target: draft, open, close } = useDialogTarget<Draft>();
+	// Only a complete, unfiltered catalog can establish that a missing job is gone.
+	if (draft) {
+		const current = query.items.find(
+			(job) => job.id === draft.job.id && job.notebook_id === draft.job.notebook_id,
+		);
+		const unavailable = current
+			? current.actions?.manage !== true
+			: query.isSuccess && !query.hasNextPage && !q;
+		if (unavailable || isListUnavailable(query.error)) close();
+	}
 	return (
 		<>
 			<div className="mb-4 flex items-center justify-between gap-3">
@@ -228,7 +228,7 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 							label="Project jobs"
 							items={query.items}
 							getRowKey={(job) => `${job.notebook_id}/${job.id}`}
-							columns={jobColumns(pid, query.isRefetchError)}
+							columns={jobColumns(pid, query.isRefetchError, open)}
 						/>
 						<p className="mt-3 text-xs text-muted-foreground">
 							Times use each schedule’s time zone. Runs may start later if capacity is limited.
@@ -236,11 +236,21 @@ export function ProjectJobCatalog({ pid }: { pid: string }) {
 					</>
 				)}
 			</ProjectJobList>
+			{draft && (
+				<ProjectJobForm
+					projectId={pid}
+					notebookId={draft.job.notebook_id}
+					notebookTitle={draft.job.notebook_title || draft.job.notebook_id}
+					job={draft.type === 'edit' ? draft.job : undefined}
+					initialJob={draft.type === 'duplicate' ? duplicateDraft(draft.job) : undefined}
+					onClose={close}
+				/>
+			)}
 		</>
 	);
 }
 
-function jobColumns(pid: string, stale: boolean): DataTableColumn<Job>[] {
+function jobColumns(pid: string, stale: boolean, openDraft: OpenDraft): DataTableColumn<Job>[] {
 	return [
 		{
 			id: 'job',
@@ -274,7 +284,7 @@ function jobColumns(pid: string, stale: boolean): DataTableColumn<Job>[] {
 			id: 'actions',
 			header: <span className="sr-only">Actions</span>,
 			className: 'w-28',
-			cell: (job) => <JobActions job={job} stale={stale} />,
+			cell: (job) => <JobActions job={job} stale={stale} openDraft={openDraft} />,
 		},
 	];
 }

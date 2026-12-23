@@ -74,12 +74,13 @@ Use **Filters** to match an exact user ID or a case-sensitive tag key and
 value. A user ID replaces **Mine**.
 
 Select a job name to inspect an attempt. Browser **Back** restores your
-filters and position. **Refresh** starts at the newest runs and keeps the
-selected attempt if it still matches. Retries can appear among older runs.
-Use **Load more runs** to continue even after an empty page.
+filters and position. Each refresh checks up to three pages, starting with
+the newest runs. The selected attempt stays visible if it still matches.
+Use **Load more runs** to find older retries, even after an empty page.
 
-On the **Jobs** tab, search by job name. The next scheduled time uses the
-schedule’s time zone. Capacity limits can delay the start.
+On the **Jobs** tab, search by name and open a job’s menu to edit or
+duplicate it. Your draft stays open when the list refreshes. Scheduled
+times use each job’s time zone. Capacity limits can delay the start.
 
 - **Pause schedule** keeps history and allows manual runs.
 - **Duplicate** copies parameters, retries, timeout, and overlap settings
