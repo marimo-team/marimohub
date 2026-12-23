@@ -3,12 +3,12 @@ import { z } from 'zod';
 import { Button } from '@/components/ui/Button';
 import { FormDialog } from '@/components/ui/FormDialog';
 import { formatJobParameters } from '@/lib/jobs';
-import { JobInputs } from './JobInputs';
-import { parameterText, parseJobInputs } from './jobInputValues';
-import type { InputValues } from './jobInputValues';
+import { InputArea, ParameterEditor } from './ParameterEditor';
+import { parameterDraft, parseJobInputs } from './jobInputValues';
+import type { ParameterDraft } from './jobInputValues';
 import { errorMessage } from '@/lib/errors';
 import type { Job, JobRun } from '@/types';
-import type { RunInputs } from '@/api/jobRuns';
+import type { RunInputs } from '@/api/jobRunMutations';
 import { JobAccessAlert } from './JobAccessAlert';
 import type { JobAccess } from './JobAccessAlert';
 
@@ -37,38 +37,6 @@ function parseMap<T extends object>(label: string, text: string, schema: z.ZodTy
 	return result.data;
 }
 
-function InputArea({
-	label,
-	value,
-	onChange,
-	placeholder,
-	disabled,
-	rows = 2,
-}: {
-	label: string;
-	value: string;
-	onChange: (text: string) => void;
-	placeholder: string;
-	disabled?: boolean;
-	rows?: number;
-}) {
-	return (
-		<label className="block font-medium">
-			{label}
-			<textarea
-				aria-label={label}
-				className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs focus-visible:outline-ring disabled:opacity-60"
-				rows={rows}
-				spellCheck={false}
-				value={value}
-				placeholder={placeholder}
-				disabled={disabled}
-				onChange={(e) => onChange(e.target.value)}
-			/>
-		</label>
-	);
-}
-
 interface Props extends JobAccess {
 	job: Job;
 	previous?: JobRun;
@@ -89,21 +57,22 @@ export function RunInputsDialog({
 	onRun,
 }: Props) {
 	const defaults = formatJobParameters(job.parameters);
-	const [editedParameters, setEditedParameters] = useState<string | InputValues>();
+	const [editedParameters, setEditedParameters] = useState<ParameterDraft['parameters']>();
 
 	const parameters = editedParameters ?? (previous ? previous.parameters : job.parameters) ?? {};
 	const schema = job.parameter_schema;
-	const typed = schema && typeof parameters !== 'string';
+	const draft = parameterDraft(schema, parameters);
 	const [useDefaults, setUseDefaults] = useState(false);
 	const [tags, setTags] = useState('');
 	const [metadata, setMetadata] = useState('');
 	const [error, setError] = useState('');
-	function setParameters(value: string | InputValues) {
-		setEditedParameters(value);
+	function setParameters(next: ParameterDraft) {
+		setEditedParameters(next.parameters);
 		setError('');
 	}
+	const blocked = refreshing || !!retryRefresh;
 	const submit = async () => {
-		if (pending || refreshing || retryRefresh) return;
+		if (pending || blocked) return;
 		setError('');
 		try {
 			const inputs: RunInputs = {};
@@ -123,7 +92,7 @@ export function RunInputsDialog({
 			onClose={onClose}
 			onSubmit={() => void submit()}
 			isPending={pending}
-			submitDisabled={refreshing || !!retryRefresh}
+			submitDisabled={blocked}
 			submitLabel="Queue run"
 			pendingLabel="Queuing…"
 		>
@@ -174,28 +143,22 @@ export function RunInputsDialog({
 						Use current defaults at submission
 					</label>
 					<div className="mt-3 space-y-2">
-						{useDefaults && typed && !previous && (
+						{useDefaults && draft.schema && !previous && (
 							<pre className="whitespace-pre-wrap rounded-md bg-muted p-2">
 								{defaults || 'None'}
 							</pre>
 						)}
-						{typed && !useDefaults && (
-							<JobInputs schema={schema} values={parameters} onChange={setParameters} />
-						)}
-						{!typed && (
-							<InputArea
-								label="Parameters"
-								rows={3}
+						{(!useDefaults || !draft.schema) && (
+							<ParameterEditor
+								value={useDefaults ? { parameters: defaults } : draft}
 								disabled={useDefaults}
-								value={useDefaults ? defaults : parameterText(parameters)}
 								onChange={setParameters}
-								placeholder="region=eu"
 							/>
 						)}
 						<p className="text-muted-foreground">
 							{useDefaults
 								? 'The run will use the latest saved defaults.'
-								: typed
+								: draft.schema
 									? 'These inputs replace all defaults for this run.'
 									: 'Enter one key=value per line. This replaces all defaults. Leave blank for no parameters.'}
 						</p>

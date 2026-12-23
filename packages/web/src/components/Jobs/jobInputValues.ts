@@ -11,6 +11,20 @@ export type InputSchema = NonNullable<Job['parameter_schema']>;
 export type InputField = InputSchema['fields'][string];
 export type InputValues = NonNullable<Job['parameters']>;
 
+export type ParameterDraft =
+	| { schema: InputSchema; parameters: InputValues }
+	| { schema?: undefined; parameters: string };
+
+export function parameterDraft(
+	schema: InputSchema | undefined,
+	parameters: InputValues | string = {},
+): ParameterDraft {
+	// Keep an in-progress text edit intact if a refresh introduces a schema.
+	return schema && typeof parameters !== 'string'
+		? { schema, parameters }
+		: { parameters: parameterText(parameters) };
+}
+
 const draft = z.object({ schema: JobParameterSchema.optional(), values: JobParametersSchema });
 
 export function parameterText(parameters: InputValues | string): string {

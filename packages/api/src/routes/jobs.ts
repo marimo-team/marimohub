@@ -11,7 +11,6 @@ import {
 	mapWithConcurrency,
 	JobId,
 	JobRunSchema,
-	ForbiddenError,
 	NotFoundError,
 	RunId,
 	RunNotFollowableError,
@@ -37,12 +36,11 @@ import {
 import {
 	jobsMiddleware,
 	resolveJobAccess,
-	jobProjection,
-	getJobCapabilities,
 	loadAuthorizedJob,
 	authorizeJobNotebook,
 	listNotebookJobs,
 	loadJobRun,
+	loadRunLogs,
 	loadRunView,
 	recheckRunView,
 	createNotebookJob,
@@ -50,6 +48,7 @@ import {
 	triggerJobRun,
 	requestJobRunStop,
 } from '../jobs/operations';
+import { jobProjection } from '../jobs/permissions';
 import { ProjectJobListQuery, listProjectJobs } from '../jobs/projectJobs';
 import schedulePreview from './jobSchedulePreview';
 import { runFollowView } from '../jobs/follow';
@@ -683,19 +682,7 @@ app.get('/projects/:pid/notebooks/:nid/jobs/:jid/runs/:rid/logs', async (c) => {
 	const params = RunIdParam.safeParse(c.req.param());
 	if (!params.success) throw new NotFoundError('Run not found');
 	const { pid, nid, jid, rid } = params.data;
-	const target = await loadAuthorizedJob(
-		c.get('deps'),
-		c.get('user'),
-		pid,
-		nid,
-		jid,
-		'notebook.write',
-	);
-	const { job } = target;
-	const run = await loadJobRun(deps, job, rid);
-	if (!(await getJobCapabilities(deps, target, job, run)).canReadLogs)
-		throw new ForbiddenError('Run logs require edit access');
-	const logs = await deps.services.jobRuns.readLogs(run);
+	const { run, logs } = await loadRunLogs(deps, c.get('user'), pid, nid, jid, rid);
 	if (logs === null) return fail(c, 'NO_RUN_OUTPUT', 'This run captured no logs', 404);
 	rawOutputHeaders(c, run);
 	return c.text(logs, 200);

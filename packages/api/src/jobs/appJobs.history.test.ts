@@ -124,6 +124,10 @@ describe('app project history', () => {
 			runPage.parse,
 		);
 		expect(all.items.map((run) => run.run_id)).toEqual([other.run_id, own.run_id]);
+		for (const run of all.items) {
+			for (const field of ['notebook_title', 'job_name', 'actions'])
+				expect(run).not.toHaveProperty(field);
+		}
 		const explicit = await expectOk(
 			await f.call('list_project_runs', { triggered_by_me: false, triggered_by: bob.user }),
 			runPage.parse,

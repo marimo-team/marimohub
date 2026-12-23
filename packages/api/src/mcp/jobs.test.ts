@@ -511,6 +511,34 @@ describe('MCP run execution and authorization', () => {
 		expect(response.structuredContent?.links).toHaveProperty('html');
 		expect(response.structuredContent?.links).not.toHaveProperty('logs');
 	});
+
+	it('only links logs when the scoped credential can open the labeled notebook logs route', async () => {
+		const run = await finish(await enqueue());
+		deps.resourceSecurity = localResourceSecurity(['UNCLASSIFIED', 'SECRET'], makeSubjectContext());
+		client = await connectMcpClient(
+			deps,
+			{
+				...USER,
+				credential: {
+					...USER.credential,
+					grant: { actions: ['app.read', 'notebook.write'], projects: [pid] },
+				},
+			},
+			requestContext,
+		);
+		const read = () => call('get_job_run', { run_id: run.run_id });
+		expect((await read()).structuredContent?.links).toHaveProperty('logs');
+		await deps.services.notebooks.setSecurityLabels(
+			pid,
+			nid,
+			{ classification: 'UNCLASSIFIED', compartments: [] },
+			USER.id,
+		);
+		const response = await read();
+		expect(response.structuredContent?.links).toHaveProperty('html');
+		expect(response.structuredContent?.links).not.toHaveProperty('logs');
+	});
+
 	it('allows shared viewer reads but denies mutations and artifact links', async () => {
 		const run = await enqueue();
 		const summary = 'Choose a shorter date range.';

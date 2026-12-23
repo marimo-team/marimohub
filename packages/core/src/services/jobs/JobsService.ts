@@ -186,9 +186,20 @@ export class JobsService {
 		if (position && notebookIndex >= notebooks.length)
 			throw new BadRequestError('Invalid pagination cursor');
 		const items: IndexedJob[] = [];
-		if (onlyNotebook && !(await canRead(onlyNotebook))) return { items, next: null };
+		let endIndex = notebooks.length;
+		if (onlyNotebook) {
+			if (!(await canRead(onlyNotebook))) return { items, next: null };
+			// Older filtered cursors may point between notebooks, before or after the target.
+			if (notebooks[notebookIndex]?.id !== onlyNotebook) {
+				if (jobIndex !== 0) throw new BadRequestError('Invalid pagination cursor');
+				const target = notebooks.findIndex((entry) => entry.id === onlyNotebook);
+				if (target < notebookIndex) return { items, next: null };
+				notebookIndex = target;
+			}
+			endIndex = notebookIndex + 1;
+		}
 		let remaining = limit;
-		while (remaining > 0 && notebookIndex < notebooks.length) {
+		while (remaining > 0 && notebookIndex < endIndex) {
 			const notebook = notebooks[notebookIndex];
 			const jobs = notebook.jobs ?? [];
 			// Denied notebooks cost one slot, even for forged offsets or revoked access.
@@ -213,7 +224,7 @@ export class JobsService {
 		return {
 			items,
 			next:
-				notebookIndex < notebooks.length
+				notebookIndex < endIndex
 					? { snapshotId: catalogEntry.snapshot.snapshot_id, notebookIndex, jobIndex }
 					: null,
 		};

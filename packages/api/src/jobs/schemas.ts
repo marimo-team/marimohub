@@ -4,7 +4,7 @@ import {
 	JOB_CONCURRENCY_POLICIES,
 	JOB_NOTIFICATION_EVENTS,
 	JobParameterSchema,
-	JobParametersSchema as JobParametersShape,
+	JobParametersSchema as JobParameters,
 	JobId,
 	MAX_JOB_NAME_LENGTH,
 	MAX_JOB_RETRIES,
@@ -22,29 +22,31 @@ import {
 } from '@marimo-hub/core';
 import { ComputeResourcesResponseSchema, extensibleResponseEnum } from '../shared';
 
-export const JobScheduleShape = z.object({
-	cron: z.string().min(1).max(100).openapi({
-		description: 'Five-field cron expression (minute hour day-of-month month day-of-week).',
-		example: '0 6 * * 1-5',
-	}),
-	timezone: z.string().min(1).max(64).openapi({
-		description: 'IANA time zone the cron fields are evaluated in.',
-		example: 'Europe/Berlin',
-	}),
-});
-const JobScheduleSchema = JobScheduleShape.openapi('JobSchedule');
+export const JobScheduleSchema = z
+	.object({
+		cron: z.string().min(1).max(100).openapi({
+			description: 'Five-field cron expression (minute hour day-of-month month day-of-week).',
+			example: '0 6 * * 1-5',
+		}),
+		timezone: z.string().min(1).max(64).openapi({
+			description: 'IANA time zone the cron fields are evaluated in.',
+			example: 'Europe/Berlin',
+		}),
+	})
+	.openapi('JobSchedule');
 
-const JobRetryPolicyShape = z.object({
-	max_retries: z.number().int().min(0).max(MAX_JOB_RETRIES),
-	backoff_seconds: z.number().int().min(0).max(MAX_JOB_RETRY_BACKOFF_SECONDS).default(60),
-});
-const JobRetryPolicySchema = JobRetryPolicyShape.openapi('JobRetryPolicy');
+const JobRetryPolicySchema = z
+	.object({
+		max_retries: z.number().int().min(0).max(MAX_JOB_RETRIES),
+		backoff_seconds: z.number().int().min(0).max(MAX_JOB_RETRY_BACKOFF_SECONDS).default(60),
+	})
+	.openapi('JobRetryPolicy');
 
 const ParameterSchema = JobParameterSchema.clone().openapi('JobParameterSchema', {
 	description:
 		'Rules for saved defaults and complete replacement maps. Unknown keys are allowed unless unknown_keys is reject. Use lowercase true or false and finite decimal strings. Never include secrets.',
 });
-const JobParametersSchema = JobParametersShape.clone().openapi('JobParameters', {
+const JobParametersSchema = JobParameters.clone().openapi('JobParameters', {
 	description:
 		'Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.',
 	example: { region: 'eu-west-1' },
@@ -55,19 +57,20 @@ const JobInputShape = {
 	parameter_schema: ParameterSchema.optional(),
 };
 
-const JobNotificationsShape = z.object({
-	on: z
-		.array(z.enum(JOB_NOTIFICATION_EVENTS))
-		.min(1)
-		.refine((events) => new Set(events).size === events.length, {
-			error: 'Notification events must be unique',
-		})
-		.meta({ uniqueItems: true }),
-});
-const JobNotificationsSchema = JobNotificationsShape.openapi('JobNotifications', {
-	description:
-		'Deliver `job.run.failed` / `job.run.succeeded` project alerts for this job. Failures notify once retries are exhausted.',
-});
+const JobNotificationsSchema = z
+	.object({
+		on: z
+			.array(z.enum(JOB_NOTIFICATION_EVENTS))
+			.min(1)
+			.refine((events) => new Set(events).size === events.length, {
+				error: 'Notification events must be unique',
+			})
+			.meta({ uniqueItems: true }),
+	})
+	.openapi('JobNotifications', {
+		description:
+			'Deliver `job.run.failed` / `job.run.succeeded` project alerts for this job. Failures notify once retries are exhausted.',
+	});
 
 const TimeoutSchema = z.number().int().min(MIN_JOB_TIMEOUT_SECONDS).openapi({
 	description: 'Run deadline in seconds; capped by MARIMOHUB_JOBS_MAX_TIMEOUT_SECONDS.',
@@ -104,20 +107,27 @@ export const CreateJobBody = z
 	})
 	.openapi('JobCreateBody');
 
+// Lazy keeps the reference inside the nullable wrapper. An explicit union
+// hides nested validation errors, and a direct nullable ref emits allOf.
+function clearable<T extends z.ZodType>(schema: T) {
+	return z
+		.lazy(() => schema)
+		.nullable()
+		.optional();
+}
+
 export const UpdateJobBody = z
 	.strictObject({
 		name: z.string().min(1).max(MAX_JOB_NAME_LENGTH).optional(),
 		...ConsumerPolicyShape,
 		enabled: z.boolean().optional(),
-		// Inline (unnamed) shapes: a nullable `$ref` renders as an `allOf` the
-		// generated client cannot assign `null` to.
-		schedule: JobScheduleShape.nullable().optional(),
-		parameters: JobParametersShape.nullable().optional(),
-		parameter_schema: JobParameterSchema.nullable().optional(),
-		retry: JobRetryPolicyShape.nullable().optional(),
+		schedule: clearable(JobScheduleSchema),
+		parameters: clearable(JobParametersSchema),
+		parameter_schema: clearable(ParameterSchema),
+		retry: clearable(JobRetryPolicySchema),
 		timeout_seconds: TimeoutSchema.nullable().optional(),
 		concurrency_policy: z.enum(JOB_CONCURRENCY_POLICIES).optional(),
-		notifications: JobNotificationsShape.nullable().optional(),
+		notifications: clearable(JobNotificationsSchema),
 	})
 	.refine((body) => Object.values(body).some((value) => value !== undefined), {
 		error: 'At least one field is required.',

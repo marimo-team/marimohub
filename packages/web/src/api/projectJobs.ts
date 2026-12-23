@@ -1,8 +1,10 @@
 import type { FetchInfiniteQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import type { components, operations } from '@marimo-hub/client';
-import type { JobRun } from '@/types';
+import type { JobRun, ProjectRole } from '@/types';
 import { apiClient, apiData, ApiRequestError } from './client';
+import { fetchJobRun, nextJobCursor, stalledJobPages } from './jobQueries';
+import { isActiveRun } from '@/lib/jobs';
 import { jobKeys } from './queryKeys';
 
 type Filters<Operation extends 'projects.runs.list' | 'projects.jobs.list'> = Omit<
@@ -15,10 +17,6 @@ type Page = components['schemas']['JobPage'] | components['schemas']['ProjectRun
 export type RunTarget = Pick<JobRun, 'notebook_id' | 'job_id' | 'run_id'>;
 
 export const projectJobsKey = jobKeys.project;
-
-export function isListUnavailable(error: Error | null) {
-	return error instanceof ApiRequestError && [401, 403, 404].includes(error.status ?? 0);
-}
 
 const MAX_PAGES_PER_LOAD = 3;
 
@@ -54,11 +52,10 @@ function useProjectPages<T extends Page>(
 		pages: 1,
 		initialPageParam: null,
 		queryFn: ({ pageParam, signal }) => load(pageParam, signal),
-		getNextPageParam: (page, _pages, _param, params) =>
-			params.includes(page.next_cursor) ? null : page.next_cursor,
+		getNextPageParam: nextJobCursor,
 	} satisfies FetchInfiniteQueryOptions<T, Error, T, QueryKey, string | null>;
 	const query = useInfiniteQuery(options);
-	const stalled = !query.hasNextPage && query.data?.pages.at(-1)?.next_cursor != null;
+	const stalled = stalledJobPages(query.data);
 	return {
 		...query,
 		error: query.error ?? (stalled ? new Error('Pagination did not advance.') : null),
@@ -73,20 +70,12 @@ async function readSelectedRun(
 	signal: AbortSignal,
 ) {
 	try {
-		const run = await apiData(
-			apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs/{rid}', {
-				params: { path: { pid, nid: target.notebook_id, jid: target.job_id, rid: target.run_id } },
-				signal,
-			}),
+		const run = await fetchJobRun(
+			{ pid, nid: target.notebook_id, jid: target.job_id, rid: target.run_id },
+			signal,
 		);
-		// The actor and tags are immutable for this attempt. Its status can change between reads.
-		if (
-			!status ||
-			(status === 'active'
-				? ['queued', 'provisioning', 'running'].includes(run.status)
-				: status === run.status)
-		)
-			return run;
+		// Status can change between reads. Actor and tags are fixed for this attempt.
+		if (!status || (status === 'active' ? isActiveRun(run) : status === run.status)) return run;
 	} catch (error) {
 		if (!(error instanceof ApiRequestError && (error.status === 403 || error.status === 404)))
 			throw error;
@@ -98,8 +87,9 @@ export function useProjectRuns(
 	filters: RunFilters,
 	entryKey: string,
 	selected?: RunTarget,
+	role?: ProjectRole | null,
 ) {
-	const key = [...projectJobsKey(pid), 'runs', filters, entryKey];
+	const key = [...projectJobsKey(pid), 'runs', filters, entryKey, role];
 	const query = useProjectPages(key, async (start, signal) => {
 		const target = start === null ? selected : undefined;
 		const { items, next_cursor, displaced } = await scan(
@@ -130,8 +120,8 @@ export function useProjectRuns(
 	return query;
 }
 
-export function useProjectJobs(pid: string, filters: JobFilters) {
-	return useProjectPages([...projectJobsKey(pid), 'jobs', filters], (start, signal) =>
+export function useProjectJobs(pid: string, filters: JobFilters, role: ProjectRole | null) {
+	return useProjectPages([...projectJobsKey(pid), 'jobs', filters, role], (start, signal) =>
 		scan(start, (cursor) =>
 			apiData(
 				apiClient.GET('/api/v1/projects/{pid}/jobs', {

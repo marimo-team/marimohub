@@ -2,7 +2,7 @@ import { createRoute, z } from '@hono/zod-openapi';
 import { JOB_PREVIEW_LIMIT, previewJobSchedule } from '@marimo-hub/core/jobs';
 import { utcTimestamp } from '@marimo-hub/core/string-formats';
 import { authorizeJobNotebook } from '../jobs/operations';
-import { JobScheduleShape } from '../jobs/schemas';
+import { JobScheduleSchema } from '../jobs/schemas';
 import {
 	commonErrors,
 	createApp,
@@ -20,7 +20,7 @@ const preview = createRoute({
 	summary: 'Preview the next five occurrences of a notebook schedule',
 	description:
 		'Returns UTC instants strictly after the server evaluation time. Does not save a job or predict queue admission, overlap handling or catch-up.',
-	request: { params: NotebookIdParam, body: jsonBody(JobScheduleShape) },
+	request: { params: NotebookIdParam, body: jsonBody(JobScheduleSchema) },
 	responses: {
 		200: jsonContent(
 			z.object({

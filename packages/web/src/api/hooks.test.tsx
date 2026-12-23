@@ -31,7 +31,8 @@ import {
 	useUserSearchQuery,
 	useVersionQuery,
 } from './hooks';
-import { useCancelJobRun, useJobRunQuery, useJobRunsQuery } from './jobRuns';
+import { useCancelJobRun } from './jobRunMutations';
+import { useJobRunQuery, useJobRunsQuery } from './jobRuns';
 import { conversationKeys, useChatSkills, useDecidePermission } from './conversations';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
@@ -1387,6 +1388,42 @@ describe('delete mutations and the apps gallery cache', () => {
 });
 
 describe('job history polling', () => {
+	it.each(['editor', 'viewer'] as const)(
+		'stops a cyclic history cursor (role %s)',
+		async (role) => {
+			let recovered = false;
+			const fetch = stubFetch(async (input) => {
+				const cursor = new URL(String(input), 'http://localhost').searchParams.get('cursor');
+				return jsonOk({
+					items: [{ run_id: cursor ?? 'new', status: 'succeeded' }],
+					next_cursor: recovered ? `valid-${cursor ?? ''}` : cursor === 'a' ? 'b' : 'a',
+				});
+			});
+			const { result } = renderHookWithClient(() => useJobRunsQuery(PID, NID, 'job', role), {
+				toaster: false,
+			});
+			await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+			for (const n of [2, 3]) {
+				await act(async () => {
+					await result.current.fetchNextPage();
+				});
+				await waitFor(() => expect(result.current.data).toHaveLength(n));
+			}
+			expect(result.current.hasNextPage).toBe(false);
+			expect(result.current.isError).toBe(true);
+			await act(async () => {
+				await result.current.fetchNextPage();
+			});
+			expect(fetch).toHaveBeenCalledTimes(3);
+			recovered = true;
+			await act(async () => {
+				await result.current.refetch();
+			});
+			await waitFor(() => expect(result.current.hasNextPage).toBe(true));
+			expect(result.current.isError).toBe(false);
+		},
+	);
+
 	it('resumes pagination when a pruned history grows past one page again', async () => {
 		const run = (id: number) => ({
 			run_id: String(id),

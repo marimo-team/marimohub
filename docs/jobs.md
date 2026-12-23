@@ -79,8 +79,9 @@ the newest runs. The selected attempt stays visible if it still matches.
 Use **Load more runs** to find older retries, even after an empty page.
 
 On the **Jobs** tab, search by name and open a job’s menu to edit or
-duplicate it. Your draft stays open when the list refreshes. Scheduled
-times use each job’s time zone. Capacity limits can delay the start.
+duplicate it. **Refresh** returns the list to the first page. Your draft
+stays open when the list refreshes. Scheduled times use each job’s time
+zone. Capacity limits can delay the start.
 
 - **Pause schedule** keeps history and allows manual runs.
 - **Duplicate** copies parameters, retries, timeout, and overlap settings
@@ -107,11 +108,11 @@ To edit a job, open **Jobs & schedules** from the notebook title menu. Expressio
 outside the presets open unchanged in **Custom cron**. If a saved schedule
 can’t be previewed, you can still edit other settings.
 
-If an access check fails temporarily, **Retry refresh** keeps your schedule
-and input edits.
-If another editor saves first, **Reload saved job** replaces your draft with
-their version. If the job changes while you’re confirming deletion, the dialog
-closes. Review the updated job before selecting **Delete** again.
+If a refresh fails temporarily, your draft stays open with **Save** disabled.
+Select **Retry refresh** to check access again and keep your edits.
+If another editor saved first, **Reload saved job** replaces your draft with
+their version. If the job changes during deletion confirmation, the dialog
+closes so you can review the updated job before deleting it.
 
 <figure class="doc-screenshot doc-screenshot--narrow">
   <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 in Berlin (new tab)">
@@ -248,11 +249,13 @@ its run history can read them.
 
 ## Run once and review attempts
 
-On the notebook's **Jobs** page, **Run now** uses saved defaults. Its arrow
-opens **Run with inputs**. Review the typed fields or enter one unique
-`key=value` per line for a free-form job. Your values replace all defaults
-for this run only. Select **Use current defaults at submission** to pick up
-changes instead. Tags accept a JSON object of strings. Add initial
+On the notebook’s **Jobs** page, **Run now** uses saved defaults. Select its
+arrow to open **Run with inputs** and override them for one run.
+Fill in the typed fields or enter one unique `key=value` per line. These
+values replace all defaults. **Use current defaults at submission** picks up
+changes made while the dialog is open.
+
+Tags accept a JSON object of strings. Add initial
 [metadata](#run-metadata) under **Advanced**. Keep secrets out of these fields.
 
 Select an attempt to get its permalink. **Queue to start** includes retry delays
@@ -262,10 +265,10 @@ Retry links depend on access, retention and loaded history.
 
 - **Compare** suggests a previous success. Load older attempts for more choices.
   With source access, you can open listed versions. They may omit workspace files.
-- **Run again** compares previous parameters with current defaults and uses
-  the latest saved source and rules. Replace outdated choices and omit any
-  disallowed keys before queuing. You can copy tags. Computed metadata stays
-  with the original run.
+- **Run again** shows the previous inputs alongside current defaults. The run
+  uses the latest saved source and input rules. Replace outdated choices and
+  omit disallowed keys before queuing. You can copy tags. Computed metadata
+  stays with the original run.
 - **Request stop** gives a running notebook [time to respond](#cooperative-stop).
   **Cancel immediately** skips that grace period. Results may be lost.
 
@@ -462,7 +465,13 @@ timestamps in `occurrences`. For an enabled job, the catalog’s `next_scheduled
 matches the first occurrence at the same evaluation time. An impossible date
 such as February 31 yields an empty preview and no next scheduled time.
 
-The CLI exposes the same operations under `jobs …`, except `follow`.
+The CLI exposes the same operations under `mohub jobs`, except `follow`.
+To check a schedule without saving a job, run
+
+```bash
+mohub jobs preview-schedule --pid "$PID" --nid "$NID" \
+  --cron '0 9 * * 1-5' --timezone Europe/Berlin
+```
 
 `follow` returns `{ html, expires_at }` for a `running` run with `live: true`.
 The HTML embeds a credential scoped to the caller, run, and permitted output.

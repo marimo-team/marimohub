@@ -145,6 +145,10 @@ fn command_from_node(name: &str, node: &Node<'_>) -> Command {
     let mut command = Command::new(name.to_owned());
     if let Some(operation) = node.operation {
         command = command.about(operation.summary.clone());
+        // Earlier CLIs used the operation ID verbatim, including camelCase.
+        if let Some(legacy) = operation.id.rsplit('.').next().filter(|&id| id != name) {
+            command = command.alias(legacy.to_owned());
+        }
         if let Some(description) = &operation.description {
             command = command.long_about(description.clone());
         }

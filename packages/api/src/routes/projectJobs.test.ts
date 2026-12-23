@@ -81,6 +81,55 @@ describe('project job definitions', () => {
 		expect((await list(`?notebook_id=${other.id}&q=FReS`)).items).toEqual([items[2]]);
 	});
 
+	it('pages within a notebook and resumes older filtered cursors without replaying jobs', async () => {
+		await notebook();
+		const target = await notebook();
+		const after = await notebook();
+		await services.jobs.createJob(pid, nid, { name: 'before' }, ACTOR);
+		const first = await services.jobs.createJob(pid, target.id, { name: 'first' }, ACTOR);
+		const second = await services.jobs.createJob(pid, target.id, { name: 'second' }, ACTOR);
+		await services.jobs.createJob(pid, after.id, { name: 'after' }, ACTOR);
+		const query = `?notebook_id=${target.id}&limit=1`;
+		const page = await list(query);
+		expect(page.items.map((job) => job.id)).toEqual([first.id]);
+		const [scope, position] = JSON.parse(atob(page.next_cursor!)) as [string, string];
+		const [snapshot, notebookIndex, jobIndex] = position.split('.');
+		expect([notebookIndex, jobIndex]).toEqual(['2', '1']);
+		const resume = (offset: string) => {
+			const cursor = btoa(JSON.stringify([scope, `${snapshot}.${offset}`]));
+			return `${query}&cursor=${encodeURIComponent(cursor)}`;
+		};
+		await services.jobs.createJob(pid, target.id, { name: 'new' }, ACTOR);
+		const rest = await list(`${query}&cursor=${encodeURIComponent(page.next_cursor!)}`);
+		expect(rest.items.map((job) => job.id)).toEqual([second.id]);
+		expect(rest.next_cursor).toBeNull();
+		expect(await list(resume('1.0'))).toEqual(page);
+		expect(await list(resume('3.0'))).toEqual({ items: [], next_cursor: null });
+		for (const offset of ['1.1', '2.2', '3.1', '4.0'])
+			await expectError(await request('GET', base() + resume(offset)), 400);
+	});
+
+	it('keeps sparse filtered pages scoped and stops before reading a newly restricted job', async () => {
+		const target = await notebook();
+		await services.jobs.createJob(pid, target.id, { name: 'other' }, ACTOR);
+		await services.jobs.createJob(pid, target.id, { name: 'match' }, ACTOR);
+		expect(await list(`?limit=1&notebook_id=${nid}`)).toEqual({ items: [], next_cursor: null });
+		const query = `?limit=1&notebook_id=${target.id}&q=match`;
+		const first = await list(query);
+		expect(first.items).toEqual([]);
+		expect(first.next_cursor).not.toBeNull();
+		const cursor = encodeURIComponent(first.next_cursor!);
+		await expectError(
+			await request('GET', `${base()}?notebook_id=${nid}&q=match&cursor=${cursor}`),
+			400,
+		);
+		await restrict(target.id);
+		request = restrictedRequest();
+		const get = vi.spyOn(bucket, 'get');
+		expect(await list(`${query}&cursor=${cursor}`)).toEqual({ items: [], next_cursor: null });
+		expect(get.mock.calls.some(([key]) => key.endsWith('/job.json'))).toBe(false);
+	});
+
 	it('advances through empty, missing and unmatched entries with scoped cursors', async () => {
 		const n = await notebook();
 		const stale = await services.jobs.createJob(pid, n.id, { name: 'match' }, ACTOR);

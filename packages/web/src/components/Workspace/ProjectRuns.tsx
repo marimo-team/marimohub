@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { z } from 'zod';
 import { useSearchParams } from 'react-router-dom';
 import { History, SlidersHorizontal } from 'lucide-react';
-import type { JobRun } from '@/types';
+import type { JobRun, ProjectRole } from '@/types';
 import { useProjectRuns } from '@/api/projectJobs';
 import type { DataTableColumn } from '@/components/ui';
 import {
@@ -190,7 +190,7 @@ function RunFilters({ filters }: { filters: Filters }) {
 	);
 }
 
-export function ProjectRuns({ pid }: { pid: string }) {
+export function ProjectRuns({ pid, role }: { pid: string; role: ProjectRole | null }) {
 	const [params, setParams] = useSearchParams();
 	const parsed = runFilters.safeParse(Object.fromEntries(params));
 	if (!parsed.success)
@@ -200,12 +200,20 @@ export function ProjectRuns({ pid }: { pid: string }) {
 				<Button onPress={() => setParams({}, { replace: true })}>Clear filters</Button>
 			</div>
 		);
-	return <RunHistory pid={pid} filters={parsed.data} />;
+	return <RunHistory role={role} pid={pid} filters={parsed.data} />;
 }
 
-function RunHistory({ pid, filters }: { pid: string; filters: Filters }) {
+function RunHistory({
+	pid,
+	filters,
+	role,
+}: {
+	pid: string;
+	filters: Filters;
+	role: ProjectRole | null;
+}) {
 	const { anchor, entryKey } = useJobPosition();
-	const query = useProjectRuns(pid, filters, entryKey, anchor?.run);
+	const query = useProjectRuns(pid, filters, entryKey, anchor?.run, role);
 	const filtered = Object.keys(filters).length > 0;
 	const now = useNow(10_000);
 	return (

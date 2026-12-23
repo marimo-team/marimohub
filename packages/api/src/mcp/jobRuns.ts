@@ -6,14 +6,9 @@ import { NotFoundError, withAbortSignal, withDeadline } from '@marimo-hub/core';
 import type { JobDefinition, JobRun, PublicJobRun, RunId } from '@marimo-hub/core';
 import { isTerminalRunStatus } from '@marimo-hub/core/jobs';
 import type { ApiDeps } from '../context';
-import {
-	getJobCapabilities,
-	projectJobRun,
-	visibleJobRun,
-	authorizeJobNotebook,
-	loadJobRun,
-} from '../jobs/operations';
-import type { AuthorizedNotebook } from '../jobs/operations';
+import { loadAuthorizedJob, loadJobRun } from '../jobs/operations';
+import { resolveJobPermissions } from '../jobs/permissions';
+import type { AuthorizedNotebook, JobNotebookAction } from '../jobs/operations';
 import type { StartRequestContext } from './server';
 
 export type JobToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
@@ -157,35 +152,41 @@ export async function observeJobRun({
 	extra: JobToolExtra;
 	signal: AbortSignal;
 	request: StartRequestContext;
-	action: 'project.read' | 'notebook.write';
+	action: JobNotebookAction;
 }) {
-	let authorized = target;
-	let currentJob = job;
-	let authorizationDeps = deps;
+	let current = { deps, target, job };
 	const authorize = async (checkSignal: AbortSignal) => {
-		authorizationDeps = withRequestMemo(deps);
-		const current = await withAbortSignal(
-			authorizeJobNotebook(authorizationDeps, target.user, job.project_id, job.notebook_id, action),
+		const fresh = withRequestMemo(deps);
+		const authorized = await withAbortSignal(
+			loadAuthorizedJob(
+				fresh,
+				target.user,
+				job.project_id,
+				job.notebook_id,
+				job.id,
+				action,
+				checkSignal,
+			),
 			checkSignal,
 		);
-		currentJob = await withAbortSignal(
-			deps.services.jobs.getJob(job.project_id, job.notebook_id, job.id),
-			checkSignal,
-		);
-		return current;
+		return { deps: fresh, target: authorized, job: authorized.job };
+	};
+	const requireVisibleRun = async (scope: typeof current, run: JobRun) => {
+		const permissions = await resolveJobPermissions(scope.deps, scope.target);
+		const access = permissions.visibleRun(scope.job, run);
+		if (!access) throw new NotFoundError('Run not found');
+		return access;
 	};
 	const initial = await withAbortSignal(loadJobRun(deps, job, runId), signal);
-	if (!(await visibleJobRun(deps, target, job, initial))) throw new NotFoundError('Run not found');
+	await requireVisibleRun(current, initial);
 	const { run, waitExpired } = await waitForRun(
 		initial,
 		async (waitSignal) => {
-			// Membership and notebook visibility can change while a call waits.
-			const current = await authorize(waitSignal);
-			const next = await withAbortSignal(loadJobRun(deps, job, runId), waitSignal);
-			if (!(await visibleJobRun(authorizationDeps, current, currentJob, next)))
-				throw new NotFoundError('Run not found');
+			const fresh = await authorize(waitSignal);
+			const next = await withAbortSignal(loadJobRun(fresh.deps, fresh.job, runId), waitSignal);
+			await requireVisibleRun(fresh, next);
 			waitSignal.throwIfAborted();
-			authorized = current;
+			current = fresh;
 			return next;
 		},
 		input,
@@ -194,26 +195,23 @@ export async function observeJobRun({
 	);
 	signal.throwIfAborted();
 	if (waitExpired) {
-		// Expiry can occur before the next poll. Do not return data under stale access.
-		authorized = await withDeadline(authorize, {
+		// A wait can expire before the first poll or during a permission check.
+		current = await withDeadline(authorize, {
 			timeoutMs: 5_000,
 			timeoutError: () => new Error('Job observation authorization timed out'),
 			signal,
 		});
 	}
-	const capabilities = await withAbortSignal(
-		getJobCapabilities(authorizationDeps, authorized, currentJob, run),
+	const { visible, caps, hasHtml, canLinkLogs } = await withAbortSignal(
+		requireVisibleRun(current, run),
 		signal,
 	);
-	const visible = projectJobRun(run, capabilities);
-	if (!visible) throw new NotFoundError('Run not found');
-
-	const logs = run.output?.logs_bytes !== undefined && capabilities.canReadLogs;
 	// Zero bytes can mean either an empty HTML file or a run that only captured logs.
 	const html =
-		capabilities.canReadHtml &&
-		run.output !== undefined &&
-		(run.output.html_bytes > 0 ||
+		hasHtml ||
+		(caps.canReadHtml &&
+			run.output !== undefined &&
 			(await withAbortSignal(deps.services.jobRuns.readHtml(run), signal)) !== null);
+	const logs = await withAbortSignal(canLinkLogs(), signal);
 	return runResult(visible, waitExpired, request.appBaseUrl, { html, logs });
 }

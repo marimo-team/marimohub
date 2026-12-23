@@ -1544,6 +1544,25 @@ describe('Job routes', () => {
 			expect(await expectPage(await request('GET', base()))).toEqual([]);
 		});
 
+		it.each([
+			['schedule.timezone', { schedule: { cron: '0 9 * * *' } }],
+			['retry.max_retries', { retry: { max_retries: '2' } }],
+			['parameters.count', { parameters: { count: 2 } }],
+			[
+				'parameter_schema.fields.count.type',
+				{ parameter_schema: { fields: { count: { type: 'integer' } } } },
+			],
+			['notifications.on.0', { notifications: { on: ['invalid'] } }],
+		] as const)('points to %s in PATCH validation errors', async (field, body) => {
+			const job = await createJob();
+			const error = await expectError(
+				await request('PATCH', `${base()}/${job.id}`, body),
+				422,
+				'VALIDATION_ERROR',
+			);
+			expect(error.details).toMatchObject([{ field }]);
+		});
+
 		it('rejects an empty or invalid update and leaves the job untouched', async () => {
 			const job = await createJob();
 			await expectError(await request('PATCH', `${base()}/${job.id}`, {}), 422, 'VALIDATION_ERROR');

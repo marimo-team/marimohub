@@ -3647,7 +3647,7 @@
 		},
 		{
 			"id": "jobs.previewSchedule",
-			"command": ["jobs", "previewSchedule"],
+			"command": ["jobs", "preview-schedule"],
 			"method": "POST",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/jobs/preview-schedule",
 			"summary": "Preview the next five occurrences of a notebook schedule",

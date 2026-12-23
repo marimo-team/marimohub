@@ -43,11 +43,19 @@ describe('JobsService', () => {
 		const jobs = [];
 		for (let i = 0; i < 3; i++)
 			jobs.push(await env.jobs.createJob(pid, last.id, { name: 'same' }, ACTOR));
+		const check = vi.fn(canRead);
+		const filtered = await env.jobs.scanProjectJobsPage(pid, 3, {
+			onlyNotebook: last.id,
+			canRead: check,
+		});
+		expect(filtered.items.map((item) => item.entry.id)).toEqual(jobs.map((job) => job.id));
+		expect(filtered.next).toBeNull();
+		expect(check.mock.calls).toEqual([[last.id]]);
+
 		let cursor: ProjectJobCursor | undefined;
 		const pages = [];
 		do {
 			const page = await env.jobs.scanProjectJobsPage(pid, 3, {
-				onlyNotebook: last.id,
 				position: cursor,
 				canRead,
 			});

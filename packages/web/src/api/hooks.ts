@@ -1,4 +1,5 @@
 import { DEPLOYMENT_SKILL_OWNER, isSkillList } from '@/lib/agentSkills';
+import { jobAccessRole } from '@/lib/jobPermissions';
 import { asRecord } from '@marimo-hub/core/validation';
 import type { TableRequest } from './tableSearch';
 import type { StopTarget } from './sessionStop';
@@ -52,6 +53,8 @@ import {
 import type { AuditLogFilters, CatalogIntegration } from './queryKeys';
 import type {
 	AssignableProjectRole,
+	ProjectDetail,
+	ProjectRole,
 	AdminUser,
 	IntegrationBrowseCapability,
 	IntegrationEntry,
@@ -481,12 +484,19 @@ export function projectQueryOptions(projectId: string) {
 	return queryOptions({
 		queryKey: projectKeys.detail(projectId),
 		// Full project meta (incl. `federation`), not the snapshot summary the list returns.
-		queryFn: () =>
-			apiData(
+		queryFn: async ({ client, queryKey }) => {
+			const project = await apiData(
 				apiClient.GET('/api/v1/projects/{pid}', {
 					params: { path: { pid: projectId } },
 				}),
-			),
+			);
+			// Even a brief role change away from Jobs invalidates cached grants and run history.
+			const previous = client.getQueryData<ProjectDetail>(queryKey);
+			if (previous && jobAccessRole(previous.your_role) !== jobAccessRole(project.your_role)) {
+				client.removeQueries({ queryKey: jobKeys.project(projectId) });
+			}
+			return project;
+		},
 	});
 }
 
@@ -1120,12 +1130,8 @@ export function useProjectPickerQuery(enabled: boolean) {
 /** Non-suspense project detail, used to check the caller's role before copying. */
 export function useProjectRoleQuery(projectId: string | undefined) {
 	return useQuery({
-		queryKey: projectKeys.detail(projectId ?? ''),
+		...projectQueryOptions(projectId ?? ''),
 		enabled: Boolean(projectId),
-		queryFn: () =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}', { params: { path: { pid: projectId ?? '' } } }),
-			),
 	});
 }
 
@@ -2218,9 +2224,14 @@ export function useRestoreVersion(projectId: string, notebookId: string) {
 
 // Jobs
 
-export function useJobsQuery(projectId: string, notebookId: string, enabled = true) {
+export function useJobsQuery(
+	projectId: string,
+	notebookId: string,
+	enabled = true,
+	role?: ProjectRole | null,
+) {
 	return useQuery({
-		queryKey: jobKeys.list(projectId, notebookId),
+		queryKey: [...jobKeys.list(projectId, notebookId), role],
 		staleTime: 0,
 		queryFn: () =>
 			listAllCursorPages(
