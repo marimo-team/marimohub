@@ -1,3 +1,4 @@
+import { JobsPage } from '@/components/Jobs/JobsPage';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom';
@@ -93,6 +94,7 @@ function Destination() {
 
 function setup({
 	available = true,
+	notebookPage = false,
 	role = 'editor',
 	denied = false,
 	failNext = false,
@@ -100,6 +102,7 @@ function setup({
 	routes = {},
 }: {
 	available?: boolean;
+	notebookPage?: boolean;
 	role?: ProjectRole;
 	denied?: boolean;
 	failNext?: boolean;
@@ -147,7 +150,10 @@ function setup({
 			<Navigation />
 			<Routes>
 				<Route path="/projects/:pid" element={<ProjectSourceGate />}>
-					<Route path="notebooks/:nid/jobs" element={<Destination />} />
+					<Route
+						path="notebooks/:nid/jobs"
+						element={notebookPage ? <JobsPage /> : <Destination />}
+					/>
 					<Route path="jobs" element={<ProjectJobsPage />} />
 				</Route>
 				<Route path="/apps" element={<h1>Apps</h1>} />
@@ -201,6 +207,46 @@ describe('Project jobs navigation', () => {
 });
 
 describe('Project runs', () => {
+	it('refreshes the active filter when returning from a notebook cancellation', async () => {
+		let run = {
+			...retry,
+			actions: {
+				stop: true,
+				trigger: true,
+				manage: true,
+				inspect_output: true,
+				follow: false,
+				read_logs: true,
+			},
+		};
+		const { user, calls } = setup({
+			search: '?status=active',
+			notebookPage: true,
+			routes: {
+				[runs]: () => page(run.status === 'running' ? [run] : []),
+				'/api/v1/projects/p/notebooks/n': {
+					meta: { id: 'n', title: 'Report' },
+					source: { type: 'local' },
+				},
+				[notebookJobs]: page([job]),
+				[endpoint + '/runs']: () => page([run]),
+				[selectedRun]: () => run,
+				[`POST ${selectedRun}/cancel`]: () => {
+					run = { ...run, status: 'cancelled' };
+					return run;
+				},
+			},
+		});
+		await user.click(await screen.findByRole('link', { name: /Sales.*Attempt 2/ }));
+		await user.click(await screen.findByRole('button', { name: 'Cancel immediately' }));
+		await user.click(
+			within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel immediately' }),
+		);
+		await waitFor(() => expect(run.status).toBe('cancelled'));
+		await user.click(screen.getByRole('button', { name: 'History back' }));
+		await screen.findByText('No matching runs');
+		expect(queries(calls, runs).at(-1)).toMatchObject({ status: 'active' });
+	});
 	it('bounds empty scans, continues with the same filters and restores the exact retry on Back', async () => {
 		const { user, calls } = setup({
 			search: '?status=active&triggered_by_me=true',
@@ -504,6 +550,32 @@ describe('Project catalog', () => {
 		await user.click(within(dialog).getByRole('button', { name: 'Delete job' }));
 		await screen.findByText('Job deleted');
 		expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+	});
+	it('reuses the project submission key after a lost confirmation', async () => {
+		let first = true;
+		const { user, fetch } = setup({
+			search: catalogSearch,
+			routes: {
+				[jobs]: page([job]),
+				[`POST ${endpoint}/runs`]: () => {
+					if (first) {
+						first = false;
+						return Response.json({ accepted: true }, { status: 201 });
+					}
+					return { ...retry };
+				},
+			},
+		});
+		const button = () => screen.findByRole('button', { name: 'Run Sales' });
+		await user.click(await button());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Run Sales' })).toBeEnabled());
+		await user.click(await button());
+		await screen.findByText('Run queued');
+		const keys = fetch.mock.calls
+			.filter(([, o]) => o?.method === 'POST')
+			.map(([, o]) => new Headers(o?.headers).get('idempotency-key'));
+		expect(keys[0]).toBeTruthy();
+		expect(keys).toEqual([keys[0], keys[0]]);
 	});
 	it('refreshes grants after a denied trigger', async () => {
 		let granted = true;

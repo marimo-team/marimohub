@@ -226,7 +226,6 @@ function makeFetch(world: World = {}) {
 			const target = runs.find((r) => url.includes(r.run_id));
 			if (target?.status === 'running') {
 				if (init?.body) {
-					if (target.actions) target.actions.stop = false;
 					target.stop_request = {
 						requested_by: 'u-1',
 						requested_at: '2026-09-02T04:01:00Z',
@@ -998,7 +997,7 @@ it('withholds actions without explicit hints, including live follow', async () =
 	expect(world.calls.some((c) => c.url.endsWith('/follow'))).toBe(false);
 });
 
-it('retains a stop deadline and respects the revoked stop hint', async () => {
+it('retains a stop deadline and allows immediate cancellation during grace', async () => {
 	const world = makeFetch({ runs: [runningRun()] });
 	const user = setupUser();
 	renderPage(liveSelection);
@@ -1015,7 +1014,11 @@ it('retains a stop deadline and respects the revoked stop hint', async () => {
 	await screen.findByText(/Stop deadline/);
 	expect(world.calls.find((c) => c.url.endsWith('/cancel'))?.body).toEqual({ grace_seconds: 30 });
 	expect(screen.queryByRole('button', { name: 'Request stop' })).toBeNull();
-	expect(screen.queryByRole('button', { name: 'Cancel immediately' })).toBeNull();
+	await user.click(screen.getByRole('button', { name: 'Cancel immediately' }));
+	await user.click(
+		within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel immediately' }),
+	);
+	await waitFor(() => expect(world.runs[0].status).toBe('cancelled'));
 });
 
 it('shows completion when a run finishes during stop confirmation', async () => {

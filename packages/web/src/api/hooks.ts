@@ -2264,7 +2264,7 @@ export function useCreateJob(projectId: string, notebookId: string) {
 					body,
 				}),
 			),
-		() => [jobKeys.list(projectId, notebookId)],
+		() => [jobKeys.list(projectId, notebookId), jobKeys.project(projectId)],
 	);
 }
 
@@ -2280,7 +2280,7 @@ export function useUpdateJob(projectId: string, notebookId: string) {
 					body,
 				}),
 			),
-		() => [jobKeys.list(projectId, notebookId)],
+		() => [jobKeys.list(projectId, notebookId), jobKeys.project(projectId)],
 	);
 }
 
@@ -2296,6 +2296,7 @@ export function useDeleteJob(projectId: string, notebookId: string) {
 				}),
 			),
 		({ jobId }) => [
+			jobKeys.project(projectId),
 			jobKeys.list(projectId, notebookId),
 			jobKeys.runs(projectId, notebookId, jobId),
 		],

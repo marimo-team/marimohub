@@ -153,6 +153,7 @@ export const notebookKeys = {
 
 export const jobKeys = {
 	all: ['jobs'] as const,
+	project: (pid: string) => [...jobKeys.all, 'project', pid] as const,
 	list: (projectId: string, notebookId: string) =>
 		[...jobKeys.all, 'list', { projectId, notebookId }] as const,
 	runs: (projectId: string, notebookId: string, jobId: string) =>

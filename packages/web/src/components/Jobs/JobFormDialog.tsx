@@ -343,7 +343,7 @@ function useJobForm({
 			} catch (err) {
 				if (job && isApiErrorCode(err, 'PRECONDITION_FAILED')) {
 					setStale(true);
-					invalidate(jobKeys.list(projectId, notebookId));
+					invalidate(jobKeys.list(projectId, notebookId), jobKeys.project(projectId));
 				} else toastError(err);
 			}
 		},
@@ -378,7 +378,9 @@ function useJobForm({
 	}
 
 	return {
-refreshing,retryRefresh,accessPending,
+		refreshing,
+		retryRefresh,
+		accessPending,
 		form,
 		job,
 		capabilities,
@@ -490,12 +492,12 @@ function renderJobDialog(
 			</form.AppField>
 
 			{renderJobOptions(model)}
-<JobAccessAlert refreshing={model.refreshing} retryRefresh={model.retryRefresh} />
+			<JobAccessAlert refreshing={model.refreshing} retryRefresh={model.retryRefresh} />
 
 			{stale && (
 				<div role="alert" className="rounded-md border p-3 text-sm">
 					<p>This job changed. Reloading replaces your draft.</p>
-					<Button isDisabled={pending||model.accessPending} onPress={() => void reloadSaved()}>
+					<Button isDisabled={pending || model.accessPending} onPress={() => void reloadSaved()}>
 						Reload saved job
 					</Button>
 				</div>

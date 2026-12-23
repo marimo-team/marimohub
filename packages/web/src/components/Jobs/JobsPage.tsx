@@ -1,5 +1,4 @@
 import { useRef } from 'react';
-import { ApiRequestError } from '@/api/client';
 import { useScopedGeneration } from '@/hooks/useGeneration';
 import { asRecord } from '@marimo-hub/core/validation';
 import { canEditProject } from '@/lib/roles';
@@ -149,10 +148,9 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 	const remove = useDeleteJob(projectId, notebookId);
 	const trigger = useTriggerJobRun(projectId, notebookId, { suppressErrorToast: true });
 	const submitting = useRef(false);
-	const uncertain = useRef<{ signature: string; key: string } | null>(null);
 	const openReview = (run?: JobRun) => {
 		if (!selectedJob) return;
-		uncertain.current = null;
+		trigger.resetIntent();
 		void jobs.refetch();
 		void notebookQuery.refetch();
 		review.open({ jobId: selectedJob.id, runId: run?.run_id });
@@ -161,29 +159,18 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 		if (submitting.current || !canTrigger || !selectedJob || (inputs && retryRefresh)) return;
 		const jobId = selectedJob.id;
 		const generation = selection.current();
-		const signature = JSON.stringify([jobId, inputs]);
-		const key =
-			uncertain.current?.signature === signature ? uncertain.current.key : crypto.randomUUID();
 		submitting.current = true;
 		try {
-			const run = await trigger.mutateAsync({ jobId, inputs, key }).finally(() => {
+			const run = await trigger.submit(jobId, inputs).finally(() => {
 				submitting.current = false;
 			});
-			uncertain.current = null;
+
 			toast.success('Run queued');
 			if (selection.isCurrent(generation)) {
 				review.close();
 				select(jobId, run.run_id);
 			}
 		} catch (err) {
-			const rejected =
-				err instanceof ApiRequestError &&
-				err.code !== 'PARSE_ERROR' &&
-				err.status !== undefined &&
-				err.status >= 400 &&
-				err.status < 500 &&
-				err.status !== 408;
-			uncertain.current = rejected ? null : { signature, key };
 			if (inputs) throw err;
 			toastError(err);
 		}

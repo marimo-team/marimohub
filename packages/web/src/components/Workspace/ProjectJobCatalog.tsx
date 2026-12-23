@@ -2,7 +2,8 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { CalendarClock, Copy, MoreHorizontal, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { notebooksQueryOptions, useDeleteJob, useTriggerJobRun, useUpdateJob } from '@/api/hooks';
+import { useTriggerJobRun } from '@/api/jobRuns';
+import { notebooksQueryOptions, useDeleteJob, useUpdateJob } from '@/api/hooks';
 import { useInvalidate } from '@/api/mutation';
 import { isListUnavailable, projectJobsKey, useProjectJobs } from '@/api/projectJobs';
 import type { DataTableColumn } from '@/components/ui';
@@ -101,10 +102,9 @@ function JobActions({ job, stale, openDraft }: { job: Job; stale: boolean; openD
 			await request;
 			toast.success(message);
 		} catch {
-			// The mutation cache already reported the error.
+			refresh();
 		}
 		deletion.close();
-		refresh();
 	}
 
 	const target = deletion.target;
@@ -115,12 +115,7 @@ function JobActions({ job, stale, openDraft }: { job: Job; stale: boolean; openD
 					label={`Run ${label}`}
 					tooltip="Run now"
 					isDisabled={pending}
-					onPress={() =>
-						void perform(
-							trigger.mutateAsync({ jobId: job.id, key: crypto.randomUUID() }),
-							'Run queued',
-						)
-					}
+					onPress={() => void perform(trigger.submit(job.id), 'Run queued')}
 					className="max-md:size-10"
 				>
 					<Play className="size-4" />

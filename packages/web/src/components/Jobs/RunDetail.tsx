@@ -8,7 +8,7 @@ import { StopRun } from './StopRun';
 import type { Job, JobRun, ProjectRole } from '@/types';
 import type { RunHistory } from '@/api/jobRuns';
 import { useJobRunFollowQuery, useJobRunArtifactQuery } from '@/api/jobRuns';
-import {useUserQuery, useUsersQuery } from '@/api/hooks';
+import { useUserQuery, useUsersQuery } from '@/api/hooks';
 import { Button, Skeleton, UserLabel } from '@/components/ui';
 import { isApiErrorCode } from '@/api/request';
 import { canEditProject } from '@/lib/roles';

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import type { components } from '@marimo-hub/client';
 import { queryOptions, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
@@ -16,8 +17,13 @@ const HISTORICAL_RUN_REFRESH_LIMIT = 4;
 export type RunInputs = components['schemas']['JobRunTriggerBody'];
 export type RunHistory = ReturnType<typeof useJobRunsQuery>;
 
-export function useTriggerJobRun(projectId: string, notebookId: string) {
-	return useApiMutation(
+export function useTriggerJobRun(
+	projectId: string,
+	notebookId: string,
+	opts?: { suppressErrorToast?: boolean },
+) {
+	const uncertain = useRef<{ signature: string; key: string } | null>(null);
+	const mutation = useApiMutation(
 		({ jobId, inputs, key }: { jobId: string; inputs?: RunInputs; key: string }) =>
 			apiData(
 				apiClient.POST('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}/runs', {
@@ -28,10 +34,38 @@ export function useTriggerJobRun(projectId: string, notebookId: string) {
 					body: inputs,
 				}),
 			),
-		({ jobId }) => [jobKeys.runs(projectId, notebookId, jobId)],
-		{ suppressErrorToast: true },
+		({ jobId }) => [jobKeys.runs(projectId, notebookId, jobId), jobKeys.project(projectId)],
+		opts,
 		{ retry: (count, error) => count === 0 && isApiErrorCode(error, 'NETWORK_ERROR') },
 	);
+	// A lost or malformed confirmation can follow a successful enqueue.
+	async function submit(jobId: string, inputs?: RunInputs) {
+		const signature = JSON.stringify([projectId, notebookId, jobId, inputs]);
+		const key =
+			uncertain.current?.signature === signature ? uncertain.current.key : crypto.randomUUID();
+		try {
+			const run = await mutation.mutateAsync({ jobId, inputs, key });
+			uncertain.current = null;
+			return run;
+		} catch (error) {
+			const rejected =
+				error instanceof ApiRequestError &&
+				error.code !== 'PARSE_ERROR' &&
+				error.status !== undefined &&
+				error.status >= 400 &&
+				error.status < 500 &&
+				error.status !== 408;
+			uncertain.current = rejected ? null : { signature, key };
+			throw error;
+		}
+	}
+	return {
+		submit,
+		isPending: mutation.isPending,
+		resetIntent: () => {
+			uncertain.current = null;
+		},
+	};
 }
 
 function mergeJobRuns(...groups: JobRun[][]): JobRun[] {
@@ -252,6 +286,7 @@ export function useCancelJobRun(projectId: string, notebookId: string) {
 		({ jobId, runId }) => [
 			jobKeys.runs(projectId, notebookId, jobId),
 			jobKeys.run(projectId, notebookId, jobId, runId),
+			jobKeys.project(projectId),
 		],
 		{ suppressErrorToast: true },
 	);

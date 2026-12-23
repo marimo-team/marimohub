@@ -14,7 +14,7 @@ type JobFilters = Filters<'projects.jobs.list'>;
 type Page = components['schemas']['JobPage'] | components['schemas']['ProjectRunPage'];
 export type RunTarget = Pick<JobRun, 'notebook_id' | 'job_id' | 'run_id'>;
 
-export const projectJobsKey = (pid: string) => [...jobKeys.all, 'project', pid] as const;
+export const projectJobsKey = jobKeys.project;
 
 export function isListUnavailable(error: Error | null) {
 	return error instanceof ApiRequestError && [401, 403, 404].includes(error.status ?? 0);
