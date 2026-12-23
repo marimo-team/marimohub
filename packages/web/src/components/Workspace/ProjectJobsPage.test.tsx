@@ -229,7 +229,7 @@ describe('Project runs', () => {
 					source: { type: 'local' },
 				},
 				[notebookJobs]: page([job]),
-				[endpoint + '/runs']: () => page([run]),
+				[`${endpoint}/runs`]: () => page([run]),
 				[selectedRun]: () => run,
 				[`POST ${selectedRun}/cancel`]: () => {
 					run = { ...run, status: 'cancelled' };
