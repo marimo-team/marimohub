@@ -1046,6 +1046,42 @@ path = "zebra.py"
 }
 
 #[test]
+fn job_schedule_preview_accepts_both_spellings() {
+    for command in ["preview-schedule", "previewSchedule"] {
+        let (base, server) = serve_sequence(vec![StubResponse::json(
+            200,
+            r#"{"success":true,"data":{"evaluated_at":"2026-01-01T00:00:00Z","occurrences":[]}}"#,
+        )]);
+        cargo_bin_cmd!("mohub")
+            .args([
+                "--base-url",
+                &base,
+                "--token",
+                "mhub_pat_test",
+                "jobs",
+                command,
+                "--pid",
+                "p",
+                "--nid",
+                "n",
+                "--cron",
+                "0 9 * * 1-5",
+                "--timezone",
+                "Europe/Berlin",
+            ])
+            .assert()
+            .success();
+        let requests = server.join().unwrap();
+        let (headers, body) = requests[0].split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("POST /api/v1/projects/p/notebooks/n/jobs/preview-schedule "));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"cron": "0 9 * * 1-5", "timezone": "Europe/Berlin"})
+        );
+    }
+}
+
+#[test]
 fn job_inputs_keep_string_defaults_and_typed_rules() {
     let (base, server) = serve_sequence(vec![StubResponse::json(
         201,

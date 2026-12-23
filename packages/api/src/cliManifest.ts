@@ -243,7 +243,10 @@ export function generateCliManifest(documentValue: Record<string, unknown>): Cli
 			const body = bodyFor(document, operation);
 			operations.push({
 				id: operation.operationId,
-				command: operation.operationId.split('.'),
+				command:
+					operation.operationId === 'jobs.previewSchedule'
+						? ['jobs', 'preview-schedule']
+						: operation.operationId.split('.'),
 				method: method.toUpperCase(),
 				path,
 				summary: typeof operation.summary === 'string' ? operation.summary : operation.operationId,

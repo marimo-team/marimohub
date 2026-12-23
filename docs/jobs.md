@@ -462,7 +462,13 @@ timestamps in `occurrences`. For an enabled job, the catalog’s `next_scheduled
 matches the first occurrence at the same evaluation time. An impossible date
 such as February 31 yields an empty preview and no next scheduled time.
 
-The CLI exposes the same operations under `jobs …`, except `follow`.
+The CLI exposes the same operations under `mohub jobs`, except `follow`.
+To check a schedule without saving a job, run
+
+```bash
+mohub jobs preview-schedule --pid "$PID" --nid "$NID" \
+  --cron '0 9 * * 1-5' --timezone Europe/Berlin
+```
 
 `follow` returns `{ html, expires_at }` for a `running` run with `live: true`.
 The HTML embeds a credential scoped to the caller, run, and permitted output.
