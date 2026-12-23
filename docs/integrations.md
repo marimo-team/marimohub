@@ -24,39 +24,47 @@ an immutable revision. Each session records the revisions it uses.
 
 <span id="all-connections"></span>
 
-1. Select **Catalog** in the header to see connections across your projects.
-2. Filter by project, kind, source or status. If the [inventory](#connection-inventory)
-   is incomplete, choose one project to scan it directly.
-3. Select **Open Data** for an enabled connection. For an organization default,
-   choose the project you want to work in.
+1. Select **Catalog** in the header.
+2. Use **Filters** to narrow results by project, provider, source or status.
+   If the [inventory](#connection-inventory) is incomplete, select a project
+   to scan it directly. The active filter count and **Clear filters** remain
+   visible when you collapse **Filters**.
+3. Check the status beside your project. Hover over the row or press Tab to
+   reach **Open Data**. On a phone, tap the diagonal arrow. Choose a project
+   if prompted.
 
 <figure class="doc-screenshot">
   <a href="/screenshots/connection-catalog.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot of connection catalog in a new tab">
-    <img src="/screenshots/connection-catalog.png" alt="Catalog showing three PostgreSQL connections in Sales Analytics, including a project override" width="1056" height="402" loading="lazy" decoding="async" />
+    <img src="/screenshots/connection-catalog.png" alt="Catalog showing the reporting default across four projects and the Open Data and Copy actions for sales-warehouse" width="1008" height="574" loading="lazy" decoding="async" />
   </a>
-  <figcaption>Sales Analytics uses its own <code>local-development</code> connection in place of the organization default.</figcaption>
+  <figcaption>Sales Analytics overrides <code>reporting</code>. The other three projects inherit the organization default.</figcaption>
 </figure>
 
 **Catalog** and project **Data** list connections that support notebooks,
 table browsing, object browsing or SQL. For settings such as [Custom CSS](./integrations/custom-css.md),
 open **Integrations** instead.
 
-Each organization default appears once. Its status varies by project.
+Each **Org default** shows a status per project.
 
-- **Inherited** — the enabled default applies to the project.
-- **Project override** — an enabled project connection with the same name takes precedence.
-- **Blocked by disabled override** — a disabled project connection with the same name blocks inheritance.
+- **Inherited** — the project uses the default.
+- **Overridden** — the project uses its own integration with the same name.
+- **Blocked by disabled override** — a disabled project integration blocks the default.
 - **Disabled at source** — the connection itself is disabled.
 
-Viewers can read summaries. Editors and managers can open [Data](#browse-data)
-when browsing is enabled. The project chooser lists only confirmed projects.
-If connections fail to load, select **Retry**. If the project filter fails,
-select **Retry project list**.
+Filter by **Project override** to see overridden defaults and the data
+connections that replace them. For overrides outside Catalog, open the
+project’s **Integrations**.
 
-If you manage both projects, select **Copy** on a project connection and choose
-a destination. The suggested name tracks source renames until you edit it.
-Check the name, then select **Confirm copy**.
-**The copy starts enabled**, even if the source is disabled.
+Viewers can read summaries. Editors and managers can open [Data](#browse-data)
+when browsing is enabled. The chooser lists only confirmed projects.
+
+To copy a connection between projects you manage, select **Copy** (overlapping
+squares), choose a destination and check the name before selecting **Confirm copy**.
+The name follows source renames until you edit it. **The copy starts enabled**,
+even if the source is disabled.
+
+If loading fails, select **Retry** for connections, **Retry project list** for
+the project filter or **Retry permissions** for unavailable actions.
 
 ## Set up a missing connection
 

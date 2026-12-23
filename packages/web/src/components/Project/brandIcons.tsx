@@ -2,20 +2,38 @@ import type { SVGProps } from 'react';
 import {
 	siApachehive,
 	siApachespark,
+	siClickhouse,
+	siDatabricks,
+	siDuckdb,
 	siGooglebigquery,
+	siGooglecloudstorage,
 	siGooglesheets,
+	siHuggingface,
+	siMongodb,
+	siMysql,
 	siPostgresql,
+	siSnowflake,
 	siTrino,
+	siWeightsandbiases,
 } from 'simple-icons';
 
 // Explicit named imports so the bundler tree-shakes the ~3k other icons away.
 const ICONS = {
-	postgresql: siPostgresql,
-	trino: siTrino,
 	apachehive: siApachehive,
-	googlebigquery: siGooglebigquery,
-	googlesheets: siGooglesheets,
 	apachespark: siApachespark,
+	clickhouse: siClickhouse,
+	databricks: siDatabricks,
+	duckdb: siDuckdb,
+	googlebigquery: siGooglebigquery,
+	googlecloudstorage: siGooglecloudstorage,
+	googlesheets: siGooglesheets,
+	huggingface: siHuggingface,
+	mongodb: siMongodb,
+	mysql: siMysql,
+	postgresql: siPostgresql,
+	snowflake: siSnowflake,
+	trino: siTrino,
+	weightsandbiases: siWeightsandbiases,
 };
 
 export type BrandIconComponent = (props: SVGProps<SVGSVGElement>) => React.JSX.Element;

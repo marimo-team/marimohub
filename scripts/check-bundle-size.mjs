@@ -6,9 +6,10 @@ import { gzipSync } from 'node:zlib';
 // Intentional growth should update these measured thresholds with a justification;
 // accidental growth should be fixed at the import or dependency that caused it.
 const BUDGETS_KIB = {
-	// Chat context pickers, reviewed updates and the lazy YAML skill editor bring JS to 3242.9 KiB.
-	js: 3290,
-	css: 20,
+	// Nine provider logos and the responsive Catalog table raise gzipped JS from
+	// 3287.1 to 3294.3 KiB and CSS from 19.8 to 20.5 KiB.
+	js: 3300,
+	css: 21,
 };
 
 const dist = fileURLToPath(new URL('../packages/web/dist/', import.meta.url));
