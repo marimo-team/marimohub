@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { jobKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { JobFormDialog } from './JobFormDialog';
@@ -16,7 +17,7 @@ function makeFetch(
 		available?: boolean;
 		preview?: (body: { cron: string; timezone: string }) => Promise<Response> | Response;
 		patch?: (version: string | null) => Response;
-		reload?: Job | (() => Response);
+		reload?: Job | (() => Response | Promise<Response>);
 		createResponse?: Response;
 		maxTimeout?: number;
 	} = {},
@@ -248,6 +249,40 @@ describe('JobFormDialog', () => {
 		);
 	});
 
+	it('preserves typed edits and the original version when the parent refreshes the job', async () => {
+		const saved = job({ schedule: { cron: '5 * * * *', timezone: 'UTC' } });
+		const patch = vi.fn(() => jsonOk(saved));
+		const calls = makeFetch({ patch });
+		const user = setupUser();
+		const { rerender, onClose, onSaved } = renderDialog(saved);
+		const name = await screen.findByLabelText('Name');
+		await user.type(name, ' draft');
+		const minute = screen.getByLabelText('Minute past hour');
+		expect(minute).toHaveValue('05');
+		await user.selectOptions(minute, '07');
+		await user.selectOptions(screen.getByLabelText('Schedule'), 'daily');
+		expect(screen.getByLabelText('Time')).toHaveValue('09:07');
+		await user.selectOptions(screen.getByLabelText('Schedule'), 'hourly');
+		rerender(
+			<JobFormDialog
+				isOpen
+				onClose={onClose}
+				onSaved={onSaved}
+				projectId={PID}
+				notebookId={NID}
+				job={job({ name: 'Remote', updated_at: '2026-10-01T00:00:00Z' })}
+			/>,
+		);
+		expect(name).toHaveValue('Existing draft');
+		expect(screen.getByLabelText('Minute past hour')).toHaveValue('07');
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() => expect(patch).toHaveBeenCalledWith(saved.updated_at));
+		expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+			name: 'Existing draft',
+			schedule: { cron: '7 * * * *', timezone: 'UTC' },
+		});
+	});
+
 	it('clears only the schedule when switching to manual', async () => {
 		const calls = makeFetch();
 		const user = setupUser();
@@ -342,6 +377,38 @@ describe('JobFormDialog', () => {
 		expect(await screen.findByRole('table')).toBeVisible();
 		expect(name).toHaveValue('Existing draft');
 		expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+	});
+
+	it('invalidates only the stale notebook list and waits for an explicit reload', async () => {
+		const pending = deferred<Response>();
+		const reload = vi.fn(() => pending.promise);
+		const calls = makeFetch({
+			reload,
+			patch: () => jsonError('PRECONDITION_FAILED', 'Stale', 412),
+		});
+		const user = setupUser();
+		const { client } = renderDialog(job());
+		const list = jobKeys.list(PID, NID);
+		const other = jobKeys.list(PID, 'other');
+		client.setQueryData(list, [job()]);
+		client.setQueryData(other, []);
+		const name = await screen.findByLabelText('Name');
+		await user.type(name, ' draft');
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		const button = await screen.findByRole('button', { name: 'Reload saved job' });
+		expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+		expect(client.getQueryState(other)?.isInvalidated).toBe(false);
+		expect(reload).not.toHaveBeenCalled();
+		await user.click(button);
+		await waitFor(() => expect(button).toBeDisabled());
+		await user.click(button);
+		expect(reload).toHaveBeenCalledOnce();
+		expect(name).toHaveValue('Existing draft');
+		expect(calls.filter((c) => c.method === 'GET' && c.url.endsWith('/jobs/job-1'))).toHaveLength(
+			1,
+		);
+		await act(async () => pending.resolve(jsonOk(job({ name: 'New version' }))));
+		await waitFor(() => expect(name).toHaveValue('New version'));
 	});
 
 	it('keeps the draft after a failed stale reload and lets the author retry', async () => {

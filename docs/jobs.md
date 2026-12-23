@@ -84,10 +84,10 @@ To edit a job, open **Jobs & schedules** from the notebook title menu. Expressio
 outside the presets open unchanged in **Custom cron**. If a saved schedule
 can’t be previewed, you can still edit other settings.
 
-If an access check fails, select **Retry refresh** to keep editing your draft.
-If another editor saves first, **Reload saved job** replaces your edits with
-their version. If a job changes during deletion, review it and select **Delete**
-again.
+If an access check fails temporarily, **Retry refresh** keeps your draft.
+If another editor saves first, **Reload saved job** replaces your draft with
+their version. If the job changes while you’re confirming deletion, the dialog
+closes. Review the updated job before selecting **Delete** again.
 
 <figure class="doc-screenshot doc-screenshot--narrow">
   <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 in Berlin (new tab)">

@@ -6,9 +6,10 @@ import { gzipSync } from 'node:zlib';
 // Intentional growth should update these measured thresholds with a justification;
 // accidental growth should be fixed at the import or dependency that caused it.
 const BUDGETS_KIB = {
-	// The schedule preview baseline is 3301.4 KiB. Run review, stop controls
-	// and comparison bring JS to 3310.7 KiB, with run hooks in the lazy Jobs page.
-	js: 3311,
+	// Guided job schedules and live previews raise gzipped JS from 3295.5 to 3300.3 KiB.
+	// Run review, stop controls and comparison bring JS to 3309.3 KiB.
+	js: 3310,
+	// Provider logos and the responsive Catalog table raised CSS to 20.5 KiB.
 	css: 21,
 };
 

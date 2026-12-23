@@ -85,6 +85,7 @@ interface World {
 	runError?: 429 | 503;
 	stopError?: Response;
 	deleteError?: Response;
+	patchError?: Response;
 	jobsOff?: boolean;
 	jobsCapabilityMissing?: boolean;
 	triggerError?: Response;
@@ -244,7 +245,11 @@ function makeFetch(world: World = {}) {
 			jobs.push(created);
 			return jsonOk(created, { status: 201 });
 		}
+		if (method === 'GET' && url.endsWith('/jobs/job-1')) {
+			return jsonOk(jobs.find((j) => j.id === 'job-1'));
+		}
 		if (method === 'PATCH' && url.includes('/jobs/')) {
+			if (world.patchError) return world.patchError;
 			const target = jobs.find((j) => url.endsWith(j.id))!;
 			Object.assign(target, JSON.parse(String(init?.body)) as Partial<Job>);
 			return jsonOk(target);
@@ -1609,6 +1614,41 @@ describe('job access and refresh', () => {
 			expect(screen.queryByRole('dialog')).toBeNull();
 		},
 	);
+
+	it('waits for access before explicitly reloading a conflicting job revision', async () => {
+		const world: World = { patchError: jsonError('PRECONDITION_FAILED', 'Stale', 412) };
+		const { jobs, calls } = makeFetch(world);
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Edit' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const name = dialog.getByLabelText('Name');
+		const save = dialog.getByRole('button', { name: 'Save' });
+		await user.type(name, ' draft');
+		jobs[0] = job({ name: 'Remote', updated_at: '2026-09-03T10:00:00Z' });
+		world.jobsError = 503;
+		await user.click(save);
+		const retry = await dialog.findByRole('button', { name: 'Retry refresh' });
+		const reload = dialog.getByRole('button', { name: 'Reload saved job' });
+		expect(reload).toBeDisabled();
+		expect(name).toHaveValue('Nightly refresh draft');
+		world.jobsError = undefined;
+		await user.click(retry);
+		await waitFor(() => expect(reload).toBeEnabled());
+		expect(name).toHaveValue('Nightly refresh draft');
+		expect(save).toBeDisabled();
+		expect(calls.some((c) => c.method === 'GET' && c.url.endsWith('/jobs/job-1'))).toBe(false);
+		await user.click(reload);
+		await waitFor(() => expect(name).toHaveValue('Remote'));
+		world.patchError = undefined;
+		await user.type(name, ' updated');
+		await user.click(save);
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.ifMatch)).toEqual([
+			job().updated_at,
+			jobs[0].updated_at,
+		]);
+	});
 
 	it('keeps the edit draft and its original revision across a failed jobs refresh', async () => {
 		const world: World = {};
