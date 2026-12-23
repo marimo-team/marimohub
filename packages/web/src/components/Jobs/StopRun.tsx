@@ -1,10 +1,14 @@
 import { useState } from 'react';
-import { useCancelJobRun } from '@/api/hooks';
+import { useCancelJobRun } from '@/api/jobRuns';
 import { Button, FormDialog } from '@/components/ui';
 import { errorMessage } from '@/lib/errors';
 import type { JobRun } from '@/types';
+import { JobAccessAlert } from './JobAccessAlert';
+import type { JobAccess } from './JobAccessAlert';
 
-export function StopRun({ run }: { run: JobRun }) {
+export function StopRun({ run, access }: { run: JobRun; access: JobAccess }) {
+	const { refreshing, retryRefresh } = access;
+	const blocked = refreshing || !!retryRefresh;
 	const [mode, setMode] = useState<'stop' | 'cancel'>();
 	const [grace, setGrace] = useState('30');
 	const [error, setError] = useState('');
@@ -16,6 +20,7 @@ export function StopRun({ run }: { run: JobRun }) {
 		setError('');
 	};
 	const canStop = run.status === 'running' && !run.stop_request;
+	if (graceful && !canStop) close();
 	return (
 		<>
 			{canStop && (
@@ -32,7 +37,8 @@ export function StopRun({ run }: { run: JobRun }) {
 				Cancel immediately
 			</Button>
 			<FormDialog
-				isOpen={!!mode && (!graceful || canStop)}
+				isOpen={!!mode}
+				submitDisabled={blocked}
 				title={label}
 				onClose={close}
 				submitLabel={label}
@@ -40,7 +46,7 @@ export function StopRun({ run }: { run: JobRun }) {
 				submitVariant="danger"
 				isPending={cancel.isPending}
 				onSubmit={() => {
-					if (cancel.isPending) return;
+					if (!mode || blocked || cancel.isPending) return;
 					cancel.mutate(
 						{
 							jobId: run.job_id,
@@ -72,6 +78,7 @@ export function StopRun({ run }: { run: JobRun }) {
 						/>
 					</label>
 				)}
+				<JobAccessAlert {...access} />
 				{error && (
 					<p className="text-xs text-destructive" role="alert">
 						{error}

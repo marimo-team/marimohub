@@ -8,7 +8,9 @@ import { parameterText, parseJobInputs } from './jobInputValues';
 import type { InputValues } from './jobInputValues';
 import { errorMessage } from '@/lib/errors';
 import type { Job, JobRun } from '@/types';
-import type { RunInputs } from '@/api/hooks';
+import type { RunInputs } from '@/api/jobRuns';
+import { JobAccessAlert } from './JobAccessAlert';
+import type { JobAccess } from './JobAccessAlert';
 
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/);
 const tagsSchema = z.record(key, z.string().max(256));
@@ -67,13 +69,11 @@ function InputArea({
 	);
 }
 
-interface Props {
+interface Props extends JobAccess {
 	job: Job;
 	previous?: JobRun;
 	version?: string | null;
 	pending: boolean;
-	refreshing: boolean;
-	retryRefresh?: () => void;
 	onClose: () => void;
 	onRun: (inputs: RunInputs) => Promise<void>;
 }
@@ -238,14 +238,7 @@ export function RunInputsDialog({
 						? 'Other users with shared history can see tags, metadata and completed parameters.'
 						: 'You and editors can see inputs. Sharing history can expose them to others.'}
 				</p>
-				{retryRefresh && (
-					<div role="alert" className="flex flex-wrap items-center justify-between gap-2">
-						Could not verify access.
-						<Button size="sm" isDisabled={refreshing} onPress={retryRefresh}>
-							Retry refresh
-						</Button>
-					</div>
-				)}
+				<JobAccessAlert refreshing={refreshing} retryRefresh={retryRefresh} />
 				{error && (
 					<p role="alert" className="text-destructive">
 						{error}

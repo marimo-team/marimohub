@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, screen, waitFor, within } from '@testing-library/react';
-import { jobKeys, projectKeys } from '@/api/queryKeys';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { jobKeys, notebookKeys, projectKeys } from '@/api/queryKeys';
 import { deferred } from '@/test/deferred';
 import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { JobsPage } from './JobsPage';
@@ -76,11 +76,15 @@ interface World {
 	logs?: string | null;
 	htmlFailures?: number;
 	logsFailures?: number;
-	jobsError?: boolean;
+	projectDenied?: boolean;
+	notebookError?: 403 | 503;
+	runGate?: Promise<void>;
+	jobsError?: 403 | 503;
 	jobsGate?: Promise<void>;
 	historyDenied?: boolean;
 	runError?: 429 | 503;
 	stopError?: Response;
+	deleteError?: Response;
 	jobsOff?: boolean;
 	jobsCapabilityMissing?: boolean;
 	triggerError?: Response;
@@ -147,6 +151,7 @@ function makeFetch(world: World = {}) {
 			});
 		}
 		if (url.endsWith(`/projects/${PID}`)) {
+			if (world.projectDenied) return jsonError('FORBIDDEN', 'Access denied', 403);
 			return jsonOk({
 				id: PID,
 				name: 'Project',
@@ -156,6 +161,8 @@ function makeFetch(world: World = {}) {
 			});
 		}
 		if (url.endsWith(`/notebooks/${NID}`)) {
+			if (world.notebookError === 403) return jsonError('FORBIDDEN', 'Access denied', 403);
+			if (world.notebookError === 503) return jsonError('UNAVAILABLE', 'Try again', 503);
 			return jsonOk({
 				meta: { id: NID, title: 'Forecast', author: 'u-1' },
 				source: { type: 'local', current_version_id: 'ver-1' },
@@ -243,12 +250,14 @@ function makeFetch(world: World = {}) {
 			return jsonOk(target);
 		}
 		if (method === 'DELETE' && url.includes('/jobs/')) {
+			if (world.deleteError) return world.deleteError;
 			const index = jobs.findIndex((j) => url.endsWith(j.id));
 			if (index !== -1) jobs.splice(index, 1);
 			return jsonOk(undefined);
 		}
 		const runDetail = /\/jobs\/[^/]+\/runs\/([^/?]+)$/.exec(url);
 		if (method === 'GET' && runDetail) {
+			await world.runGate;
 			if (world.runError === 429) return jsonError('RESOURCE_EXHAUSTED', 'Rate limited', 429);
 			if (world.runError === 503) return jsonError('UNAVAILABLE', 'Try again', 503);
 			if (world.forbiddenRun === runDetail[1]) return jsonError('FORBIDDEN', 'Access denied', 403);
@@ -268,7 +277,8 @@ function makeFetch(world: World = {}) {
 		}
 		if (new URL(url, 'http://local').pathname.endsWith(`/notebooks/${NID}/jobs`)) {
 			await world.jobsGate;
-			if (world.jobsError) return jsonError('INTERNAL_ERROR', 'boom', 500);
+			if (world.jobsError === 403) return jsonError('FORBIDDEN', 'Access denied', 403);
+			if (world.jobsError === 503) return jsonError('UNAVAILABLE', 'Try again', 503);
 			return jsonOk({ items: jobs, next_cursor: null });
 		}
 		throw new Error(`unexpected fetch: ${method} ${url}`);
@@ -678,7 +688,7 @@ describe('JobsPage', () => {
 	});
 
 	it('shows an error state when the job list cannot be loaded', async () => {
-		makeFetch({ jobsError: true });
+		makeFetch({ jobsError: 503 });
 		renderPage();
 		expect(await screen.findByText('Failed to load jobs.')).toBeInTheDocument();
 	});
@@ -1607,6 +1617,264 @@ describe('job access and refresh', () => {
 		expect(screen.getAllByTestId('run-row')).toHaveLength(1);
 	});
 
+	it.each(['revoked', 'missing actions', 'removed', 'reordered', 'revised', 'failed refresh'])(
+		'discards stale delete confirmation before switching jobs (%s)',
+		async (change) => {
+			const other = job({ id: 'job-2', name: 'Weekly report' });
+			const world: World = { jobs: [job(), other] };
+			const { jobs, calls } = makeFetch(world);
+			const user = setupUser();
+			const { client } = renderPage();
+			await user.click(await screen.findByRole('button', { name: 'Delete' }));
+			await screen.findByText(/Delete "Nightly refresh"/);
+			const refresh = () => client.refetchQueries({ queryKey: jobKeys.list(PID, NID) });
+			if (change === 'revoked') jobs[0].actions = { trigger: true, manage: false };
+			if (change === 'missing actions') jobs[0].actions = undefined;
+			if (change === 'removed') jobs.shift();
+			if (change === 'reordered') jobs.reverse();
+			if (change === 'revised') jobs[0].updated_at = '2026-09-03T10:00:00Z';
+			if (change === 'failed refresh') world.jobsError = 503;
+			await act(refresh);
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			if (world.jobsError) {
+				world.jobsError = undefined;
+				await act(refresh);
+			}
+			await user.click(await screen.findByRole('button', { name: /Weekly report/ }));
+			await screen.findByRole('heading', { name: 'Weekly report' });
+			await user.keyboard('{Enter}');
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+			await user.click(screen.getByRole('button', { name: 'Delete' }));
+			await screen.findByText(/Delete "Weekly report"/);
+		},
+	);
+
+	it('blocks delete while revalidating and allows the same revision after success', async () => {
+		const world: World = {};
+		const { calls } = makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Delete' }));
+		const confirm = within(await screen.findByRole('dialog')).getByRole('button', {
+			name: 'Delete',
+		});
+		const gate = deferred();
+		world.jobsGate = gate.promise;
+		const refresh = client.refetchQueries({ queryKey: jobKeys.list(PID, NID) });
+		await waitFor(() => expect(confirm).toBeDisabled());
+		expect(confirm).toHaveAccessibleName('Checking access…');
+		fireEvent.submit(confirm.closest('form')!);
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+		gate.resolve();
+		await act(() => refresh);
+		await waitFor(() => expect(confirm).toBeEnabled());
+		await user.click(confirm);
+		await screen.findByText('No jobs yet');
+		expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+	});
+
+	it.each([403, 412])('refreshes the job after a rejected delete (%s)', async (status) => {
+		const { calls, jobs } = makeFetch({
+			deleteError: jsonError(
+				status === 403 ? 'FORBIDDEN' : 'PRECONDITION_FAILED',
+				'Job changed',
+				status,
+			),
+		});
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Delete' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		jobs[0] = job({ name: 'Renamed', updated_at: '2026-09-03T10:00:00Z', actions: undefined });
+		await user.click(dialog.getByRole('button', { name: 'Delete' }));
+		await screen.findByRole('heading', { name: 'Renamed' });
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+		expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+	});
+
+	it('preserves the grace period while retrying a failed jobs refresh', async () => {
+		const world: World = { runs: [runningRun()] };
+		const { calls } = makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage(liveSelection);
+		await user.click(await screen.findByRole('button', { name: 'Request stop' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const grace = dialog.getByRole('spinbutton');
+		const submit = dialog.getByRole('button', { name: 'Request stop' });
+		await user.clear(grace);
+		await user.type(grace, '42');
+		world.jobsError = 503;
+		await act(() => client.refetchQueries({ queryKey: jobKeys.list(PID, NID) }));
+		const retry = await dialog.findByRole('button', { name: 'Retry refresh' });
+		expect(submit).toBeDisabled();
+		await user.keyboard('{Enter}');
+		expect(calls.some((c) => c.url.endsWith('/cancel'))).toBe(false);
+		world.jobsError = undefined;
+		await user.click(retry);
+		await waitFor(() => expect(submit).toBeEnabled());
+		expect(grace).toHaveValue(42);
+		await user.click(submit);
+		await screen.findByText(/Stop deadline/);
+		expect(calls.find((c) => c.url.endsWith('/cancel'))?.body).toEqual({ grace_seconds: 42 });
+	});
+
+	it('retains a new job draft on a temporary failure and clears it on notebook denial', async () => {
+		const world: World = {};
+		const { calls } = makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage();
+		await user.click(await screen.findByRole('button', { name: 'New job' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const create = dialog.getByRole('button', { name: 'Create job' });
+		await user.type(dialog.getByLabelText('Name'), 'Unsaved');
+		const refresh = () => client.refetchQueries({ queryKey: notebookKeys.detail(PID, NID) });
+		world.notebookError = 503;
+		await act(refresh);
+		const retry = await dialog.findByRole('button', { name: 'Retry refresh' });
+		expect(create).toBeDisabled();
+		await user.keyboard('{Enter}');
+		world.notebookError = undefined;
+		await user.click(retry);
+		await waitFor(() => expect(create).toBeEnabled());
+		expect(dialog.getByLabelText('Name')).toHaveValue('Unsaved');
+		world.notebookError = 403;
+		await act(refresh);
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		world.notebookError = undefined;
+		await act(refresh);
+		await screen.findByRole('button', { name: 'New job' });
+		expect(screen.queryByDisplayValue('Unsaved')).toBeNull();
+		expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/jobs'))).toBe(false);
+	});
+
+	it.each(['Delete', 'New job', 'Edit', 'Run with inputs', 'Request stop'])(
+		'closes %s on project denial and stays closed after recovery',
+		async (label) => {
+			const world: World = { runs: [runningRun()] };
+			makeFetch(world);
+			const user = setupUser();
+			const { client } = renderPage(liveSelection);
+			await user.click(await screen.findByRole('button', { name: label }));
+			await screen.findByRole('dialog');
+			const refresh = () => client.refetchQueries({ queryKey: projectKeys.detail(PID) });
+			world.projectDenied = true;
+			await act(refresh);
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			world.projectDenied = false;
+			await act(refresh);
+			await screen.findByRole('button', { name: label });
+			expect(screen.queryByRole('dialog')).toBeNull();
+		},
+	);
+
+	it.each(['Run again', 'Request stop', 'Cancel immediately'])(
+		'blocks %s during detail refresh and discards the target on revoked action',
+		async (label) => {
+			const rerun = label === 'Run again';
+			const attempt = rerun ? run() : runningRun();
+			const world: World = { runs: [attempt] };
+			const { calls } = makeFetch(world);
+			const user = setupUser();
+			const { client } = renderPage(rerun ? selected : liveSelection);
+			await user.click(await screen.findByRole('button', { name: label }));
+			const submit = within(await screen.findByRole('dialog')).getByRole('button', {
+				name: rerun ? 'Queue run' : label,
+			});
+			await waitFor(() => expect(submit).toBeEnabled());
+			const gate = deferred();
+			world.runGate = gate.promise;
+			const refresh = () =>
+				client.refetchQueries({ queryKey: jobKeys.run(PID, NID, 'job-1', attempt.run_id) });
+			const pending = refresh();
+			await waitFor(() => expect(submit).toBeDisabled());
+			fireEvent.submit(submit.closest('form')!);
+			expect(calls.some((c) => c.method === 'POST' && /\/(runs|cancel)$/.test(c.url))).toBe(false);
+			const action = rerun ? 'trigger' : 'stop';
+			attempt.actions![action] = false;
+			gate.resolve();
+			await act(() => pending);
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			attempt.actions![action] = true;
+			await act(refresh);
+			await screen.findByRole('button', { name: label });
+			expect(screen.queryByRole('dialog')).toBeNull();
+		},
+	);
+
+	it('keeps the edit draft and its original revision across a failed jobs refresh', async () => {
+		const world: World = {};
+		const { jobs, calls } = makeFetch(world);
+		const user = setupUser();
+		const { client } = renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Edit' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const save = dialog.getByRole('button', { name: 'Save' });
+		await user.selectOptions(dialog.getByLabelText('Schedule'), 'manual');
+		await user.type(dialog.getByLabelText('Parameters'), 'region=eu');
+		expect(save).toBeEnabled();
+
+		world.jobsError = 503;
+		await act(() => client.refetchQueries({ queryKey: jobKeys.list(PID, NID) }));
+		const retry = await dialog.findByRole('button', { name: 'Retry refresh' });
+		expect(screen.getByRole('dialog')).toContainElement(save);
+		expect(save).toBeDisabled();
+		await user.click(save);
+		await user.click(dialog.getByLabelText('Name'));
+		await user.keyboard('{Enter}');
+		expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+
+		const gate = deferred();
+		world.jobsGate = gate.promise;
+		world.jobsError = undefined;
+		const revision = jobs[0].updated_at;
+		jobs[0] = job({ updated_at: '2026-09-02T12:00:00Z', parameters: { region: 'us' } });
+		jobs.unshift(job({ id: 'new-first', actions: undefined }));
+		await user.click(retry);
+		await waitFor(() => expect(retry).toBeDisabled());
+		expect(save).toBeDisabled();
+		gate.resolve();
+		await waitFor(() => expect(save).toBeEnabled());
+		expect(dialog.getByLabelText('Schedule')).toHaveValue('manual');
+		expect(dialog.getByLabelText('Parameters')).toHaveValue('region=eu');
+		await user.click(save);
+		await waitFor(() =>
+			expect(calls.filter((c) => c.method === 'PATCH')).toEqual([
+				expect.objectContaining({
+					url: expect.stringMatching(/jobs\/job-1$/),
+					ifMatch: revision,
+					body: { schedule: null, parameters: { region: 'eu' } },
+				}),
+			]),
+		);
+	});
+
+	it.each(['denied', 'removed', 'revoked', 'missing actions'])(
+		'clears the edit target and stays closed on recovery (%s)',
+		async (change) => {
+			const world: World = {};
+			const { jobs, calls } = makeFetch(world);
+			const user = setupUser();
+			const { client } = renderPage();
+			await user.click(await screen.findByRole('button', { name: 'Edit' }));
+			await user.type(await screen.findByLabelText('Parameters'), 'region=eu');
+			const refresh = () => client.refetchQueries({ queryKey: jobKeys.list(PID, NID) });
+			if (change === 'denied') world.jobsError = 403;
+			if (change === 'removed') jobs.splice(0, 1, job({ id: 'another' }));
+			if (change === 'revoked') jobs[0].actions = { trigger: true, manage: false };
+			if (change === 'missing actions') jobs[0].actions = undefined;
+			await act(refresh);
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			world.jobsError = undefined;
+			jobs[0] = job();
+			await act(refresh);
+			await screen.findByRole('button', { name: 'Edit' });
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(calls.some((c) => c.method === 'PATCH')).toBe(false);
+		},
+	);
+
 	it.each(['run', 'jobs', 'throttled'])(
 		'protects edits during a failed %s refresh and retries before submission',
 		async (source) => {
@@ -1620,7 +1888,7 @@ describe('job access and refresh', () => {
 			await user.type(dialog.getByLabelText('Parameters'), 'region=eu');
 			await user.click(dialog.getByLabelText(/Tags/));
 			await user.paste('{"team":"a"}');
-			world.jobsError = source === 'jobs';
+			world.jobsError = source === 'jobs' ? 503 : undefined;
 			world.runError = source === 'run' ? 503 : source === 'throttled' ? 429 : undefined;
 			await act(() =>
 				client.refetchQueries({
@@ -1632,7 +1900,7 @@ describe('job access and refresh', () => {
 			expect(submit).toBeDisabled();
 			await user.click(submit);
 			expect(triggerCalls(requests)).toHaveLength(0);
-			world.jobsError = false;
+			world.jobsError = undefined;
 			world.runError = undefined;
 			await user.click(retry);
 			await waitFor(() => expect(submit).toBeEnabled());

@@ -1,3 +1,5 @@
+import { JobAccessAlert } from './JobAccessAlert';
+import type { JobAccess } from './JobAccessAlert';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { useState } from 'react';
@@ -272,7 +274,7 @@ function JobSettings({
 	);
 }
 
-interface JobFormDialogProps {
+interface JobFormDialogProps extends Partial<JobAccess> {
 	isOpen: boolean;
 	onClose: () => void;
 	projectId: string;
@@ -302,6 +304,8 @@ function useJobForm({
 	projectId,
 	notebookId,
 	job: editTarget,
+	refreshing = false,
+	retryRefresh,
 	initialJob,
 	onSaved,
 }: JobFormDialogProps) {
@@ -360,10 +364,11 @@ function useJobForm({
 	);
 
 	const keepSavedSchedule = preview.invalid && sameSchedule(schedule, job?.schedule);
+	const accessPending = refreshing || !!retryRefresh;
 	const submitDisabled =
-		unavailable || (preview.blocked && !keepSavedSchedule) || overLimit || stale;
+		accessPending || unavailable || (preview.blocked && !keepSavedSchedule) || overLimit || stale;
 	async function reloadSaved() {
-		if (!job) return;
+		if (!job || accessPending) return;
 		const { data, error } = await reload.refetch();
 		if (error) return toastError(error);
 		if (!data) return;
@@ -373,6 +378,7 @@ function useJobForm({
 	}
 
 	return {
+refreshing,retryRefresh,accessPending,
 		form,
 		job,
 		capabilities,
@@ -484,11 +490,12 @@ function renderJobDialog(
 			</form.AppField>
 
 			{renderJobOptions(model)}
+<JobAccessAlert refreshing={model.refreshing} retryRefresh={model.retryRefresh} />
 
 			{stale && (
 				<div role="alert" className="rounded-md border p-3 text-sm">
 					<p>This job changed. Reloading replaces your draft.</p>
-					<Button isDisabled={pending} onPress={() => void reloadSaved()}>
+					<Button isDisabled={pending||model.accessPending} onPress={() => void reloadSaved()}>
 						Reload saved job
 					</Button>
 				</div>
