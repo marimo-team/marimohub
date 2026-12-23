@@ -844,30 +844,59 @@ describe('Job routes', () => {
 		expect(await expectPage(await request('GET', `${base()}/${job.id}/runs`))).toHaveLength(1);
 	});
 
-	it('accepts bounded cooperative grace without destroying a running sandbox', async () => {
-		const job = await createJob();
+	it('keeps immediate cancellation available to the submitter and editors during grace', async () => {
+		const job = await services.jobs.createJob(
+			pid,
+			nid,
+			{ name: 'report', consumer_execution: true, consumer_history: 'shared' },
+			ACTOR,
+		);
+		const submitter = as(VIEWER);
+		const editor = as(EDITOR);
+		const observer = scoped(['project.read', 'job.trigger']);
 		const run = await services.jobRuns.enqueue({
-			job: await services.jobs.getJob(pid, nid, job.id),
+			job,
 			trigger: 'manual',
-			triggeredBy: ACTOR,
+			triggeredBy: VIEWER,
 			timeoutSeconds: 600,
 		});
 		await services.jobRuns.transition(run, 'provision', () => ({
 			sandbox_id: SandboxId.parse('sb-0123456789abcdef'),
 		}));
 		await services.jobRuns.transition(run, 'start');
-		const url = `${base()}/${job.id}/runs/${run.run_id}/cancel`;
-		await expectError(await request('POST', url, { grace_seconds: 301 }), 422);
+		const runs = `${base()}/${job.id}/runs`;
+		const detail = `${runs}/${run.run_id}`;
+		const url = `${detail}/cancel`;
+		const read = async (caller: typeof request) =>
+			expectOk(await caller('GET', detail), 'jobs.runs.get');
+
+		await expectError(await editor('POST', url, { grace_seconds: 301 }), 422);
 		const stopped = await expectOk(
-			await request('POST', url, { grace_seconds: 30 }),
+			await editor('POST', url, { grace_seconds: 300 }),
 			'jobs.runs.cancel',
 		);
 		expect(stopped.status).toBe('running');
 		expect(stopped.stop_request).toBeDefined();
-		expect(destroyed).toEqual([]);
-		expect((await expectOk(await request('POST', url), 'jobs.runs.cancel')).status).toBe(
-			'cancelled',
+		const repeated = await expectOk(
+			await submitter('POST', url, { grace_seconds: 1 }),
+			'jobs.runs.cancel',
 		);
+		expect(repeated.stop_request).toEqual(stopped.stop_request);
+
+		const active = await read(submitter);
+		expect(active).toMatchObject({ stop_request: stopped.stop_request, actions: { stop: true } });
+		expect(await expectPage(await submitter('GET', runs), 'jobs.runs.list')).toEqual([active]);
+		expect(
+			await expectPage(await submitter('GET', `/projects/${pid}/runs`), 'projects.runs.list'),
+		).toEqual([active]);
+		expect((await read(editor)).actions?.stop).toBe(true);
+		expect((await read(observer)).actions?.stop).toBe(false);
+		await expectError(await observer('POST', url), 403);
+		expect(destroyed).toEqual([]);
+
+		const cancelled = await expectOk(await submitter('POST', url), 'jobs.runs.cancel');
+		expect(cancelled).toMatchObject({ status: 'cancelled', cancelled_by: VIEWER });
+		expect((await read(submitter)).actions?.stop).toBe(false);
 		expect(destroyed).toHaveLength(1);
 	});
 

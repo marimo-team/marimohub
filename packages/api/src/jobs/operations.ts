@@ -382,7 +382,7 @@ export async function jobProjection(deps: ApiDeps, target: AuthorizedNotebook, n
 				job_name: job.name,
 				actions: {
 					...actions(caps, await isDeleting(job.id)),
-					stop: caps.canStop === true && !isTerminalRunStatus(run.status) && !run.stop_request,
+					stop: caps.canStop === true && !isTerminalRunStatus(run.status),
 					inspect_output: output && (run.output?.html_bytes ?? 0) > 0,
 					follow:
 						output &&
