@@ -43,7 +43,7 @@ describe('job execution credentials', () => {
 			diagnostic_summary: 'Check the date column.',
 			metadata: { initial: true },
 		});
-		const summary = 'é'.repeat(1024);
+		const summary = '📊'.repeat(512);
 		await expectOk(await f.setSummary(summary));
 		for (const invalid of [
 			null,
@@ -58,6 +58,7 @@ describe('job execution credentials', () => {
 			'\u001b[31m',
 			'\ud800',
 			'\udc00',
+			'\udc00\ud800',
 			'\ud800\n\udc00',
 			'\ud800\r\udc00',
 			'\ud800\r\n\udc00',

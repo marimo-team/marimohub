@@ -377,11 +377,11 @@ if "date" not in columns:
     raise ValueError("Missing date column")
 ```
 
-Send nonblank plain text up to 2,048 UTF-8 bytes. The hub rejects malformed
-Unicode and control characters other than tabs and line breaks.
+Use nonblank, well-formed Unicode text up to 2,048 UTF-8 bytes. Only tabs and
+line breaks are allowed as control characters.
 
-Each write replaces this attempt’s summary. Publish before the run finishes,
-the execution deadline passes, or the stop grace period ends, whichever comes
+Each write replaces the current attempt’s summary. Writes close when the run
+finishes, its deadline passes, or the stop grace period ends, whichever comes
 first. Retries start without a summary.
 
 Shared history hides `diagnostic_summary` and `error` from other consumers.
