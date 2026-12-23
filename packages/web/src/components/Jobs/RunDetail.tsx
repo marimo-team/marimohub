@@ -267,7 +267,12 @@ export function RunDetail({
 				) : tab === 'Output' && !terminal ? (
 					<LiveOutput run={run} name={name} />
 				) : (
-					<StoredArtifact run={run} name={name} artifact={tab === 'Output' ? 'html' : 'logs'} />
+					<StoredArtifact
+						key={tab}
+						run={run}
+						name={name}
+						artifact={tab === 'Output' ? 'html' : 'logs'}
+					/>
 				)}
 			</div>
 		</section>

@@ -551,32 +551,45 @@ describe('Project catalog', () => {
 		await screen.findByText('Job deleted');
 		expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
 	});
-	it('reuses the project submission key after a lost confirmation', async () => {
-		let first = true;
-		const { user, fetch } = setup({
-			search: catalogSearch,
-			routes: {
-				[jobs]: page([job]),
-				[`POST ${endpoint}/runs`]: () => {
-					if (first) {
-						first = false;
-						return Response.json({ accepted: true }, { status: 201 });
-					}
-					return { ...retry };
+	it.each([false, true])(
+		'reuses the project submission key after a lost confirmation (later page %s)',
+		async (later) => {
+			let first = true;
+			const { user, fetch } = setup({
+				search: catalogSearch,
+				routes: {
+					[jobs]: ({ url }) =>
+						!later || url.searchParams.has('cursor')
+							? page([job])
+							: page([{ ...job, id: 'other', name: 'Another job' }], 'next'),
+					[`POST ${endpoint}/runs`]: () => {
+						if (first) {
+							first = false;
+							return Response.json({ accepted: true }, { status: 201 });
+						}
+						return { ...retry };
+					},
 				},
-			},
-		});
-		const button = () => screen.findByRole('button', { name: 'Run Sales' });
-		await user.click(await button());
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Run Sales' })).toBeEnabled());
-		await user.click(await button());
-		await screen.findByText('Run queued');
-		const keys = fetch.mock.calls
-			.filter(([, o]) => o?.method === 'POST')
-			.map(([, o]) => new Headers(o?.headers).get('idempotency-key'));
-		expect(keys[0]).toBeTruthy();
-		expect(keys).toEqual([keys[0], keys[0]]);
-	});
+			});
+			const button = () => screen.findByRole('button', { name: 'Run Sales' });
+			const nextPage = async () => {
+				if (later) await user.click(await screen.findByRole('button', { name: 'Load more jobs' }));
+			};
+			await nextPage();
+			await user.click(await button());
+			if (later)
+				await waitFor(() => expect(screen.queryByRole('button', { name: 'Run Sales' })).toBeNull());
+			await nextPage();
+			await waitFor(() => expect(screen.getByRole('button', { name: 'Run Sales' })).toBeEnabled());
+			await user.click(await button());
+			await screen.findByText('Run queued');
+			const keys = fetch.mock.calls
+				.filter(([, o]) => o?.method === 'POST')
+				.map(([, o]) => new Headers(o?.headers).get('idempotency-key'));
+			expect(keys[0]).toBeTruthy();
+			expect(keys).toEqual([keys[0], keys[0]]);
+		},
+	);
 	it('refreshes grants after a denied trigger', async () => {
 		let granted = true;
 		const { user } = setup({

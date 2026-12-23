@@ -150,7 +150,7 @@ function useJobsPageModel({ projectQuery, notebookId }: NotebookJobsProps) {
 	const submitting = useRef(false);
 	const openReview = (run?: JobRun) => {
 		if (!selectedJob) return;
-		trigger.resetIntent();
+		trigger.resetIntent(selectedJob.id);
 		void jobs.refetch();
 		void notebookQuery.refetch();
 		review.open({ jobId: selectedJob.id, runId: run?.run_id });

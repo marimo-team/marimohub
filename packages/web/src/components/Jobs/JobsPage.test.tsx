@@ -430,6 +430,27 @@ describe('JobsPage', () => {
 		expect(await screen.findByText('Traceback: boom')).toBeInTheDocument();
 	});
 
+	it('requests a fresh export when a run owner loses editor access', async () => {
+		const world: World = {
+			role: 'editor',
+			html: 'private traceback',
+			runs: [run({ trigger: 'manual', triggered_by: 'u-1' })],
+		};
+		const { calls } = makeFetch(world);
+		const { client, container } = renderPage(selected);
+		const frame = () => container.querySelector('iframe')?.getAttribute('srcdoc');
+		await openOutput();
+		await waitFor(() => expect(frame()).toContain('private traceback'));
+		world.role = 'viewer';
+		world.html = 'filtered output';
+		await act(async () => client.refetchQueries({ queryKey: projectKeys.detail(PID) }));
+		await waitFor(() => expect(screen.queryByRole('tab', { name: 'Logs' })).toBeNull());
+		await openOutput();
+		expect(frame()).not.toBe('private traceback');
+		await waitFor(() => expect(frame()).toContain('filtered output'));
+		expect(calls.filter((c) => c.url.endsWith('/html'))).toHaveLength(2);
+	});
+
 	it('hides cached raw logs when a project refresh changes the editor to a viewer', async () => {
 		const world: World = {
 			role: 'editor',
