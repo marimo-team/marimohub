@@ -66,9 +66,30 @@ lists the methods and the credential rules.
 [`examples/app-jobs/`](https://github.com/marimo-team/marimohub/tree/main/examples/app-jobs) is a
 complete app.
 
+## Project jobs
+
+Open **Jobs** in the project sidebar. **Runs** shows recent attempts across
+notebooks. Combine **Mine** with **Active**, **Failed**, or another status.
+Use **Filters** to match an exact user ID or a case-sensitive tag key and
+value. A user ID replaces **Mine**.
+
+Select a job name to inspect an attempt. Browser **Back** restores your
+filters and position. **Refresh** starts at the newest runs and keeps the
+selected attempt if it still matches. Retries can appear among older runs.
+Use **Load more runs** to continue even after an empty page.
+
+On the **Jobs** tab, search by job name. The next scheduled time uses the
+schedule’s time zone. Capacity limits can delay the start.
+
+- **Pause schedule** keeps history and allows manual runs.
+- **Duplicate** copies parameters, retries, timeout, and overlap settings
+  into a private draft. Scheduling, app execution, and alerts start off.
+- **Delete job** removes the job and its run history.
+
 ## Create a schedule
 
-1. Save the notebook, open its title menu, and select **New job**.
+1. Open project **Jobs**, select **New job**, and choose a notebook. You can
+   also select **New job** from a saved notebook’s title menu.
 2. Name the job. For a weekday report at 09:00 in Berlin, choose **Weekdays**,
    set **Time** to **09:00**, and search for **Europe/Berlin**.
 3. Compare the next five occurrences in Berlin and your local time zone.
