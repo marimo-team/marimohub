@@ -278,6 +278,12 @@ The run executes under a marimo server on the sandbox's loopback interface. The
 notebook still runs once, reads its parameters from `mo.cli_args()`, and stores
 the same HTML output and logs.
 
+Live runs also try to save the final session snapshot and ordered host events
+with each attempt. These private files can contain notebook source and outputs.
+They expire with the run and are unavailable through the Jobs API and live view.
+Each file is limited to 16 MiB. A recording can be incomplete or missing even
+when the run succeeds.
+
 Requirements:
 
 - `MARIMOHUB_AUTH_SESSION_SECRET`.
