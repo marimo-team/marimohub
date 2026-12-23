@@ -1,6 +1,19 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Plug } from 'lucide-react';
+import {
+	ArrowUpRight,
+	Building2,
+	ChevronDown,
+	Copy,
+	Database,
+	Filter,
+	Folder,
+	HardDrive,
+	Library,
+	Plug,
+	Settings2,
+	Zap,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import {
 	connectionStatuses,
@@ -17,6 +30,8 @@ import {
 import { ApiRequestError } from '@/api/client';
 import { useInvalidate } from '@/api/mutation';
 import { projectKeys } from '@/api/queryKeys';
+import type { IntegrationKind } from '@/types';
+import { BRAND_ICONS } from '@/components/Project/brandIcons';
 import { INTEGRATION_NAME_RE } from '@/components/Project/integrationEditorUtils';
 import {
 	Button,
@@ -24,7 +39,9 @@ import {
 	EmptyState,
 	FormDialog,
 	LinkButton,
+	StatusDot,
 	TextField,
+	Tooltip,
 } from '@/components/ui';
 import { Callout } from '@/components/ui/Callout';
 import { PageTitle } from '@/components/ui/PageTitle';
@@ -48,14 +65,15 @@ export default function ConnectionsPage() {
 	const capabilities = useCapabilitiesQuery();
 	const available = capabilities.data?.integrations?.available;
 	return (
-		<section aria-label={title} className="min-w-0 flex-1 overflow-auto p-3 md:p-6">
+		<section
+			aria-label={title}
+			className="min-w-0 flex-1 overflow-auto px-3 md:px-6 lg:scroll-pt-10"
+		>
 			<PageTitle>{title}</PageTitle>
-			<div className="mx-auto max-w-6xl space-y-5">
+			<div className="mx-auto my-3 max-w-6xl space-y-3 md:my-6">
 				<header className="space-y-1">
 					<h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-					<p className="text-sm text-muted-foreground">
-						Project connections and organization defaults across your projects.
-					</p>
+					<p className="text-sm text-muted-foreground">Data connections across your projects.</p>
 				</header>
 				{capabilities.isPending ? (
 					<output>Loading connections…</output>
@@ -73,14 +91,19 @@ function useManagedProjects() {
 	return useQuery({ ...projectsQueryOptions({ managed_only: 'true' }), staleTime: 0 });
 }
 
+function projectIds(query: ReturnType<typeof useManagedProjects>) {
+	return new Set(query.isSuccess ? query.data.map((p) => p.id) : []);
+}
+
+// Duplicate project names can differ only at the end of the ID.
+const projectSelectClass =
+	'[&_button]:h-auto [&_button]:min-h-10 [&_button]:py-2 max-md:[&_button]:min-h-11 [&_button>span]:whitespace-normal';
+
 const emptyFilters = { project: '', kind: '', source: '', status: '' };
 
 function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 	const [filters, setFilters] = useState(emptyFilters);
 	const { project, kind, source, status } = filters;
-	function filterBy(field: keyof typeof filters) {
-		return (value: string) => setFilters((current) => ({ ...current, [field]: value }));
-	}
 	const all = useConnectionInventory(true);
 	const partial = all.isSuccess && all.data.partial;
 	const roster = useQuery({ ...projectsQueryOptions(), enabled: partial, staleTime: 0 });
@@ -97,8 +120,8 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 	});
 	const managed = useManagedProjects();
 	const invalidate = useInvalidate();
-	const managers = new Set(managed.isSuccess ? managed.data.map((p) => p.id) : []);
-	const editors = new Set(editable.isSuccess ? editable.data.map((p) => p.id) : []);
+	const managers = projectIds(managed);
+	const editors = projectIds(editable);
 	const byKind = new Map(kinds.data?.map((k) => [k.kind, k]));
 	// Filter after summarizing because a non-data integration can shadow a data connection.
 	function dataConnections(scan: typeof all) {
@@ -108,13 +131,14 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 	}
 	const summaries = dataConnections(all);
 	const connections = narrowScan ? dataConnections(scoped) : summaries;
+	const filterRows = narrowScan ? [...summaries, ...connections] : summaries;
 	const projects = projectOptions([
-		...summaries.flatMap((c) => c.projects),
+		...filterRows.flatMap((c) => c.projects),
 		...(partial && roster.isSuccess ? roster.data : []),
 	]);
 	const labels = new Map(projects.map((p) => [p.id, p.label]));
-	const kindRows = narrowScan ? [...summaries, ...connections] : summaries;
-	const kindIds = new Set(kindRows.map((c) => c.kind));
+	if (project && !labels.has(project)) projects.push({ id: project, label: 'Unavailable project' });
+	const kindIds = new Set(filterRows.map((c) => c.kind));
 	if (kind) kindIds.add(kind);
 	const results = connections.flatMap((c) => {
 		if ((kind && c.kind !== kind) || (source && c.scope !== source)) return [];
@@ -124,45 +148,17 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 		if (matches.length === 0) return [];
 		return [{ ...c, projects: matches.map((p) => ({ ...p, label: labels.get(p.id) ?? p.name })) }];
 	});
-	const filtered = project || kind || source || status;
+	const activeCount = Object.values(filters).filter(Boolean).length;
 	return (
 		<>
-			<div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-				<Select
-					label="Project filter"
-					value={project}
-					onChange={filterBy('project')}
-					options={[{ id: '', label: 'All projects' }, ...projects]}
-				/>
-				<Select
-					label="Kind"
-					value={kind}
-					onChange={filterBy('kind')}
-					options={[
-						{ id: '', label: 'All kinds' },
-						...[...kindIds].sort().map((id) => ({ id, label: byKind.get(id)?.title ?? id })),
-					]}
-				/>
-				<Select
-					label="Source"
-					value={source}
-					onChange={filterBy('source')}
-					options={[
-						{ id: '', label: 'All sources' },
-						{ id: 'project', label: 'Project' },
-						{ id: 'org', label: 'Organization' },
-					]}
-				/>
-				<Select
-					label="Status"
-					value={status}
-					onChange={filterBy('status')}
-					options={[
-						{ id: '', label: 'All statuses' },
-						...connectionStatuses.map((id) => ({ id, label: id })),
-					]}
-				/>
-			</div>
+			<CatalogFilters
+				filters={filters}
+				onChange={setFilters}
+				activeCount={activeCount}
+				resultCount={inventory.isSuccess && kinds.isSuccess ? results.length : undefined}
+				projects={projects}
+				providers={[...kindIds].sort().map((id) => ({ id, label: byKind.get(id)?.title ?? id }))}
+			/>
 			{rosterFailed && (
 				<Callout variant="error" className="flex flex-wrap items-center justify-between gap-2">
 					Could not load the full project list. Some projects may be missing from the filter.
@@ -173,11 +169,24 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 			)}
 			{incomplete && !rosterFailed && (
 				<output className="block text-sm text-muted-foreground">
-					Some connections could not be listed. {!project && 'Choose a project to narrow the scan.'}
+					Some connections could not be listed.{' '}
+					{!project && 'Open Filters and choose a project to narrow the scan.'}
 				</output>
 			)}
 			{(editable.isError || managed.isError) && (
-				<output>Some connection actions are unavailable.</output>
+				<Callout variant="warning" className="flex flex-wrap items-center justify-between gap-2">
+					Some connection actions are unavailable.
+					<Button
+						size="sm"
+						isDisabled={editable.isFetching || managed.isFetching}
+						onPress={() => {
+							if (editable.isError) void editable.refetch();
+							if (managed.isError) void managed.refetch();
+						}}
+					>
+						Retry permissions
+					</Button>
+				</Callout>
 			)}
 			{inventory.isError || kinds.isError ? (
 				<EmptyState
@@ -202,94 +211,284 @@ function Inventory({ dataAvailable }: { dataAvailable: boolean }) {
 				<EmptyState
 					icon={<Plug />}
 					message={
-						filtered
+						activeCount > 0
 							? 'No connections match these filters.'
 							: incomplete
 								? 'No connections found in the scanned projects.'
 								: 'No connections found.'
 					}
-					action={
-						filtered ? (
-							<Button onPress={() => setFilters(emptyFilters)}>Clear filters</Button>
-						) : undefined
-					}
 				/>
 			) : (
-				<ul className="divide-y rounded-lg border bg-card">
-					{results.map((c) => {
-						const catalog = byKind.get(c.kind);
-						const local = c.scope === 'project' ? c.projects[0] : undefined;
-						const data = dataAvailable && c.enabled;
-						const targets = c.projects.filter(
-							(p) =>
-								!p.shadowed &&
-								(local || c.enabled) &&
-								(data ? editors.has(p.id) : managers.has(p.id)),
-						);
-						return (
-							<li
-								key={`${local?.id ?? 'org'}/${c.id}`}
-								className="grid items-center gap-3 p-4 text-sm md:grid-cols-[1fr_2fr_auto]"
-							>
-								<div className="min-w-0">
-									<h2 className="break-words font-medium">{c.name}</h2>
-									<p className="text-xs text-muted-foreground">
-										{catalog?.title ?? c.kind} · {local ? 'Project' : 'Organization'}
-									</p>
-								</div>
-								<ProjectStatuses projects={c.projects} />
-								<div className="flex gap-2">
-									{targets.length > 0 && (
-										<OpenConnection
-											connection={c}
-											data={data}
-											targets={targets}
-											partial={incomplete && !project && c.scope === 'org'}
-										/>
-									)}
-									{local && managers.has(local.id) && managers.size > 1 && (
-										<CopyAction connection={c} />
-									)}
-								</div>
-							</li>
-						);
-					})}
-				</ul>
+				<div className="overflow-clip rounded-lg border bg-card">
+					<table
+						aria-label="Connections"
+						className="w-full table-fixed text-left text-sm max-lg:block lg:[&_:is(th,td)]:px-2 xl:[&_:is(th,td)]:px-4"
+					>
+						<thead className="sticky top-0 z-10 bg-muted text-xs text-muted-foreground max-lg:sr-only [&_th]:py-2 [&_th]:font-medium">
+							<tr>
+								<th scope="col" className="w-[22%]">
+									Connection
+								</th>
+								<th scope="col" className="w-[21%]">
+									Provider
+								</th>
+								<th scope="col">Project</th>
+								<th scope="col" className="w-[18%]">
+									Status
+								</th>
+								<th scope="col" className="w-40 xl:w-44">
+									<span className="sr-only">Actions</span>
+								</th>
+							</tr>
+						</thead>
+						{results.map((c) => (
+							<ConnectionRows
+								key={`${c.scope}/${c.scope === 'project' ? c.projects[0].id : ''}/${c.id}`}
+								connection={c}
+								kind={byKind.get(c.kind)}
+								dataAvailable={dataAvailable}
+								editors={editors}
+								managers={managers}
+								partial={incomplete && !project && c.scope === 'org'}
+							/>
+						))}
+					</table>
+				</div>
 			)}
 		</>
 	);
 }
 
-function ProjectStatuses({ projects }: { projects: (SelectOption & { status: string })[] }) {
-	const { isOpen: expanded, toggle } = useDisclosure();
-	const limit = 5;
-	const visible = expanded ? projects : projects.slice(0, limit);
+function CatalogFilters({
+	filters,
+	onChange,
+	activeCount,
+	resultCount,
+	projects,
+	providers,
+}: {
+	filters: typeof emptyFilters;
+	onChange: (filters: typeof emptyFilters) => void;
+	activeCount: number;
+	resultCount?: number;
+	projects: SelectOption[];
+	providers: SelectOption[];
+}) {
+	const panel = useDisclosure();
+	const panelId = useId();
+	const fields: { key: keyof typeof filters; label: string; options: SelectOption[] }[] = [
+		{ key: 'project', label: 'Project', options: [{ id: '', label: 'All projects' }, ...projects] },
+		{ key: 'kind', label: 'Provider', options: [{ id: '', label: 'All providers' }, ...providers] },
+		{
+			key: 'source',
+			label: 'Source',
+			options: [
+				{ id: '', label: 'All sources' },
+				{ id: 'project', label: 'Project' },
+				{ id: 'org', label: 'Organization' },
+			],
+		},
+		{
+			key: 'status',
+			label: 'Status',
+			options: [
+				{ id: '', label: 'All statuses' },
+				...connectionStatuses.map((id) => ({ id, label: id })),
+			],
+		},
+	];
 	return (
-		<div>
-			<ul className="space-y-1">
-				{visible.map((p) => (
-					<li key={p.id} className="flex flex-wrap items-center gap-2">
-						<span className="break-all">{p.label}</span>
-						<span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-							{p.status}
-						</span>
-					</li>
-				))}
-			</ul>
-			{projects.length > limit && (
+		<>
+			<div className="flex flex-wrap items-center gap-2">
 				<Button
-					variant="ghost"
 					size="sm"
-					className="-ml-2"
-					aria-expanded={expanded}
-					onPress={toggle}
+					className="group"
+					aria-expanded={panel.isOpen}
+					aria-controls={panel.isOpen ? panelId : undefined}
+					onPress={panel.toggle}
 				>
-					{expanded ? 'Show fewer projects' : `Show ${projects.length - limit} more projects`}
+					<Filter className="size-3.5" aria-hidden />
+					Filters
+					{activeCount > 0 && (
+						<span className="rounded-full bg-primary px-1.5 text-primary-foreground">
+							{activeCount}
+							<span className="sr-only"> active</span>
+						</span>
+					)}
+					<ChevronDown className="size-3.5 group-aria-expanded:rotate-180" aria-hidden />
 				</Button>
+				{activeCount > 0 && (
+					<Button size="sm" variant="ghost" onPress={() => onChange(emptyFilters)}>
+						Clear filters
+					</Button>
+				)}
+				{resultCount !== undefined && (
+					<output className="text-xs text-muted-foreground tabular-nums">
+						{resultCount} {resultCount === 1 ? 'connection' : 'connections'}
+					</output>
+				)}
+			</div>
+			{panel.isOpen && (
+				<div
+					id={panelId}
+					className="grid grid-cols-2 gap-3 rounded-lg border bg-card p-3 lg:grid-cols-4"
+				>
+					{fields.map(({ key, label, options }) => (
+						<Select
+							key={key}
+							label={label}
+							className={key === 'project' ? projectSelectClass : undefined}
+							value={filters[key]}
+							onChange={(value) => onChange({ ...filters, [key]: value })}
+							options={options}
+						/>
+					))}
+				</div>
 			)}
-		</div>
+		</>
 	);
 }
+
+const categoryIcons = {
+	database: Database,
+	storage: HardDrive,
+	catalog: Library,
+	engine: Zap,
+	other: Plug,
+	package_registry: Library,
+};
+
+function ProviderIcon({ kind }: { kind?: IntegrationKind }) {
+	const brand = kind?.brand;
+	const logo =
+		brand?.icon && Object.hasOwn(BRAND_ICONS, brand.icon) ? BRAND_ICONS[brand.icon] : undefined;
+	const Icon = logo ?? categoryIcons[kind?.category ?? 'other'];
+	return (
+		<span
+			aria-hidden
+			className="grid size-7 shrink-0 place-items-center rounded-md bg-current/10 max-lg:size-5"
+			style={{ color: brand?.color }}
+		>
+			<Icon className="size-4.5 max-lg:size-4 text-[oklch(from_currentColor_min(l,0.54)_c_h)] dark:text-[oklch(from_currentColor_max(l,0.78)_c_h)]" />
+		</span>
+	);
+}
+
+const statusDots = {
+	Enabled: 'bg-emerald-500',
+	Inherited: 'bg-blue-500',
+	Overridden: 'bg-muted-foreground/60',
+	'Project override': 'bg-violet-500',
+	'Blocked by disabled override': 'bg-amber-500',
+	'Disabled at source': 'bg-muted-foreground/60',
+};
+
+function ConnectionRows({
+	connection: c,
+	kind,
+	dataAvailable,
+	editors,
+	managers,
+	partial,
+}: {
+	connection: Omit<Connection, 'projects'> & {
+		projects: (Connection['projects'][number] & SelectOption)[];
+	};
+	kind?: IntegrationKind;
+	dataAvailable: boolean;
+	editors: Set<string>;
+	managers: Set<string>;
+	partial: boolean;
+}) {
+	const { isOpen: expanded, toggle } = useDisclosure();
+	const limit = 5;
+	const visible = expanded ? c.projects : c.projects.slice(0, limit);
+	const more = c.projects.length - limit;
+	const span = visible.length + (more > 0 ? 1 : 0);
+	const local = c.scope === 'project' ? c.projects[0] : undefined;
+	const data = dataAvailable && c.enabled;
+	const allowed = data ? editors : managers;
+	const targets =
+		local || c.enabled ? c.projects.filter((p) => !p.shadowed && allowed.has(p.id)) : [];
+	const canCopy = local && managers.has(local.id) && managers.size > 1;
+	return (
+		<tbody className="group border-t hover:bg-accent/50 focus-within:bg-accent/50 max-lg:grid max-lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] max-lg:items-center max-lg:gap-x-2 max-lg:gap-y-1 max-lg:p-3 lg:[&_td]:py-1">
+			{visible.map((p, index) => {
+				const status = !local && p.status === 'Project override' ? 'Overridden' : p.status;
+				return (
+					<tr key={p.id} className="max-lg:contents lg:first:[&>td]:pt-2 lg:last:[&>td]:pb-2">
+						{index === 0 && (
+							<>
+								<th scope="rowgroup" rowSpan={span} className="font-medium lg:py-2">
+									<h2 className="wrap-anywhere">{c.name}</h2>
+									{!local && (
+										<span className="mt-0.5 flex items-center gap-1 text-xs font-normal text-muted-foreground">
+											<Building2 aria-hidden className="size-3.5" />
+											Org default
+										</span>
+									)}
+								</th>
+								<td rowSpan={span}>
+									<div className="flex items-center gap-2 wrap-anywhere max-lg:text-xs max-lg:text-muted-foreground">
+										<ProviderIcon kind={kind} />
+										{kind?.title ?? c.kind}
+									</div>
+								</td>
+							</>
+						)}
+						<td>
+							<div className="flex items-center gap-1.5 max-lg:mt-1 max-lg:text-xs">
+								<Folder aria-hidden className="size-3.5 shrink-0 text-muted-foreground lg:hidden" />
+								<span className="wrap-anywhere">{p.label}</span>
+							</div>
+						</td>
+						<td>
+							<span className="flex items-center gap-2 text-xs max-lg:mt-1">
+								<StatusDot aria-hidden className={statusDots[status]} />
+								{status}
+							</span>
+						</td>
+						{index === 0 && (
+							<td
+								rowSpan={span}
+								className="max-lg:col-start-2 max-lg:row-span-2 max-lg:row-start-1"
+							>
+								<div className="flex justify-end gap-1 max-lg:-mr-2 group-focus-within:opacity-100 lg:[@media(hover:hover)_and_(not_(any-pointer:coarse))]:opacity-0 group-hover:opacity-100">
+									{targets.length > 0 && (
+										<OpenConnection
+											connection={c}
+											data={data}
+											targets={targets}
+											partial={partial}
+										/>
+									)}
+									{canCopy && <CopyAction connection={c} />}
+								</div>
+							</td>
+						)}
+					</tr>
+				);
+			})}
+			{more > 0 && (
+				<tr className="max-lg:contents" aria-label={`Projects for ${c.name}`}>
+					<td colSpan={2} className="max-lg:col-span-full">
+						<Button
+							variant="ghost"
+							size="sm"
+							className="-ml-2 pointer-coarse:min-h-11"
+							aria-expanded={expanded}
+							onPress={toggle}
+						>
+							{expanded ? 'Show fewer projects' : `Show ${more} more projects`}
+						</Button>
+					</td>
+				</tr>
+			)}
+		</tbody>
+	);
+}
+
+const actionSize = 'max-lg:size-11 max-lg:px-0 pointer-coarse:min-h-11';
 
 function OpenConnection({
 	connection,
@@ -308,22 +507,31 @@ function OpenConnection({
 		data
 			? `/projects/${id}/data/${connection.id}`
 			: `/projects/${id}/integrations?iid=${connection.id}`;
+	const chooserTitle = `Choose a project for ${connection.name}`;
+	const ActionIcon = data ? ArrowUpRight : Settings2;
+	const content = (
+		<>
+			<ActionIcon aria-hidden className="size-4.5 lg:hidden" />
+			<span className="max-lg:sr-only">{action}</span>
+		</>
+	);
+	const actionClass = `${actionSize} max-lg:border-transparent max-lg:bg-transparent max-lg:text-primary`;
 	if (targets.length === 1 && !partial)
 		return (
-			<LinkButton size="sm" to={path(targets[0].id)}>
-				{action}
-			</LinkButton>
+			<Tooltip content={`${action} for ${connection.name}`}>
+				<LinkButton size="sm" className={actionClass} to={path(targets[0].id)}>
+					{content}
+				</LinkButton>
+			</Tooltip>
 		);
 	return (
 		<>
-			<Button size="sm" onPress={dialog.open}>
-				{action}
-			</Button>
-			<DialogModal
-				isOpen={dialog.isOpen}
-				onClose={dialog.close}
-				title={`Choose a project for ${connection.name}`}
-			>
+			<Tooltip content={`${action} · ${chooserTitle}`}>
+				<Button size="sm" className={actionClass} onPress={dialog.open}>
+					{content}
+				</Button>
+			</Tooltip>
+			<DialogModal isOpen={dialog.isOpen} onClose={dialog.close} title={chooserTitle}>
 				<div className="flex flex-col gap-2">
 					{partial && (
 						<p className="text-sm text-muted-foreground">
@@ -350,9 +558,17 @@ function CopyAction({ connection }: { connection: Connection }) {
 	const dialog = useDisclosure();
 	return (
 		<>
-			<Button size="sm" onPress={dialog.open}>
-				Copy
-			</Button>
+			<Tooltip content={`Copy ${connection.name} to another project`}>
+				<Button
+					size="sm"
+					variant="ghost"
+					className={`${actionSize} gap-1 px-2`}
+					onPress={dialog.open}
+				>
+					<Copy aria-hidden className="size-3.5 max-lg:size-4" />
+					<span className="max-lg:sr-only">Copy</span>
+				</Button>
+			</Tooltip>
 			{dialog.isOpen && <CopyDialog connection={connection} close={dialog.close} />}
 		</>
 	);
@@ -419,6 +635,7 @@ function CopyDialog({ connection, close }: { connection: Connection; close: () =
 			>
 				<Select
 					label="Destination project"
+					className={projectSelectClass}
 					value={eligible ? destination : ''}
 					options={[
 						{ id: '', label: managed.isFetching ? 'Checking access…' : 'Choose a project' },

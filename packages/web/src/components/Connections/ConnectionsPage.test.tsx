@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { siClickhouse } from 'simple-icons';
 import { act, screen, waitFor, within } from '@testing-library/react';
-import { jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
+import { installMatchMedia, jsonError, jsonOk, renderWithClient, setupUser } from '@/test/render';
 import { projectKeys } from '@/api/queryKeys';
 import { inventoryKey } from '@/api/connectionInventory';
 import type { IntegrationKind } from '@/types';
@@ -10,6 +11,7 @@ const kinds = [
 	{
 		kind: 'custom_css',
 		title: 'Custom CSS',
+		brand: { color: '#64748B' },
 		category: 'other',
 		browse_surfaces: [],
 		data_support: {
@@ -24,6 +26,7 @@ const kinds = [
 	{
 		kind: 'clickhouse',
 		title: 'ClickHouse',
+		brand: { icon: 'clickhouse', color: '#FFCC01' },
 		category: 'database',
 		browse_surfaces: ['tables'],
 		data_support: {
@@ -38,6 +41,7 @@ const kinds = [
 	{
 		kind: 's3',
 		title: 'S3 object storage',
+		brand: { color: '#569A31' },
 		category: 'storage',
 		browse_surfaces: ['objects'],
 		data_support: {
@@ -51,7 +55,7 @@ const kinds = [
 	},
 ] satisfies Pick<
 	IntegrationKind,
-	'kind' | 'title' | 'category' | 'browse_surfaces' | 'data_support'
+	'kind' | 'title' | 'category' | 'browse_surfaces' | 'data_support' | 'brand'
 >[];
 
 const project = (project_id: string, shadowed = false) => ({
@@ -85,6 +89,7 @@ function setup({
 	partial = false,
 	scopedRows = [local],
 	rosterResponse,
+	managedResponse,
 	data = true,
 	copyResponse,
 	pageResponse,
@@ -96,11 +101,13 @@ function setup({
 	partial?: boolean;
 	scopedRows?: (typeof local)[];
 	rosterResponse?: () => Response;
+	managedResponse?: () => Response | undefined;
 	data?: boolean;
 	copyResponse?: () => Response;
 	pageResponse?: (index: number) => Response | undefined;
 	kindsResponse?: () => Response;
 } = {}) {
+	installMatchMedia();
 	const user = setupUser();
 	const copies: unknown[] = [];
 	const requests: string[] = [];
@@ -129,6 +136,8 @@ function setup({
 			if (pathname === '/api/v1/projects') {
 				const managed = searchParams.has('managed_only');
 				const editable = searchParams.has('editable_only');
+				const override = managed && managedResponse?.();
+				if (override) return override;
 				if (!managed && !editable && rosterResponse) return rosterResponse();
 				const ids = managed ? managers : editable ? [...editors, ...managers] : ['a', 'b'];
 				return jsonOk({
@@ -145,6 +154,8 @@ function setup({
 	);
 	const view = renderWithClient(<ConnectionsPage />, { route: '/connections' });
 	async function select(trigger: string, name: string) {
+		const filters = screen.queryByRole('button', { name: /^Filters/, expanded: false });
+		if (filters) await user.click(filters);
 		await user.click(await screen.findByRole('button', { name: trigger }));
 		await user.click(await screen.findByRole('option', { name }));
 	}
@@ -173,34 +184,41 @@ it('excludes non-data and unknown kinds from the catalog and its filters', async
 	await screen.findByRole('link', { name: 'Open Data' });
 	expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
 	expect(screen.queryByText('site-theme')).toBeNull();
-	await user.click(screen.getByRole('button', { name: 'All kinds Kind' }));
+	await user.click(screen.getByRole('button', { name: 'Filters' }));
+	await user.click(screen.getByRole('button', { name: 'All providers Provider' }));
 	expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
-		'All kinds',
+		'All providers',
 		'ClickHouse',
 	]);
 	await user.keyboard('{Escape}');
-	await user.click(screen.getByRole('button', { name: 'All projects Project filter' }));
+	await user.click(screen.getByRole('button', { name: 'All projects Project' }));
 	expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
 		'All projects',
 		'Research',
 	]);
 });
 
-it.each([true, false])(
-	'preserves a hidden override when narrowing a partial scan with browsing enabled=%s',
-	async (data) => {
+it.each([
+	{ data: true, enabled: false, status: 'Blocked by disabled override' },
+	{ data: false, enabled: false, status: 'Blocked by disabled override' },
+	{ data: true, enabled: true, status: 'Overridden' },
+])(
+	'shows $status for a hidden override in a partial scan with browsing enabled=$data',
+	async ({ data, enabled, status }) => {
 		const { select } = setup({
 			data,
 			partial: true,
 			pages: [[css]],
 			scopedRows: [
 				{ ...org, projects: [project('b', true)] },
-				{ ...css, name: org.name, enabled: false, projects: [project('b')] },
+				{ ...css, name: org.name, enabled, projects: [project('b')] },
 			],
 		});
 		await screen.findByText('No connections found in the scanned projects.');
-		await select('All projects Project filter', 'Research (b)');
-		await screen.findByText('Blocked by disabled override', { selector: 'span' });
+		await select('All projects Project', 'Research (b)');
+		await screen.findByText(status, { selector: 'span' });
+		if (enabled) await select('All statuses Status', 'Project override');
+		expect(screen.getByText(status, { selector: 'span' })).toBeVisible();
 		expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
 	},
 );
@@ -251,7 +269,7 @@ it('keeps duplicate names separate and shows only summaries to viewers across pa
 	await select('All statuses Status', 'Blocked by disabled override');
 	expect(screen.getByText('Research (a)', { selector: 'span' })).toBeInTheDocument();
 	expect(screen.queryByText('Research (b)', { selector: 'span' })).toBeNull();
-	await select('All kinds Kind', 'S3 object storage');
+	await select('All providers Provider', 'S3 object storage');
 	expect(screen.getByText('No connections match these filters.')).toBeInTheDocument();
 });
 
@@ -265,7 +283,7 @@ it('requires a choice only among eligible inherited projects and respects a proj
 	]);
 	expect(dialog.getByText('Research (c)')).toBeInTheDocument();
 	await user.keyboard('{Escape}');
-	await select('All projects Project filter', 'Research (b)');
+	await select('All projects Project', 'Research (b)');
 	expect(screen.getByRole('link', { name: 'Open Data' })).toHaveAttribute(
 		'href',
 		'/projects/b/data/default',
@@ -288,7 +306,8 @@ it('opens the local override and never the shadowed or disabled default', async 
 		'href',
 		'/projects/a/data/local',
 	);
-	expect(screen.getAllByText('Project override', { selector: 'span' })).toHaveLength(2);
+	expect(screen.getByText('Project override', { selector: 'span' })).toBeVisible();
+	expect(screen.getByText('Overridden')).toBeVisible();
 	expect(screen.getAllByRole('link')).toHaveLength(1);
 });
 
@@ -345,7 +364,7 @@ it('shows an empty inventory', async () => {
 it('narrows partial coverage using a project outside the first scan', async () => {
 	const { select, requests } = setup({ partial: true, pages: [[]] });
 	await screen.findByText(/Some connections could not be listed/);
-	await select('All projects Project filter', 'Research (a)');
+	await select('All projects Project', 'Research (a)');
 	expect(await screen.findByText('warehouse')).toBeInTheDocument();
 	expect(requests.some((url) => url.includes('project_id=a'))).toBe(true);
 });
@@ -554,7 +573,7 @@ it.each([true, false])(
 		);
 		expect(dialog.queryByText('Research (b)')).toBeNull();
 		await user.keyboard('{Escape}');
-		await select('All projects Project filter', 'Research (b)');
+		await select('All projects Project', 'Research (b)');
 		expect(await screen.findByRole('link', { name })).toHaveAttribute(
 			'href',
 			`/projects/b/${suffix}`,
@@ -574,7 +593,7 @@ it('does not offer an unscanned project until it has verified inheritance', asyn
 		editors: ['a', 'b'],
 	});
 	await screen.findByText(/Some connections could not be listed/);
-	await select('All projects Project filter', 'Research (b)');
+	await select('All projects Project', 'Research (b)');
 	expect(
 		await screen.findByText('Blocked by disabled override', { selector: 'span' }),
 	).toBeVisible();
@@ -602,7 +621,7 @@ it('allows retrying a failed project list even if the scan returned no connectio
 	await user.click(retry);
 	await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 	expect(requests.filter((url) => url.includes('/inventory'))).toHaveLength(1);
-	await select('All projects Project filter', 'Finance');
+	await select('All projects Project', 'Finance');
 	expect(await screen.findByText('warehouse')).toBeVisible();
 });
 
@@ -629,5 +648,135 @@ it('links directly when a complete scan has just one eligible inherited project'
 	expect(await screen.findByRole('link', { name: 'Open Data' })).toHaveAttribute(
 		'href',
 		'/projects/b/data/default',
+	);
+});
+
+it('pairs each project with its status under one organization default', async () => {
+	setup({ pages: [[org, local]] });
+	const table = within(await screen.findByRole('table', { name: 'Connections' }));
+	expect(table.getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+		'Connection',
+		'Provider',
+		'Project',
+		'Status',
+		'Actions',
+	]);
+	expect(table.getByText('Org default')).toBeVisible();
+	const [, first, second, , , override] = table.getAllByRole('row');
+	expect(within(first).getByRole('rowheader')).toHaveAttribute('rowspan', '4');
+	expect(within(first).getByText('ClickHouse')).toBeVisible();
+	expect(first).toHaveTextContent(/Research \(a\).*Overridden/);
+	expect(second).toHaveTextContent(/Research \(b\).*Inherited/);
+	expect(override).toHaveTextContent(/Research \(a\).*Project override/);
+	expect(within(override).queryByText('Project')).toBeNull();
+});
+
+it('keeps the active count and reset available with filters collapsed', async () => {
+	const { user, select } = setup({ pages: [[org, local]] });
+	await screen.findByRole('table');
+	const toggle = screen.getByRole('button', { name: 'Filters', expanded: false });
+	expect(screen.queryByRole('button', { name: 'All projects Project' })).toBeNull();
+	await select('All sources Source', 'Organization');
+	await select('All statuses Status', 'Inherited');
+	await user.click(toggle);
+	expect(toggle).toHaveAttribute('aria-expanded', 'false');
+	expect(toggle).toHaveAccessibleName(/Filters.*2.*active/);
+	expect(screen.queryByText('Research (a)')).toBeNull();
+	await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+	expect(toggle).toHaveAccessibleName('Filters');
+	expect(toggle).toHaveAttribute('aria-expanded', 'false');
+	expect(screen.getAllByText('Research (a)')).toHaveLength(2);
+});
+
+it('keeps both row actions in keyboard order with filters closed', async () => {
+	const { user } = setup({ managers: ['a', 'b'] });
+	const copy = await screen.findByRole('button', { name: 'Copy' });
+	await user.tab();
+	expect(screen.getByRole('button', { name: 'Filters' })).toHaveFocus();
+	await user.tab();
+	expect(screen.getByRole('link', { name: 'Open Data' })).toHaveFocus();
+	await user.tab();
+	expect(copy).toHaveFocus();
+	await user.keyboard('{Enter}');
+	expect(screen.getByRole('dialog')).toBeVisible();
+});
+
+it('shows the vendor mark when registered and a storage icon for an unbranded provider', async () => {
+	setup({ pages: [[local, { ...local, id: 'archive', name: 'archive', kind: 's3' }]] });
+	const logo = await screen.findByText('ClickHouse');
+	expect(logo.querySelector('svg path')).toHaveAttribute('d', siClickhouse.path);
+	expect(
+		screen.getByText('S3 object storage').querySelector('svg.lucide-hard-drive'),
+	).toBeInTheDocument();
+});
+
+it('matches both sides of an override but only opens the active local connection', async () => {
+	const { select } = setup({ pages: [[org, local]], managers: ['a', 'b'] });
+	await screen.findByRole('table');
+	await select('All statuses Status', 'Project override');
+	const [, inherited, active] = screen.getAllByRole('row');
+	expect(inherited).toHaveTextContent('Overridden');
+	expect(within(inherited).queryByRole('link')).toBeNull();
+	expect(within(inherited).queryByRole('button')).toBeNull();
+	expect(active).toHaveTextContent('Project override');
+	expect(within(active).getByRole('link', { name: 'Open Data' })).toHaveAttribute(
+		'href',
+		'/projects/a/data/local',
+	);
+	expect(within(active).getByRole('button', { name: 'Copy' })).toBeVisible();
+});
+
+it('keeps a removed project filter explicit after refetch until cleared', async () => {
+	const rows = [local];
+	const { client, select, user } = setup({ pages: [rows] });
+	await screen.findByRole('table');
+	await select('All projects Project', 'Research');
+	rows[0] = { ...local, projects: [project('b')] };
+	await act(() => client.invalidateQueries({ queryKey: inventoryKey }));
+	await screen.findByText('No connections match these filters.');
+	expect(screen.getByRole('button', { name: 'Unavailable project Project' })).toBeVisible();
+	await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+	expect(screen.getByText('warehouse')).toBeVisible();
+});
+
+it('keeps verified editor links and retries failed management permissions without rescanning', async () => {
+	let failed = true;
+	const { user, requests } = setup({
+		editors: ['a'],
+		managers: ['a', 'b'],
+		managedResponse: () => (failed ? jsonError('FORBIDDEN', 'unavailable', 403) : undefined),
+	});
+	const retry = await screen.findByRole('button', { name: 'Retry permissions' });
+	expect(await screen.findByRole('link', { name: 'Open Data' })).toBeVisible();
+	expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+	failed = false;
+	await user.click(retry);
+	expect(await screen.findByRole('button', { name: 'Copy' })).toBeVisible();
+	expect(requests.filter((url) => url.includes('/inventory'))).toHaveLength(1);
+});
+
+it('keeps the scoped project label when a roster refresh fails', async () => {
+	let failed = false;
+	const finance = { ...project('b'), project_name: 'Finance' };
+	const { client, select } = setup({
+		partial: true,
+		pages: [[]],
+		scopedRows: [{ ...local, projects: [finance] }],
+		editors: ['b'],
+		rosterResponse: () =>
+			failed
+				? jsonError('INTERNAL_ERROR', 'unavailable')
+				: jsonOk({ items: [{ id: 'b', name: 'Finance' }], next_cursor: null }),
+	});
+	await screen.findByText(/Some connections could not be listed/);
+	await select('All projects Project', 'Finance');
+	await screen.findByRole('link', { name: 'Open Data' });
+	failed = true;
+	await act(() => client.invalidateQueries({ queryKey: projectKeys.list() }));
+	await screen.findByRole('button', { name: 'Retry project list' });
+	expect(screen.getByRole('button', { name: 'Finance Project' })).toBeVisible();
+	expect(screen.getByRole('link', { name: 'Open Data' })).toHaveAttribute(
+		'href',
+		'/projects/b/data/local',
 	);
 });
