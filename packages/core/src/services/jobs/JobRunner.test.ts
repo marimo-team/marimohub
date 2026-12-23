@@ -29,6 +29,10 @@ interface JobSandbox {
 	jobCommands: string[];
 }
 
+function unquoteLaunch(sandbox: JobSandbox) {
+	return sandbox.jobCommands[0].replaceAll("'\\''", "'");
+}
+
 /** A fake sandbox whose export command answers with the given exit status and output. */
 function makeJobSandbox(
 	opts: {
@@ -228,7 +232,7 @@ describe('JobRunner', () => {
 		expect(run.error).toBeUndefined();
 		expect(run.status).toBe('succeeded');
 		expect(sandbox.jobCommands[0]).toContain(`cd '${WORKDIR}/python'`);
-		expect(sandbox.jobCommands[0]).toContain("marimo export html 'app.py'");
+		expect(unquoteLaunch(sandbox)).toContain("marimo export html 'app.py'");
 		// The synced version ships a packed archive, so the layout comes from the extractor arguments.
 		const extract = sandbox.calls.exec.find((command) => command.startsWith('python3 '));
 		expect(extract).toMatch(/ '\/workspace' 1 'python'$/);
@@ -317,11 +321,12 @@ describe('JobRunner', () => {
 
 		// The export command: copy-only sandbox, marimo export html, quoted cli args after `--`.
 		expect(sandbox.jobCommands).toHaveLength(1);
-		const command = sandbox.jobCommands[0];
+		const command = unquoteLaunch(sandbox);
 		expect(command).toContain(`cd '${WORKDIR}'`);
 		expect(command).toContain("marimo export html 'notebook.py' -o '__marimo__/job_output.html'");
 		expect(command).toContain(`-- --name 'O'\\''Brien'`);
 		expect(command).toContain('timeout -k 30 900');
+		expect(command).not.toContain('MARIMOHUB_JOB_DEADLINE=');
 		expect(sandbox.calls.mountBucket).toHaveLength(0);
 		expect(sandbox.calls.startProcess).toHaveLength(0);
 		expect(sandbox.calls.exposePort).toHaveLength(0);
@@ -460,7 +465,8 @@ describe('JobRunner', () => {
 			}
 			return exec(cmd, options);
 		};
-		const queued = await enqueue({ parameters: { day: 'monday' } });
+		const sourceVersionId = (await env.notebooks.getNotebookSource(pid, nid)).current_version_id!;
+		const queued = await enqueue({ parameters: { day: 'monday' }, sourceVersionId });
 
 		const run = await runner(sandbox, {
 			liveRuns: true,
@@ -476,9 +482,12 @@ describe('JobRunner', () => {
 			live: { workdir: WORKDIR },
 			reconnect_reference: 'ref-1',
 		});
-		const command = sandbox.jobCommands[0];
+		const command = unquoteLaunch(sandbox);
 		expect(command).toContain('uv run --no-sync python -c ');
 		expect(command).toContain('marimo_state_dir');
+		expect(command).toContain('MARIMOHUB_JOB_DEADLINE=');
+		expect(command).toContain(queued.run_id);
+		expect(command).toContain(sourceVersionId);
 		expect(command).toContain("-o '__marimo__/job_output.html' --asset-url");
 		expect(command).toContain("--asset-url 'https://hub.example/_marimo/{version}' -- --day");
 		expect(command).not.toContain('marimo export html');
@@ -489,6 +498,18 @@ describe('JobRunner', () => {
 			error: { code: 'NOTEBOOK_FAILED' },
 			output: { html_bytes: 20 },
 		});
+	});
+
+	it('fits live jobs with 44 KB of valid parameters in one Linux shell argument', async () => {
+		const sandbox = makeJobSandbox({ html: '<html/>' });
+		const parameters = Object.fromEntries(
+			Array.from({ length: 11 }, (_, i) => [`p${i}`, 'x'.repeat(4000)]),
+		);
+		const run = await runner(sandbox, { liveRuns: true }).execute(await enqueue({ parameters }));
+		expect(run.status).toBe('succeeded');
+		const [command] = sandbox.jobCommands;
+		expect(Buffer.byteLength(command)).toBeLessThan(128 * 1024);
+		expect(command.match(/class Follower:/g)).toHaveLength(1);
 	});
 
 	it('gives the live runner the job client launcher instead of wrapping an export', async () => {
@@ -504,7 +525,7 @@ describe('JobRunner', () => {
 		}).execute(await enqueue({ parameters: { day: 'monday' } }));
 
 		expect(run).toMatchObject({ status: 'succeeded', live: { workdir: WORKDIR } });
-		expect(sandbox.jobCommands[0]).toMatch(
+		expect(unquoteLaunch(sandbox)).toMatch(
 			/-o '__marimo__\/job_output\.html' --launcher '[^']*marimo-bridge\.py' -- --day 'monday'/,
 		);
 		expect(sandbox.jobCommands[0]).toContain('uv run --no-sync python -c ');
@@ -1176,11 +1197,16 @@ describe('JobRunner provenance', () => {
 });
 
 describe('jobShellCommand', () => {
-	it('bounds the command, echoes the exit status, and quotes parameters', () => {
-		const command = jobShellCommand('/w', 'uv run marimo export html', 30, { k: 'v w' });
+	it('bounds the command, echoes the exit status, and quotes parameters', async () => {
+		const command = await jobShellCommand(
+			makeFakeSandbox().instance,
+			'/w',
+			'uv run marimo export html',
+			{ timeout_seconds: 30, parameters: { k: 'v w' } },
+		);
 		expect(command).toContain("cd '/w'");
 		expect(command).toContain("rm -f '__marimo__/job_output.html'");
-		expect(command).toContain('timeout -k 30 30 sh -c');
+		expect(command).toContain('timeout -k 30 30 "$@"');
 		expect(command).toContain('uv run marimo export html -- --k');
 		expect(command).toContain("'__marimo__/.job_exit_status'");
 		expect(command).toContain('case "$status" in 124|137) outcome=timeout');

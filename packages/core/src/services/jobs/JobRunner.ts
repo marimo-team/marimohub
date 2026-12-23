@@ -39,7 +39,7 @@ import { listFileSizes, readCappedFile } from '../runtime/sandboxFiles';
 import { shellQuote } from '../runtime/shell';
 import type { JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
-import { JOB_LIVE_RUNNER } from './liveRunner';
+import { jobLiveRunner } from './liveRunner';
 
 /** Where the export lands inside the sandbox working dir; never persisted to the workspace. */
 export const JOB_OUTPUT_FILE = '__marimo__/job_output.html';
@@ -133,26 +133,38 @@ function cliArgs(parameters: JobRun['parameters']): string {
 	return ` -- ${entries.map(([key, value]) => `--${key} ${shellQuote(value)}`).join(' ')}`;
 }
 
-/**
- * The export command wrapped for capture: the exit status is echoed on a
- * marker line because `SandboxInstance.exec` reports only success/failure. The
- * suffix match prevents notebook output from impersonating the wrapper's marker.
- */
-export function jobShellCommand(
+/** The final marker distinguishes notebook exit codes from wrapper timeouts. */
+export async function jobShellCommand(
+	sandbox: Pick<SandboxInstance, 'exec' | 'writeFiles'>,
 	workdir: string,
 	start: string,
-	timeoutSeconds: number,
-	parameters: JobRun['parameters'],
-): string {
-	const command = `${start}${cliArgs(parameters)}`;
+	run: Pick<JobRun, 'timeout_seconds' | 'parameters' | 'live'>,
+): Promise<string> {
+	const { timeout_seconds: timeoutSeconds, parameters, live } = run;
 	const statusFile = shellQuote(EXIT_STATUS_FILE);
-	const inner = `${command}; status=$?; printf '%s' "$status" > ${statusFile}; exit "$status"`;
+	const inner = `${start}${cliArgs(parameters)}; status=$?; printf '%s' "$status" > ${statusFile}; exit "$status"`;
+	let launch = `sh -c ${shellQuote(inner)}`;
+	// Linux limits each exec argument to 128 KiB on 4 KiB pages. Leave room for adapter wrappers.
+	if (new TextEncoder().encode(launch).byteLength > 96 * 1024) {
+		const directory = '__marimo__/.job-command';
+		const script = `${directory}/run.sh`;
+		const created = await sandbox.exec(`cd ${shellQuote(workdir)} && mkdir -m 700 ${directory}`);
+		if (!created.success) throw new Error('Could not prepare private job command directory');
+		await sandbox.writeFiles([
+			{ path: `${workdir}/${script}`, content: `rm -f ${script} || exit 2\n${inner}` },
+		]);
+		launch = `sh ${script}`;
+	}
+	const deadline = live
+		? `export MARIMOHUB_JOB_DEADLINE=$(( $(date +%s 2>/dev/null || echo 0) + ${timeoutSeconds} )); `
+		: '';
 	const bounded =
+		`set -- ${launch}; ${deadline}` +
 		`if command -v timeout >/dev/null 2>&1; then ` +
-		`timeout -k 30 ${timeoutSeconds} sh -c ${shellQuote(inner)}; status=$?; ` +
+		`timeout -k 30 ${timeoutSeconds} "$@"; status=$?; ` +
 		`if [ -f ${statusFile} ]; then status="$(cat ${statusFile})"; outcome=exit; ` +
 		`else case "$status" in 124|137) outcome=timeout ;; *) outcome=exit ;; esac; fi; ` +
-		`else ${command}; status=$?; outcome=exit; fi`;
+		`else "$@"; status=$?; outcome=exit; fi`;
 	return `cd ${shellQuote(workdir)} && mkdir -p '__marimo__' && rm -f ${shellQuote(JOB_OUTPUT_FILE)} ${statusFile} && { ${bounded}; }; rm -f ${statusFile}; printf '\\n${EXIT_MARKER} %s %s\\n' "$status" "$outcome"`;
 }
 
@@ -456,12 +468,8 @@ export class JobRunner {
 	): Promise<ExportCapture> {
 		const { sandbox, workdir } = prepared;
 		const timeoutMs = run.timeout_seconds * 1000;
-		const command = jobShellCommand(
-			workdir,
-			prepared.launch.start,
-			run.timeout_seconds,
-			run.parameters,
-		);
+		const command = await jobShellCommand(sandbox, workdir, prepared.launch.start, run);
+		signal.throwIfAborted();
 		const result = await withDeadline(
 			sandbox.exec(command, { timeout: timeoutMs + Millis.minutes(1) }),
 			{ timeoutMs: timeoutMs + EXEC_GRACE_MS, timeoutError: () => new RunDeadlineError(), signal },
@@ -632,7 +640,7 @@ export class JobRunner {
 			entryNotebook,
 			launchStrategy: launchStrategy.strategy,
 			launchMode: 'job' as const,
-			jobRunner: live ? JOB_LIVE_RUNNER : undefined,
+			jobRunner: live ? jobLiveRunner(run) : undefined,
 			assetUrl: live ? sandbox.assetUrl : undefined,
 			notebookBridge: this.deps.appBaseUrl ? this.deps.notebookBridge : undefined,
 			// Never a mount: an unattended sandbox must not write through to the

@@ -1,3 +1,5 @@
+import type { JobRun } from '../../schema';
+import { JOB_EVENTS_FILE, JOB_SNAPSHOT_FILE, LIVE_CAPTURE_PYTHON } from './liveCapture';
 import {
 	FOLLOW_SHELL_FILE,
 	FOLLOW_TOKEN_PLACEHOLDER,
@@ -7,24 +9,34 @@ import {
 } from './liveRunHost';
 
 /**
- * Runs a job notebook once under a marimo host, inside the sandbox and the notebook's Python
- * environment, in place of `marimo export html`. The host makes the run observable while it
- * executes; the run's exit status and rendered HTML keep the export contract:
- *
- * - exit 0: every cell succeeded; exit 1: a cell failed. Both write the HTML.
- * - exit 2: the host or the runner failed after cells started, and no HTML is written.
- *
- * The HTML comes from the finished session, so the notebook executes exactly once. If the host
- * cannot serve the notebook at all, no cell has run, and the runner becomes `marimo export html`.
- * The server binds loopback only and its tokens stay in a private temporary directory.
+ * Exit 0 on success or 1 on cell failure, with HTML from the same session.
+ * Runner failures exit 2. Plain export is safe only before execution starts.
  */
-export const JOB_LIVE_RUNNER = `${HOST_CLIENT_PYTHON}${String.raw`
-import os, signal, socket, subprocess, sys, tempfile, time, uuid
+export function jobLiveRunner(
+	run: Pick<
+		JobRun,
+		'project_id' | 'notebook_id' | 'job_id' | 'run_id' | 'attempt' | 'source_version_id'
+	>,
+): string {
+	const identity = JSON.stringify({
+		project_id: run.project_id,
+		notebook_id: run.notebook_id,
+		job_id: run.job_id,
+		run_id: run.run_id,
+		attempt: run.attempt,
+		source_version_id: run.source_version_id ?? null,
+	});
+	return `${HOST_CLIENT_PYTHON}${String.raw`
+import os, signal, socket, subprocess, sys, tempfile, threading, time, uuid
+from contextlib import suppress
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 
+ATTEMPT = json.loads(${JSON.stringify(identity)})
 STARTUP_SECONDS = 120
+STOP_SECONDS = 10
 # The host pings every 15 seconds; three missed pings mean the stream is dead.
 STREAM_SILENCE_SECONDS = 45
 RECONNECTS = 5
@@ -33,6 +45,7 @@ FOLLOW_SHELL = ${JSON.stringify(FOLLOW_SHELL_FILE)}
 FOLLOW_URL = ${JSON.stringify(FOLLOW_URL_PLACEHOLDER)}
 FOLLOW_TOKEN = ${JSON.stringify(FOLLOW_TOKEN_PLACEHOLDER)}
 
+${LIVE_CAPTURE_PYTHON}
 
 class RunnerError(Exception):
     pass
@@ -98,13 +111,13 @@ def find_notebook(record, notebook, process):
 
 
 class Follower:
-    """Start the runtime, submit every cell as one run, and report it until it completes."""
-
     def __init__(self, record, notebook_id):
+        self.notebook_id = notebook_id
         self.base = record["url"] + "/notebooks/" + quote(notebook_id, safe="")
         self.token = record["token"]
         self.cells, self.names, self.console, self.states = {}, {}, {}, {}
         self.started = False
+        self.submitted = False
         self.run_id = None
         self.outcome = None
 
@@ -130,6 +143,7 @@ class Follower:
                 target.write(content["text"].removeprefix(previous))
                 target.flush()
                 self.console[item["id"]] = content["text"]
+                return previous != content["text"]
         elif name == "execution":
             execution = data["execution"]
             state = execution["state"]
@@ -142,6 +156,7 @@ class Follower:
                 error = state["outcome"]["error"]
                 label = self.names.get(execution["cell_id"], execution["cell_id"])
                 print(f"[{label}] {error.get('name') or 'Error'}: {error.get('message')}", file=sys.stderr, flush=True)
+            return True
         elif name == "run" and data["run"]["id"] == self.run_id:
             state = data["run"]["state"]
             if state["status"] == "completed":
@@ -154,30 +169,38 @@ class Follower:
                 self.submit()
 
     def submit(self):
+        self.submitted = True
         if not self.cells:
             # An empty notebook still needs its session for the export.
             self.outcome = "succeeded"
             return
         run = self.post("POST", "/runtime/runs", {
             "cells": [{"id": cell["id"], "etag": cell["etag"]} for cell in self.cells.values()]})
+        if not isinstance(run, dict) or not isinstance(run.get("id"), str) or not run["id"]:
+            raise RunnerError("The marimo host did not return a run ID")
         self.run_id = run["id"]
         if run["state"]["status"] == "completed":
             self.outcome = run["state"]["outcome"]["kind"]
 
+    def events(self, kinds, cursor, timeout, attachment=None):
+        headers = {"Accept": "text/event-stream", **(attachment or {})}
+        if cursor:
+            headers["Last-Event-ID"] = cursor
+        return call(self.base + "/events?kinds=" + kinds, self.token, headers=headers, timeout=timeout)
+
     def follow(self):
         cursor, failures = None, 0
+        kinds = "cell,runtime,run,execution,console"
+        attachment = {"Marimo-Attachment-Identity": "marimohub-job", "Marimo-Attachment-Kind": "client",
+                      "Marimo-Attachment-Name": "marimohub job runner"}
         while self.outcome is None:
-            headers = {"Accept": "text/event-stream", "Marimo-Attachment-Identity": "marimohub-job",
-                       "Marimo-Attachment-Kind": "client", "Marimo-Attachment-Name": "marimohub job runner"}
-            if cursor:
-                headers["Last-Event-ID"] = cursor
             try:
-                with call(self.base + "/events?kinds=cell,runtime,run,execution,console", self.token,
-                          headers=headers, timeout=STREAM_SILENCE_SECONDS) as response:
+                with self.events(kinds, cursor, STREAM_SILENCE_SECONDS, attachment) as response:
                     for name, event_id, data in records(response):
-                        failures = 0
                         cursor = event_id or cursor
-                        self.observe(name, data)
+                        # Attachments can advance ready cursors without any execution progress.
+                        if self.observe(name, data):
+                            failures = 0
                         if name == "ready" and not self.started:
                             self.started = True
                             runtime = self.post("PUT", "/runtime", {})
@@ -185,7 +208,12 @@ class Follower:
                                 self.submit()
                         if self.outcome is not None:
                             break
-            except (OSError, ValueError) as error:
+                    if self.outcome is None:
+                        raise EOFError()
+            except (OSError, HTTPException, ValueError, EOFError) as error:
+                # After a lost acknowledgement, reconnecting could submit the cells twice.
+                if self.submitted and self.run_id is None:
+                    raise RunnerError(f"Could not confirm the marimo run ({type(error).__name__})") from None
                 failures += 1
                 if failures > RECONNECTS:
                     raise RunnerError(f"Lost the marimo event stream ({type(error).__name__})") from None
@@ -197,7 +225,7 @@ def stop(process):
     if process.poll() is None:
         process.terminate()
         try:
-            process.wait(timeout=10)
+            process.wait(timeout=STOP_SECONDS)
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
@@ -219,7 +247,6 @@ def own_stylesheets(html):
 
 
 def write_follow_shell(notebook, path, asset_url):
-    """Render the page a follower mounts: the marimo frontend bound to a remote read-only stream."""
     try:
         from marimo._internal.templates import render_notebook
         from marimo._templates import get_default_asset_url
@@ -268,6 +295,11 @@ def main():
     marimo = [sys.executable, options["--launcher"]] if "--launcher" in options else [
         sys.executable, "-m", "marimo"]
     notebook, output = Path(arguments[0]).resolve(), Path(arguments[2]).resolve()
+    snapshot_path = output.with_name(${JSON.stringify(JOB_SNAPSHOT_FILE)})
+    events_path = output.with_name(${JSON.stringify(JOB_EVENTS_FILE)})
+    for path in (snapshot_path, events_path):
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
     process = None
     unavailable = None
     descriptor = output.with_name(HOST_DESCRIPTOR)
@@ -295,12 +327,14 @@ def main():
                 ], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
                 record = discover(port, process, log)
                 notebook_id = find_notebook(record, notebook, process)
-            write_follow_shell(notebook, shell, asset_url)
-            # Followers inside the sandbox read the stream through this descriptor.
-            write_whole(descriptor, json.dumps({
-                "url": record["url"], "token": record["token"], "notebook_id": notebook_id}), 0o600)
-            outcome = Follower(record, notebook_id).follow()
-            export_html(f"http://127.0.0.1:{port}", access_token, notebook_id, output, asset_url)
+            follower = Follower(record, notebook_id)
+            with Capture(follower, events_path, "events"):
+                write_follow_shell(notebook, shell, asset_url)
+                write_whole(descriptor, json.dumps({
+                    "url": record["url"], "token": record["token"], "notebook_id": notebook_id}), 0o600)
+                outcome = follower.follow()
+                with Capture(follower, snapshot_path, "snapshot"):
+                    export_html(f"http://127.0.0.1:{port}", access_token, notebook_id, output, asset_url)
             return 0 if outcome == "succeeded" else 1
         except HostUnavailable as error:
             unavailable = str(error)
@@ -315,7 +349,6 @@ def main():
             shell.unlink(missing_ok=True)
             if process is not None:
                 stop(process)
-    # No cell has executed, so the plain export can still run the notebook exactly once.
     print("marimohub: this run cannot be followed (" + unavailable + "); exporting without a live view",
           file=sys.stderr, flush=True)
     sys.stdout.flush()
@@ -325,3 +358,4 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 `}`;
+}
