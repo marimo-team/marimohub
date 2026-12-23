@@ -33,11 +33,19 @@ describe('Project — Notebook Actions: configuration', () => {
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		const menu = within(await screen.findByRole('menu'));
 		expect(menu.getByRole('menuitem', { name: 'Version history' })).toBeVisible();
-		expect(menu.queryByRole('menuitem', { name: 'Mark as template' }) !== null).toBe(
-			role === 'manager' || role === 'admin',
-		);
-		for (const name of ['Rename', 'Edit tags', 'Duplicate', 'Delete', 'Change base image']) {
+		for (const name of ['Rename', 'Notebook details', 'Delete', 'Environment']) {
 			expect(menu.queryByRole('menuitem', { name }) !== null, name).toBe(canEdit);
+		}
+		await user.click(menu.getByRole('menuitem', { name: 'Copy or move' }));
+		expect(await screen.findByRole('menuitem', { name: 'Copy to project…' })).toBeVisible();
+		expect(screen.queryByRole('menuitem', { name: 'Duplicate' }) !== null).toBe(canEdit);
+		const canManage = role === 'manager' || role === 'admin';
+		expect(screen.queryByRole('menuitem', { name: 'Move to project…' }) !== null).toBe(canManage);
+		if (canEdit) {
+			await user.click(menu.getByRole('menuitem', { name: 'Notebook details' }));
+			expect(await screen.findByRole('menuitem', { name: 'Edit tags' })).toBeVisible();
+			expect(screen.getByRole('menuitem', { name: 'Edit thumbnail' })).toBeVisible();
+			expect(screen.queryByRole('menuitem', { name: 'Mark as template' }) !== null).toBe(canManage);
 		}
 	});
 
@@ -46,7 +54,11 @@ describe('Project — Notebook Actions: configuration', () => {
 		const calls = makeFetch({ notebooks: [{ ...notebook(), is_template: marked }] });
 		await renderProject();
 		if (marked) expect(screen.getByText('Template')).toBeVisible();
-		await chooseNotebookAction(user, marked ? 'Unmark as template' : 'Mark as template');
+		await chooseNotebookAction(
+			user,
+			'Notebook details',
+			marked ? 'Unmark as template' : 'Mark as template',
+		);
 		await waitFor(() =>
 			expect(calls.find((call) => call.method === 'PATCH')?.body).toEqual({ is_template: !marked }),
 		);
@@ -54,33 +66,28 @@ describe('Project — Notebook Actions: configuration', () => {
 
 	it('groups related notebook actions with separators', async () => {
 		const user = setupUser();
-		makeFetch();
+		makeFetch({ capabilities: { sandbox_images: ['img-a'], jobs: { available: true } } });
 		await renderProject();
 
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		const menu = await screen.findByRole('menu');
 
-		expect(within(menu).getAllByRole('separator')).toHaveLength(4);
+		expect(within(menu).getAllByRole('separator')).toHaveLength(2);
 		expect(
 			within(menu)
 				.getAllByRole('menuitem')
 				.map((item) => item.textContent),
 		).toEqual([
-			'Rename',
-			'Edit tags',
-			'Edit thumbnail',
-			'Mark as template',
-			'Duplicate',
-			'Copy to project…',
-			'Move to project…',
 			'Run as app',
 			'Browse files',
 			'View static outputs',
 			'Version history',
 			'Jobs & schedules',
-			'Download notebook file',
-			'Download outputs (HTML)',
-			'Download workspace',
+			'Rename',
+			'Notebook details',
+			'Copy or move',
+			'Environment',
+			'Download',
 			'Delete',
 		]);
 	});
@@ -336,7 +343,7 @@ describe('Project — Notebook Actions: configuration', () => {
 			});
 			await renderProject();
 
-			await chooseNotebookAction(user, 'Change base image');
+			await chooseNotebookAction(user, 'Environment', 'Change base image');
 			const dialog = await screen.findByRole('dialog');
 			expect(within(dialog).getByText('Change Base Image')).toBeInTheDocument();
 			expect(await within(dialog).findByRole('radio', { name: /Default/ })).toBeInTheDocument();
@@ -357,7 +364,7 @@ describe('Project — Notebook Actions: configuration', () => {
 
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		expect(await screen.findByText('Rename')).toBeInTheDocument();
-		expect(screen.queryByText('Change base image')).not.toBeInTheDocument();
+		expect(screen.queryByText('Environment')).not.toBeInTheDocument();
 	});
 
 	it('does not clutter the notebook list when there is only one compute profile', async () => {
@@ -382,7 +389,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		const { client } = await renderProject();
 		const roster = projectKeys.filteredList({ status: 'active' });
 		client.setQueryData(roster, [{ id: 'proj-other', name: 'Analysis', notebook_count: 0 }]);
-		await chooseNotebookAction(user, 'Copy to project…');
+		await chooseNotebookAction(user, 'Copy or move', 'Copy to project…');
 		expect(await screen.findByText(/Only the saved notebook code/)).toBeVisible();
 		const name = await screen.findByRole('textbox', { name: 'Notebook name' });
 		expect(name).toHaveValue('Forecast');
@@ -407,7 +414,7 @@ describe('Project — Notebook Actions: configuration', () => {
 			],
 		});
 		await renderProject();
-		await chooseNotebookAction(user, 'Copy to project…');
+		await chooseNotebookAction(user, 'Copy or move', 'Copy to project…');
 		expect(await screen.findByRole('radio', { name: /proj-first/ })).toBeVisible();
 		expect(screen.getByRole('radio', { name: /proj-other/ })).toBeVisible();
 	});
@@ -416,21 +423,9 @@ describe('Project — Notebook Actions: configuration', () => {
 		const user = setupUser();
 		makeFetch({ copyDestinations: [{ id: 'proj-x', name: 'Sales' }] });
 		await renderProject();
-		await chooseNotebookAction(user, 'Copy to project…');
+		await chooseNotebookAction(user, 'Copy or move', 'Copy to project…');
 		expect(await screen.findByText(/You need editor access/)).toBeVisible();
 		expect(screen.getByRole('button', { name: 'Copy' })).toBeDisabled();
-	});
-
-	it('offers "Move to project…" only to managers', async () => {
-		const user = setupUser();
-		makeFetch({ role: 'editor' });
-		await renderProject();
-		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
-		const menu = await screen.findByRole('menu');
-		expect(within(menu).getByRole('menuitem', { name: 'Duplicate' })).toBeInTheDocument();
-		expect(
-			within(menu).queryByRole('menuitem', { name: 'Move to project…' }),
-		).not.toBeInTheDocument();
 	});
 
 	it('duplicates a notebook from the overflow menu', async () => {
@@ -440,7 +435,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		const toastSuccess = vi.spyOn(toast, 'success');
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Duplicate');
+		await chooseNotebookAction(user, 'Copy or move', 'Duplicate');
 
 		await waitFor(() =>
 			expect(

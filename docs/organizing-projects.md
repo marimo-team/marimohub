@@ -39,7 +39,7 @@ The browser loads all results before it shows the namespaces.
 ## Edit tags
 
 - **Projects** — Managers and admins use **Edit Project → Tags**.
-- **Notebooks** — Editors and above choose **Edit tags** from the notebook’s **…** menu on the project page or the title menu in the editor.
+- **Notebooks** — On the project page, editors and above choose **…** → **Notebook details** → **Edit tags**. In the editor, choose **Edit tags** from the title menu.
 
 Press Enter or comma to add a tag. Select a tag and press Backspace or Delete to remove it. Choose **Save**.
 Each project or notebook supports up to 50 tags of 1–256 characters. The input trims new tags and skips empty values.
@@ -79,7 +79,7 @@ To change access for users who are not members, set the project's [default acces
 
 ## Share notebook templates
 
-Managers and admins can choose **Mark as template** from an active notebook’s menu.
+Managers and admins can choose **Notebook details** → **Mark as template** from an active notebook’s menu.
 This adds a **Template** badge and leaves access unchanged. Choose **Unmark as template** to remove the notebook from the picker.
 
 In the destination project, choose **New Notebook → From template**. Search by title, description, or project name.
@@ -88,8 +88,8 @@ The same [copy rules](#copy-notebook-code-to-another-project) apply within and a
 
 ## Copy notebook code to another project
 
-Choose **Copy to project…** from the notebook menu, enter a name, and select a destination.
-To duplicate a notebook in the same project, choose **Duplicate**.
+Choose **Copy or move** → **Copy to project…** from the notebook menu, enter a name, and select a destination.
+To duplicate a notebook in the same project, choose **Copy or move** → **Duplicate**.
 
 Both **Copy to project…** and **From template** require viewer access to the source and editor access in the destination.
 They create an independent local notebook from the latest saved entry file using the destination defaults.
@@ -98,7 +98,7 @@ The copy retains notebook security labels and must preserve the source project�
 
 ## Move a notebook to another project
 
-From the project page, open a notebook's menu and select **Move to project…**.
+From the project page, open a notebook's menu and select **Copy or move** → **Move to project…**.
 You must be a project manager or admin in both projects.
 API token scopes and security labels also apply.
 

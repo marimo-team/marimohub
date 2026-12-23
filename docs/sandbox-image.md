@@ -51,7 +51,7 @@ List the offered images in default-first order:
 MARIMOHUB_COMPUTE_IMAGE=image-a:v1,image-b:v1
 ```
 
-Choose a base image when you create a notebook or use **Change base image** later.
+Choose a base image when you create a notebook or choose **Environment** → **Change base image** from the notebook menu later.
 The **Default** choice follows the first offered image. Editors and jobs use `base_image`.
 Apps inherit it unless you set `app_base_image`.
 To clear the app override, select **Use notebook base image** or PATCH `app_base_image` to `null`.

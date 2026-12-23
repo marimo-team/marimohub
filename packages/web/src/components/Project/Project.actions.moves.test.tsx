@@ -43,9 +43,10 @@ describe('Project — pending moves', () => {
 		await renderProject();
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		const menu = await screen.findByRole('menu');
-		expect(
-			within(menu).queryByRole('menuitem', { name: 'Move to project…' }),
-		).not.toBeInTheDocument();
+		await user.click(within(menu).getByRole('menuitem', { name: 'Copy or move' }));
+		expect(await screen.findByRole('menuitem', { name: 'Duplicate' })).toBeVisible();
+		expect(screen.queryByRole('menuitem', { name: 'Move to project…' })).not.toBeInTheDocument();
+		expect(screen.queryByRole('menuitem', { name: 'Copy to project…' })).not.toBeInTheDocument();
 		await user.click(within(menu).getByRole('menuitem', { name: 'Resume move' }));
 		await waitFor(() => expect(moves).toHaveLength(1));
 		expect(moves[0]).toEqual({
@@ -98,7 +99,7 @@ describe('Project — pending moves', () => {
 		expect(screen.getByRole('button', { name: 'Moving to proj-dest' })).toBeInTheDocument();
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		const menu = await screen.findByRole('menu');
-		for (const name of ['Resume move', 'Cancel move', 'Move to project…'])
+		for (const name of ['Resume move', 'Cancel move'])
 			expect(within(menu).queryByRole('menuitem', { name })).not.toBeInTheDocument();
 	});
 });

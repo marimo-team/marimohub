@@ -1,8 +1,17 @@
 import type { ReactNode, Ref } from 'react';
-import { MenuTrigger, Button, Popover, Menu, MenuItem, Separator } from 'react-aria-components';
+import {
+	MenuTrigger,
+	Button,
+	Popover,
+	Menu,
+	MenuItem,
+	Separator,
+	SubmenuTrigger,
+} from 'react-aria-components';
 import type { PopoverProps } from 'react-aria-components';
 import type { LucideIcon } from 'lucide-react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
+import { useIsMobile } from '@/hooks/useMediaQuery';
 import { Tooltip } from './Tooltip';
 import { cn } from '@/lib/utils';
 
@@ -11,6 +20,7 @@ export interface DropdownMenuOption {
 	id: string;
 	label: ReactNode;
 	icon?: LucideIcon;
+	submenu?: OptionGroup;
 	iconClassName?: string;
 	/** Omit for public actions. An explicitly supplied grant must be true. */
 	can?: boolean | undefined;
@@ -47,8 +57,21 @@ export type DropdownMenuProps = MenuOptions & {
 	onAction: (key: string) => void;
 };
 
+const popoverClassName =
+	'scrollable-overlay z-50 min-w-[200px] rounded-md border bg-popover text-popover-foreground shadow-lg entering:animate-in entering:fade-in-0 entering:zoom-in-95 exiting:animate-out exiting:fade-out-0 exiting:zoom-out-95';
+
 function isAvailable(option: DropdownMenuOption): boolean {
-	return !('can' in option) || option.can === true;
+	if ('can' in option && option.can !== true) return false;
+	return option.submenu?.some(isAvailable) ?? true;
+}
+
+function SubmenuPopover({ children }: { children: ReactNode }) {
+	const mobile = useIsMobile();
+	return (
+		<Popover className={popoverClassName} placement={mobile ? 'bottom end' : 'end top'} offset={2}>
+			{children}
+		</Popover>
+	);
 }
 
 function MenuContent({
@@ -71,10 +94,11 @@ function MenuContent({
 				items.push(<Separator key={`separator:${opt.id}`} className="h-px bg-border" />);
 				needsSeparator = false;
 			}
-			items.push(
+			const item = (
 				<MenuItem
 					key={`item:${opt.id}`}
 					id={opt.id}
+					textValue={typeof opt.label === 'string' ? opt.label : undefined}
 					href={opt.href}
 					target={opt.target}
 					rel={opt.target === '_blank' ? 'noopener noreferrer' : undefined}
@@ -83,12 +107,34 @@ function MenuContent({
 						'flex cursor-pointer items-center gap-2 px-3 py-2 text-[13px] outline-none transition-colors data-[disabled]:cursor-default data-[disabled]:opacity-50 max-md:min-h-11',
 						opt.danger
 							? 'text-destructive focus:bg-destructive/10'
-							: 'text-popover-foreground focus:bg-muted',
+							: 'text-popover-foreground focus:bg-muted data-[open]:bg-muted',
 					)}
 				>
 					{opt.icon && <opt.icon className={opt.iconClassName ?? itemIconClassName} aria-hidden />}
 					{opt.label}
-				</MenuItem>,
+					{opt.submenu && (
+						<ChevronRight
+							className="ml-auto size-4 text-muted-foreground max-md:rotate-90 md:rtl:rotate-180"
+							aria-hidden
+						/>
+					)}
+				</MenuItem>
+			);
+			items.push(
+				opt.submenu ? (
+					<SubmenuTrigger key={opt.id}>
+						{item}
+						<SubmenuPopover>
+							<MenuContent
+								groups={[opt.submenu]}
+								itemIconClassName={itemIconClassName}
+								onAction={onAction}
+							/>
+						</SubmenuPopover>
+					</SubmenuTrigger>
+				) : (
+					item
+				),
 			);
 		}
 	}
@@ -163,10 +209,7 @@ export function DropdownMenu({
 			) : (
 				button
 			)}
-			<Popover
-				placement={placement}
-				className="scrollable-overlay z-50 min-w-[200px] rounded-md border bg-popover text-popover-foreground shadow-lg entering:animate-in entering:fade-in-0 entering:zoom-in-95 exiting:animate-out exiting:fade-out-0 exiting:zoom-out-95"
-			>
+			<Popover placement={placement} className={popoverClassName}>
 				{header && <div className="border-b px-3 py-2 text-xs">{header}</div>}
 				<MenuContent
 					groups={optionGroups}

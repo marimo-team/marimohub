@@ -109,7 +109,7 @@ MARIMOHUB_COMPUTE_PROFILE_OVERRIDE="editors"
   resources. The session details show both the running and selected profile
   until the restart.
 - With `MARIMOHUB_COMPUTE_PROFILE_OVERRIDE=editors`, editors can choose separate
-  editing and app profiles in **Change Compute**. The notebook create and update
+  editing and app profiles in **Environment** → **Change compute…**. The notebook create and update
   APIs keep `compute_profile` for editing and add `app_compute_profile` for apps.
   A removed choice falls back to the first profile in the corresponding list.
   Setting a field to `null` clears its override; omitting it in an update preserves
@@ -119,7 +119,7 @@ MARIMOHUB_COMPUTE_PROFILE_OVERRIDE="editors"
   use the notebook's app selection regardless of who starts them.
   Sending `default` clears an override. For `app_compute_profile` with a shared
   list, clearing means the app inherits the editing selection.
-  Set app profiles through the notebook API or **Change Compute**; MCP
+  Set app profiles through the notebook API or **Change compute…**; MCP
   `create_notebook` and notebook import set only the editing profile.
 - Notebook previews retain their preview-specific profile policy, and scheduled
   jobs continue to use the legacy notebook profile and deployment default.

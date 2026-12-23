@@ -34,6 +34,7 @@ import {
 	FolderSearch,
 	GitBranch,
 	History,
+	Image,
 	LayoutTemplate,
 	MoreHorizontal,
 	Pencil,
@@ -41,6 +42,7 @@ import {
 	Plus,
 	Power,
 	RefreshCw,
+	Settings,
 	Tags,
 	Trash2,
 	Upload,
@@ -134,11 +136,16 @@ function notebookHistoryActions(jobsAvailable: boolean): DropdownMenuOption[] {
 	];
 }
 
-const NOTEBOOK_EXPORT_ACTIONS: DropdownMenuOption[] = [
-	{ id: 'download-file', label: 'Download notebook file', icon: Download },
-	{ id: 'download-outputs', label: 'Download outputs (HTML)', icon: FileDown },
-	{ id: 'download-workspace', label: 'Download workspace', icon: FolderArchive },
-];
+const notebookDownload: DropdownMenuOption = {
+	id: 'download',
+	label: 'Download',
+	icon: Download,
+	submenu: [
+		{ id: 'download-file', label: 'Notebook file', icon: FileText },
+		{ id: 'download-outputs', label: 'Outputs (HTML)', icon: FileDown },
+		{ id: 'download-workspace', label: 'Workspace', icon: FolderArchive },
+	],
+};
 
 const projectSchema = z.object({
 	// Resolve the live binding at validation time: production chunks can evaluate cyclically.
@@ -584,30 +591,6 @@ function useProjectContent() {
 		// an app is idempotent, while a raced stop is surfaced by the existing toast.
 		return [
 			[
-				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
-				{ id: 'tags', can: canEdit, label: 'Edit tags', icon: Tags },
-				{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: FileText },
-				{
-					id: 'template',
-					can: canManage && !nb.moving && nb.status === 'active',
-					isDisabled: markTemplate.isPending,
-					label: nb.is_template ? 'Unmark as template' : 'Mark as template',
-					icon: LayoutTemplate,
-				},
-				{ id: 'duplicate', can: canEdit, label: 'Duplicate', icon: Copy },
-				{ id: 'copy', can: !nb.moving, label: 'Copy to project…', icon: FolderInput },
-				{
-					id: 'resume-move',
-					can: canManage && !!nb.moving,
-					label: 'Resume move',
-					icon: FolderInput,
-					// A second resume while the first holds the lease fails with a misleading 409.
-					isDisabled: resumeMove.isPending && resumeMove.variables?.notebookId === nb.id,
-				},
-				{ id: 'cancel-move', can: canManage && !!nb.moving, label: 'Cancel move', icon: X },
-				{ id: 'move', can: canManage && !nb.moving, label: 'Move to project…', icon: FolderInput },
-			],
-			[
 				{
 					id: 'browser-edit',
 					can: canEdit && nb.source_type === 'local' && !!capabilities?.browser_runtime_url,
@@ -631,22 +614,7 @@ function useProjectContent() {
 					icon: Power,
 					danger: true,
 				},
-			],
-			[
 				{ id: 'browse-files', label: 'Browse files', icon: FolderSearch },
-				{
-					id: 'change-image',
-					can: canEdit && sandboxImages.length > 0,
-					label: 'Change base image',
-					icon: Container,
-				},
-				{ id: 'change-compute', can: offersComputeChoice, label: 'Change compute…', icon: Cpu },
-				{
-					id: 'sync-settings',
-					can: nb.source_type === 'git',
-					label: 'Sync settings',
-					icon: RefreshCw,
-				},
 				...notebookHistoryActions(jobsAvailable),
 				{
 					id: 'previews',
@@ -655,7 +623,70 @@ function useProjectContent() {
 					icon: GitBranch,
 				},
 			],
-			NOTEBOOK_EXPORT_ACTIONS,
+			[
+				{ id: 'rename', can: canEdit, label: 'Rename', icon: Pencil },
+				{
+					id: 'details',
+					label: 'Notebook details',
+					icon: FileText,
+					submenu: [
+						{ id: 'tags', can: canEdit, label: 'Edit tags', icon: Tags },
+						{ id: 'thumbnail', can: canEdit, label: 'Edit thumbnail', icon: Image },
+						{
+							id: 'template',
+							can: canManage && !nb.moving && nb.status === 'active',
+							isDisabled: markTemplate.isPending,
+							label: nb.is_template ? 'Unmark as template' : 'Mark as template',
+							icon: LayoutTemplate,
+						},
+					],
+				},
+				{
+					id: 'copy-or-move',
+					label: 'Copy or move',
+					icon: Copy,
+					submenu: [
+						{ id: 'duplicate', can: canEdit, label: 'Duplicate', icon: Copy },
+						{ id: 'copy', can: !nb.moving, label: 'Copy to project…', icon: FolderInput },
+						{
+							id: 'move',
+							can: canManage && !nb.moving,
+							label: 'Move to project…',
+							icon: FolderInput,
+						},
+					],
+				},
+				{
+					id: 'resume-move',
+					can: canManage && !!nb.moving,
+					label: 'Resume move',
+					icon: FolderInput,
+					// A second resume while the first holds the lease fails with a misleading 409.
+					isDisabled: resumeMove.isPending && resumeMove.variables?.notebookId === nb.id,
+				},
+				{ id: 'cancel-move', can: canManage && !!nb.moving, label: 'Cancel move', icon: X },
+				{
+					id: 'environment',
+					label: 'Environment',
+					icon: Settings,
+					submenu: [
+						{
+							id: 'change-image',
+							can: canEdit && sandboxImages.length > 0,
+							label: 'Change base image',
+							icon: Container,
+						},
+						{ id: 'change-compute', can: offersComputeChoice, label: 'Change compute…', icon: Cpu },
+					],
+				},
+				{
+					id: 'sync-settings',
+					can: nb.source_type === 'git',
+					label: 'Sync settings',
+					icon: RefreshCw,
+				},
+				notebookDownload,
+			],
 			[{ id: 'delete', can: canEdit, label: 'Delete', icon: Trash2, danger: true }],
 		];
 	};
@@ -876,7 +907,7 @@ function useProjectContent() {
 									<DropdownMenu
 										label={`Historical actions for ${nb.title}`}
 										icon={<MoreHorizontal className="size-4" />}
-										groups={[notebookHistoryActions(false), NOTEBOOK_EXPORT_ACTIONS]}
+										groups={[notebookHistoryActions(false), [notebookDownload]]}
 										onAction={(key) => handleNotebookAction(nb, key)}
 									/>
 								) : (

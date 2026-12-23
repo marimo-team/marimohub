@@ -65,7 +65,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		});
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Change compute…');
+		await chooseNotebookAction(user, 'Environment', 'Change compute…');
 		const dialog = await screen.findByRole('dialog');
 		expect(
 			within(within(dialog).getByRole('radiogroup', { name: 'Editing profile' })).getByRole(
@@ -123,7 +123,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		});
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Change compute…');
+		await chooseNotebookAction(user, 'Environment', 'Change compute…');
 		const dialog = await screen.findByRole('dialog');
 		await user.click(
 			within(within(dialog).getByRole('radiogroup', { name: 'Editing profile' })).getByRole(
@@ -178,7 +178,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		});
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Change compute…');
+		await chooseNotebookAction(user, 'Environment', 'Change compute…');
 		const dialog = await screen.findByRole('dialog');
 		await user.click(
 			within(within(dialog).getByRole('radiogroup', { name: 'App profile' })).getByRole('radio', {
@@ -344,7 +344,7 @@ describe('Project — Notebook Actions: configuration', () => {
 		});
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Change compute…');
+		await chooseNotebookAction(user, 'Environment', 'Change compute…');
 		const dialog = await screen.findByRole('dialog');
 		await user.click(
 			within(within(dialog).getByRole('radiogroup', { name: 'Editing profile' })).getByRole(
@@ -379,7 +379,7 @@ describe('Project — Notebook Actions: configuration', () => {
 
 		await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
 		expect(await screen.findByText('Rename')).toBeInTheDocument();
-		expect(screen.queryByText('Change compute…')).not.toBeInTheDocument();
+		expect(screen.queryByText('Environment')).not.toBeInTheDocument();
 	});
 });
 
@@ -405,7 +405,7 @@ describe('Project — create compute selection', () => {
 			const dialog = await screen.findByRole('dialog');
 			expect(within(dialog).queryByRole('radiogroup', { name: 'Compute' })).not.toBeInTheDocument();
 			await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-			await chooseNotebookAction(user, 'Change compute…');
+			await chooseNotebookAction(user, 'Environment', 'Change compute…');
 			expect(await screen.findByRole('radiogroup', { name: 'App profile' })).toBeInTheDocument();
 		},
 	);

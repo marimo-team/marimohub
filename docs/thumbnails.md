@@ -15,8 +15,8 @@ A notebook and its app share one thumbnail.
 1. Capture the notebook or app area you want to show:
    - **Mac:** ⇧⌘4 selects an area. Hold Control to copy it.
    - **Windows:** Win+Shift+S selects and copies an area.
-2. Choose **Edit thumbnail** from the notebook actions menu. On the notebook
-   page, click the notebook title to open that menu.
+2. On the project page, choose **…** → **Notebook details** → **Edit thumbnail**.
+   On the notebook page, click the notebook title and choose **Edit thumbnail**.
 3. Choose **Upload image**, drop an image, or paste with ⌘V or Ctrl+V.
 4. Adjust the crop in the preview.
 5. Select **Save thumbnail**.
