@@ -18,6 +18,17 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+it('shares typed job rules across reads and writes while triggers stay string-valued', () => {
+	type Job = components['schemas']['Job'];
+	type Create = components['schemas']['JobCreateBody'];
+	type Update = components['schemas']['JobUpdateBody'];
+	type Trigger = components['schemas']['JobRunTriggerBody'];
+	expectTypeOf<Create['parameter_schema']>().toEqualTypeOf<Job['parameter_schema']>();
+	expectTypeOf<Update['parameter_schema']>().toEqualTypeOf<Job['parameter_schema'] | null>();
+	expectTypeOf<{ parameters: { count: string; publish: string } }>().toExtend<Trigger>();
+	expectTypeOf<{ parameters: { count: number; publish: boolean } }>().not.toExtend<Trigger>();
+});
+
 it('models project members as exclusive identities with non-admin group roles', () => {
 	type Member = components['schemas']['ProjectMember'];
 	expectTypeOf<{ user_id: string; role: 'admin' }>().toExtend<Member>();

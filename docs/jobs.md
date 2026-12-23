@@ -93,7 +93,8 @@ schedule’s time zone. Capacity limits can delay the start.
    set **Time** to **09:00**, and search for **Europe/Berlin**.
 3. Compare the next five occurrences in Berlin and your local time zone.
    The preview refreshes as each time passes.
-4. Enter any defaults as one `key=value` per line and select **Create job**.
+4. Enter defaults as one `key=value` per line or [define typed inputs](#typed-job-inputs).
+   Select **Create job**.
 
 Repeated times run once, on the first pass. Missing times shift forward by the
 clock change. In Berlin, 02:30 becomes 03:30 on the spring transition day.
@@ -112,6 +113,69 @@ first, **Reload saved job** replaces your draft with their version.
   <figcaption>When Berlin enters daylight saving time, 09:00 in Berlin shifts from 01:00 to midnight in Los Angeles.</figcaption>
 </figure>
 
+## Typed job inputs
+
+In **New job** or **Edit job**, choose **Define typed inputs**. Existing defaults
+start as text fields. Add a key and open **Input settings** to choose a type,
+set bounds or choices, and mark a field as required. **Remove input rules**
+returns to free-form editing and keeps your values.
+
+Use **Omit** to leave out an optional text field or **Send empty** to pass
+an empty string. A job duplicate copies rules and defaults into a disabled,
+manual draft. Review them before creating the job.
+
+In the API, `parameters` holds string defaults and `parameter_schema` validates
+both defaults and run overrides.
+
+```json
+{
+	"name": "Forecast",
+	"parameters": { "region": "Europe", "weeks": "0", "publish": "false", "note": "" },
+	"parameter_schema": {
+		"unknown_keys": "reject",
+		"fields": {
+			"region": {
+				"type": "choice",
+				"label": "Sales region",
+				"help": "Select a market for the forecast.",
+				"required": true,
+				"choices": ["Europe", "North America", "Asia Pacific"]
+			},
+			"weeks": { "type": "number", "min": 0, "max": 52 },
+			"publish": { "type": "boolean" },
+			"note": { "type": "string" }
+		}
+	}
+}
+```
+
+Use the same fields with REST or MCP `create_job`. For `mohub jobs create` and
+`mohub jobs update`, pass each JSON object to `--parameters` or `--parameter-schema`.
+To remove rules and keep defaults, PATCH with `{"parameter_schema": null}`.
+
+Scheduled runs and manual triggers use the saved defaults. Supplying `parameters`
+**replaces the whole map**. For example, `jobs.trigger(job_id, parameters={"region": "Europe"})`
+passes only `region`. Passing `{}` fails here because `region` is required.
+
+You can define up to 32 fields and supply up to 32 values. An omitted field
+doesn't count toward the value limit. Extra keys are allowed unless `unknown_keys`
+is `"reject"`. Each field can have a `label` (120 characters), `help` (500 characters)
+and `required`. Required fields need nonempty values in both defaults and overrides.
+
+| Type      | Accepted strings                                                                                            |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `string`  | Preserves whitespace. Optional text can be empty.                                                           |
+| `choice`  | Exact match from 1–50 distinct, nonempty, single-line choices of up to 128 characters each.                 |
+| `boolean` | `"true"` or `"false"`.                                                                                      |
+| `number`  | Finite decimals, including exponents. Bounds are inclusive. Nonzero values that round to zero are rejected. |
+
+Numbers use JavaScript precision and `String(number)` formatting. For example,
+`"1.50"` becomes `"1.5"` and `"-0"` becomes `"0"`. A `string` field preserves
+the original digits in the stored job and run.
+
+Keep secrets out of rules and values. Project members with access to the job or
+its run history can read them.
+
 ## How it works
 
 - **A job belongs to one notebook.** Choose **Manual only** to run on demand.
@@ -124,12 +188,11 @@ first, **Reload saved job** replaces your draft with their version.
   values when execution starts. Runs pinned before a folder entered version
   history omit that folder. HTML and logs belong to the run and never advance
   the notebook version.
-- **Parameters reach the notebook as `mo.cli_args()`.** Each `key=value`
-  becomes `--key value` after `--` on the run command, so
-  `mo.cli_args().get("region")` reads it. Values are strings and are never
-  shell-interpolated. A manual run can override the job's stored parameters
-  for that run only. Parameters are visible to project members who can read the
-  job and run history, so they must not contain secrets.
+- **Read parameters with `mo.cli_args()`.** The hub stores values as strings
+  and passes each as one shell-quoted `--key=value` argument after `--`.
+  marimo converts numeric and boolean strings even for `string` and `choice`
+  fields. For example, `mo.cli_args().get("code")` returns `1` for `"001"`,
+  and `"false"` becomes Python's `False`.
 - **Node dispatches from the maintenance replica.** The replica running
   `MARIMOHUB_RUN_MAINTENANCE=true` evaluates schedules every
   `MARIMOHUB_JOBS_TICK_SECONDS`, dispatches queued runs under the concurrency
@@ -180,11 +243,11 @@ first, **Reload saved job** replaces your draft with their version.
 ## Run once and review attempts
 
 On the notebook's **Jobs** page, **Run now** uses saved defaults. Its arrow
-opens **Run with inputs**. Enter one unique `key=value` per line to replace
-defaults for this run only. Leave the field blank to send no parameters, or
-select **Use current defaults at submission** to pick up changes. Tags accept
-a JSON object of strings. Add initial [metadata](#run-metadata) under **Advanced**.
-Keep secrets out of these fields.
+opens **Run with inputs**. Review the typed fields or enter one unique
+`key=value` per line for a free-form job. Your values replace all defaults
+for this run only. Select **Use current defaults at submission** to pick up
+changes instead. Tags accept a JSON object of strings. Add initial
+[metadata](#run-metadata) under **Advanced**. Keep secrets out of these fields.
 
 Select an attempt to get its permalink. **Queue to start** includes retry delays
 and ends when sandbox provisioning starts. **Elapsed including provisioning**
@@ -193,8 +256,10 @@ Retry links depend on access, retention and loaded history.
 
 - **Compare** suggests a previous success. Load older attempts for more choices.
   With source access, you can open listed versions. They may omit workspace files.
-- **Run again** uses the latest saved source and job settings. You can edit prior
-  parameters and copy tags. Computed metadata stays with the original run.
+- **Run again** compares previous parameters with current defaults and uses
+  the latest saved source and rules. Replace outdated choices and omit any
+  disallowed keys before queuing. You can copy tags. Computed metadata stays
+  with the original run.
 - **Request stop** gives a running notebook [time to respond](#cooperative-stop).
   **Cancel immediately** skips that grace period. Results may be lost.
 

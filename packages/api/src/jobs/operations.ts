@@ -237,7 +237,7 @@ export async function triggerJobRun(
 				job: current,
 				trigger: 'manual',
 				triggeredBy: user.id,
-				parameters: body?.parameters ?? current.parameters,
+				parameters: body?.parameters,
 				tags: body?.tags,
 				metadata: body?.metadata,
 				sourceVersionId:

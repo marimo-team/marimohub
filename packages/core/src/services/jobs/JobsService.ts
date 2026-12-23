@@ -25,48 +25,35 @@ import {
 	parseStoredJobDefinition,
 	readStoredJobDefinition,
 } from '../../schema';
-import type {
-	JobDefinition,
-	JobNotifications,
-	JobParameters,
-	JobRetryPolicy,
-	JobSchedule,
-	JobConcurrencyPolicy,
-	Snapshot,
-	SnapshotJobEntry,
-} from '../../schema';
+import type { JobDefinition, JobConcurrencyPolicy, Snapshot, SnapshotJobEntry } from '../../schema';
 import { nextIsoTimestamp } from '../../utcDate';
 import { mutateObject, mutateObjectWithOutcome, putIfAbsent } from '../catalog/cas';
 import { listAllKeys } from '../catalog/storage';
 import type { CatalogService } from '../catalog/CatalogService';
 import { nextOccurrence, parseStoredCron, validateJobSchedule } from './cron';
 
-export interface CreateJobInput {
+const clearableFields = [
+	'schedule',
+	'parameters',
+	'parameter_schema',
+	'retry',
+	'timeout_seconds',
+	'notifications',
+] as const;
+type ClearableField = (typeof clearableFields)[number];
+
+export interface CreateJobInput extends Pick<JobDefinition, ClearableField> {
 	name: string;
 	enabled?: boolean;
 	consumer_execution?: boolean;
 	consumer_history?: 'private' | 'shared';
-	schedule?: JobSchedule;
-	parameters?: JobParameters;
-	retry?: JobRetryPolicy;
-	timeout_seconds?: number;
 	concurrency_policy?: JobConcurrencyPolicy;
-	notifications?: JobNotifications;
 }
 
 /** `null` clears an optional field; `undefined` leaves it untouched. */
-export interface UpdateJobInput {
-	name?: string;
-	enabled?: boolean;
-	consumer_execution?: boolean;
-	consumer_history?: 'private' | 'shared';
-	schedule?: JobSchedule | null;
-	parameters?: JobParameters | null;
-	retry?: JobRetryPolicy | null;
-	timeout_seconds?: number | null;
-	concurrency_policy?: JobConcurrencyPolicy;
-	notifications?: JobNotifications | null;
-}
+export type UpdateJobInput = Partial<Omit<CreateJobInput, ClearableField>> & {
+	[K in ClearableField]?: JobDefinition[K] | null;
+};
 
 export interface JobLimits {
 	/** Definition cap per notebook; undefined = unlimited. */
@@ -85,6 +72,12 @@ export interface IndexedJob {
 	projectId: ProjectId;
 	notebookId: NotebookId;
 	entry: SnapshotJobEntry;
+}
+
+function parseJobWrite(value: unknown): JobDefinition {
+	const result = JobDefinitionSchema.safeParse(value);
+	if (!result.success) throw new ValidationError(result.error.issues[0].message);
+	return result.data;
 }
 
 function validateTimeout(timeoutSeconds: number | undefined, limits: JobLimits): void {
@@ -334,7 +327,7 @@ export class JobsService {
 		if (input.schedule) validateJobSchedule(input.schedule);
 		validateTimeout(input.timeout_seconds, limits);
 		const now = new Date().toISOString();
-		const job = JobDefinitionSchema.parse({
+		const job = parseJobWrite({
 			schema_version: CURRENT_JOB_DEFINITION_VERSION,
 			id: createJobId(),
 			notebook_id: notebookId,
@@ -344,6 +337,7 @@ export class JobsService {
 			consumer_execution: input.consumer_execution ?? false,
 			consumer_history: input.consumer_history ?? 'private',
 			...(input.schedule ? { schedule: input.schedule } : {}),
+			...(input.parameter_schema ? { parameter_schema: input.parameter_schema } : {}),
 			...(input.parameters ? { parameters: input.parameters } : {}),
 			...(input.retry ? { retry: input.retry } : {}),
 			...(input.timeout_seconds !== undefined ? { timeout_seconds: input.timeout_seconds } : {}),
@@ -395,13 +389,9 @@ export class JobsService {
 				if (input.enabled !== undefined) next.enabled = input.enabled;
 				if (input.concurrency_policy !== undefined)
 					next.concurrency_policy = input.concurrency_policy;
-				applyOptional(next, 'schedule', input.schedule);
-				applyOptional(next, 'parameters', input.parameters);
-				applyOptional(next, 'retry', input.retry);
-				applyOptional(next, 'timeout_seconds', input.timeout_seconds);
-				applyOptional(next, 'notifications', input.notifications);
+				for (const key of clearableFields) applyOptional(next, key, input[key]);
 				next.updated_at = nextIsoTimestamp(current.updated_at, new Date().toISOString());
-				return JobDefinitionSchema.parse(next);
+				return parseJobWrite(next);
 			},
 			{ notFound: () => new NotFoundError(`Job ${jobId} not found`) },
 		);
@@ -558,9 +548,11 @@ export class JobsService {
 	}
 }
 
-function applyOptional<
-	K extends 'schedule' | 'parameters' | 'retry' | 'timeout_seconds' | 'notifications',
->(target: JobDefinition, key: K, value: JobDefinition[K] | null | undefined): void {
+function applyOptional<K extends ClearableField>(
+	target: JobDefinition,
+	key: K,
+	value: JobDefinition[K] | null | undefined,
+): void {
 	if (value === undefined) return;
 	if (value === null) delete target[key];
 	else target[key] = value;

@@ -81,6 +81,108 @@ describe('Job routes', () => {
 		return { ...job, id: JobId.parse(job.id) };
 	};
 
+	it('keeps rejected overrides out of the queue and replays accepted inputs after a rule edit', async () => {
+		const job = await createJob({
+			name: 'review',
+			parameters: { count: '1' },
+			parameter_schema: { fields: { count: { type: 'number', min: 0, required: true } } },
+		});
+		const url = `${base()}/${job.id}`;
+		const headers = { 'Idempotency-Key': 'typed-inputs' };
+		const submit = (parameters: Record<string, unknown>) =>
+			request('POST', `${url}/runs`, { parameters }, headers);
+		for (const parameters of [
+			{ count: 0 },
+			{ count: '-1e-400' },
+			{ count: '0', ['__proto__']: 'bad' },
+			{ count: 'private-example' },
+		]) {
+			const response = await submit(parameters);
+			expect(response.status).toBe(422);
+			expect(await response.text()).not.toContain('private-example');
+		}
+		expect(await services.jobRuns.listActive()).toHaveLength(0);
+		const first = await expectOk(await submit({ count: '0.00' }), 'jobs.runs.trigger', 201);
+		expect(first.parameters).toEqual({ count: '0' });
+		await expectOk(
+			await request('PATCH', url, {
+				parameter_schema: { fields: { count: { type: 'number', min: 1, required: true } } },
+			}),
+		);
+		const replay = await expectOk(await submit({ count: '0.00' }), 'jobs.runs.trigger', 201);
+		expect(replay.run_id).toBe(first.run_id);
+		expect(replay.parameters).toEqual(first.parameters);
+		await expectError(await request('POST', `${url}/runs`, { parameters: { count: '0.00' } }), 422);
+		expect(await services.jobRuns.listActive()).toHaveLength(1);
+	});
+
+	it('rejects malformed rule edits atomically and preserves the previous version', async () => {
+		const job = await createJob({ name: 'settings', parameters: { quantity: '2' } });
+		const url = `${base()}/${job.id}`;
+		for (const parameter_schema of [
+			{ fields: { ['__proto__']: { type: 'boolean' } } },
+			{ fields: { quantity: { type: 'number', min: 3, max: 2 } } },
+			{ fields: { quantity: { type: 'number', min: 3 } } },
+			{ fields: { quantity: { type: 'choice', choices: ['2', '2'] } } },
+			{ fields: { quantity: { type: 'string', secret: true } } },
+			{ fields: {}, unknown_keys: 'ignore' },
+		]) {
+			await expectError(await request('PATCH', url, { name: 'changed', parameter_schema }), 422);
+		}
+		expect(await expectOk(await request('GET', url), 'jobs.get')).toEqual(job);
+	});
+
+	it('validates saved defaults, merged patches and complete replacements under the current schema', async () => {
+		const parameter_schema = {
+			unknown_keys: 'reject',
+			fields: {
+				count: { type: 'number', min: 0, required: true },
+				publish: { type: 'boolean' },
+				note: { type: 'string' },
+			},
+		};
+		const body = { name: 'report', parameter_schema };
+		await expectError(await request('POST', base(), body), 422);
+		const job = await createJob({
+			...body,
+			parameters: { count: '0.0', publish: 'false', note: '' },
+		});
+		expect(job.parameter_schema).toEqual(parameter_schema);
+		expect(job.parameters).toEqual({ count: '0', publish: 'false', note: '' });
+		const url = `${base()}/${job.id}`;
+		await expectError(await request('PATCH', url, { parameters: null }), 422);
+		await expectError(
+			await request('PATCH', url, {
+				parameter_schema: { fields: { count: { type: 'number', min: 1 } } },
+			}),
+			422,
+		);
+		const run = await expectOk(await request('POST', `${url}/runs`, {}), 'jobs.runs.trigger', 201);
+		expect(run.parameters).toEqual(job.parameters);
+		for (const parameters of [
+			{},
+			{ count: '-1' },
+			{ count: '1', extra: 'x' },
+			{ count: '2', publish: 'no' },
+		]) {
+			await expectError(await request('POST', `${url}/runs`, { parameters }), 422);
+		}
+		await expectError(await as(VIEWER)('POST', `${url}/runs`, { parameters: {} }), 403);
+		const override = await expectOk(
+			await request('POST', `${url}/runs`, { parameters: { count: '1.50' } }),
+			'jobs.runs.trigger',
+			201,
+		);
+		expect(override.parameters).toEqual({ count: '1.5' });
+		await expectOk(await request('PATCH', url, { parameter_schema: null }));
+		const legacy = await expectOk(
+			await request('POST', `${url}/runs`, { parameters: { count: 'free' } }),
+			'jobs.runs.trigger',
+			201,
+		);
+		expect(legacy.parameters).toEqual({ count: 'free' });
+	});
+
 	it('isolates consumer submissions and applies current sharing and execution policies', async () => {
 		const other = uid('viewer-2');
 		await services.projects.addMember(pid, { user_id: other }, 'app-user', ACTOR);

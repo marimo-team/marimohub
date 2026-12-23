@@ -139,6 +139,200 @@ describe('job parameters', () => {
 });
 
 describe('JobFormDialog', () => {
+	const typedDefaults: Partial<Job> = {
+		schedule: undefined,
+		parameters: { count: '0', publish: 'false', legacy: ' first\nsecond ', note: '' },
+		parameter_schema: {
+			fields: {
+				count: { type: 'number', label: 'Rows', min: -2, max: 10, required: true },
+				publish: { type: 'boolean' },
+				note: { type: 'string' },
+			},
+		},
+	};
+
+	it('duplicates typed rules and unlisted values into a private manual draft', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		const source = job({
+			...typedDefaults,
+			enabled: true,
+			consumer_execution: true,
+			consumer_history: 'shared',
+		});
+		renderDialog(undefined, source);
+		expect(await screen.findByLabelText(/Rows/)).toHaveValue('0');
+		expect(screen.getByLabelText('publish')).toHaveValue('false');
+		expect(screen.getByLabelText('legacy')).toHaveValue(' first\nsecond ');
+		expect(screen.getByLabelText('Schedule')).toHaveValue('manual');
+		const count = screen.getByLabelText(/Rows/);
+		await user.clear(count);
+		await user.type(count, '-3');
+		expect(await screen.findByRole('alert')).toHaveTextContent(/at least -2/);
+		const create = screen.getByRole('button', { name: 'Create job' });
+		expect(create).toBeDisabled();
+		expect(calls.filter((c) => c.method !== 'GET')).toEqual([]);
+		await user.clear(count);
+		await user.type(count, '-2.00');
+		await user.click(create);
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+				name: source.name,
+				enabled: false,
+				consumer_execution: false,
+				consumer_history: 'private',
+				parameters: { ...source.parameters, count: '-2' },
+				parameter_schema: source.parameter_schema,
+				concurrency_policy: source.concurrency_policy,
+				retry: source.retry,
+				timeout_seconds: source.timeout_seconds,
+			}),
+		);
+		expect(source.parameters?.count).toBe('0');
+	});
+
+	it('converts valid free-form defaults to typed inputs without submitting the dialog', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		renderDialog();
+		await user.type(await screen.findByLabelText('Name'), 'Report');
+		const text = screen.getByLabelText('Parameters');
+		await user.type(text, 'count=-2\ncount=1');
+		const define = screen.getByRole('button', { name: 'Define typed inputs' });
+		expect(define).toBeDisabled();
+		await user.clear(text);
+		await user.type(text, 'count=-2.50\nregion=" East "');
+		await user.click(define);
+		const settings = async (name: string) => {
+			const toggle = screen.getByLabelText(`Input settings for ${name}`);
+			await user.click(toggle);
+			return within(toggle.closest('details')!);
+		};
+		const count = await settings('count');
+		await user.selectOptions(count.getByLabelText('Type'), 'number');
+		await user.click(count.getByLabelText('Required'));
+		await user.type(screen.getByLabelText('Parameter key'), 'send{Enter}');
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+		const send = await settings('send');
+		await user.selectOptions(send.getByLabelText('Type'), 'boolean');
+		await user.selectOptions(screen.getByLabelText('send'), 'false');
+		await user.click(screen.getByLabelText('Reject keys without a rule'));
+		await user.click(screen.getByRole('button', { name: 'Create job' }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+				parameters: { count: '-2.5', region: ' East ', send: 'false' },
+				parameter_schema: {
+					unknown_keys: 'reject',
+					fields: {
+						count: { type: 'number', required: true },
+						region: { type: 'string' },
+						send: { type: 'boolean' },
+					},
+				},
+			}),
+		);
+	});
+
+	it('patches edited defaults without rewriting rules or dropping unknown keys', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		renderDialog(job(typedDefaults));
+		await user.selectOptions(await screen.findByLabelText('publish'), 'true');
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+				parameters: { ...typedDefaults.parameters, publish: 'true' },
+			}),
+		);
+	});
+
+	it('requires resolving extra keys before saving strict rules', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		renderDialog(job(typedDefaults));
+		await user.click(await screen.findByLabelText('Reject keys without a rule'));
+		const save = screen.getByRole('button', { name: 'Save' });
+		expect(save).toBeDisabled();
+		expect(screen.getByLabelText('legacy')).toHaveValue(' first\nsecond ');
+		await user.click(screen.getByRole('button', { name: 'Add rule' }));
+		await user.click(save);
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+				parameter_schema: {
+					fields: { ...typedDefaults.parameter_schema?.fields, legacy: { type: 'string' } },
+					unknown_keys: 'reject',
+				},
+			}),
+		);
+	});
+
+	it('clears only the rules and preserves the saved values verbatim', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		renderDialog(job(typedDefaults));
+		await user.click(await screen.findByRole('button', { name: 'Remove input rules' }));
+		expect(screen.getByLabelText('Parameters')).toHaveValue(
+			formatJobParameters(typedDefaults.parameters),
+		);
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ parameter_schema: null }),
+		);
+	});
+
+	it('replaces typed rules and values only after explicit stale reload', async () => {
+		const fresh = job({
+			schedule: undefined,
+			parameters: { region: 'us' },
+			parameter_schema: { fields: { region: { type: 'choice', choices: ['us', 'eu'] } } },
+			updated_at: '2026-10-01T00:00:00Z',
+		});
+		const patch = vi
+			.fn()
+			.mockReturnValueOnce(jsonError('PRECONDITION_FAILED', 'Stale', 412))
+			.mockReturnValueOnce(jsonOk(fresh));
+		const calls = makeFetch({ patch, reload: fresh });
+		const user = setupUser();
+		renderDialog(job(typedDefaults));
+		await user.selectOptions(await screen.findByLabelText('publish'), 'true');
+		const save = screen.getByRole('button', { name: 'Save' });
+		await user.click(save);
+		const reload = await screen.findByRole('button', { name: 'Reload saved job' });
+		expect(screen.getByLabelText('publish')).toHaveValue('true');
+		await user.click(reload);
+		const region = await screen.findByLabelText('region');
+		expect(region).toHaveValue('us');
+		expect(screen.queryByLabelText('publish')).toBeNull();
+		await user.selectOptions(region, 'eu');
+		await user.click(save);
+		await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+		expect(calls.filter((c) => c.method === 'PATCH')[1].body).toEqual({
+			parameters: { region: 'eu' },
+		});
+	});
+
+	it('allows removing the last value while retaining a strict empty schema', async () => {
+		const calls = makeFetch();
+		const user = setupUser();
+		renderDialog(
+			job({
+				schedule: undefined,
+				parameters: { a: '' },
+				parameter_schema: { fields: { a: { type: 'string' } }, unknown_keys: 'reject' },
+			}),
+		);
+		await user.click(await screen.findByRole('button', { name: 'Omit a' }));
+		await user.click(screen.getByLabelText('Input settings for a'));
+		await user.click(screen.getByRole('button', { name: 'Remove definition for a' }));
+		await user.click(screen.getByRole('button', { name: 'Save' }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
+				parameters: null,
+				parameter_schema: { fields: {}, unknown_keys: 'reject' },
+			}),
+		);
+	});
+
 	it('duplicates as an unsaved manual job without copying access or alerts', async () => {
 		const calls = makeFetch();
 		const user = setupUser();

@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { z } from 'zod';
-import { Button, FormDialog } from '@/components/ui';
-import { formatJobParameters, parseJobParameters } from '@/lib/jobs';
+import { Button } from '@/components/ui/Button';
+import { FormDialog } from '@/components/ui/FormDialog';
+import { formatJobParameters } from '@/lib/jobs';
+import { JobInputs } from './JobInputs';
+import { parameterText, parseJobInputs } from './jobInputValues';
+import type { InputValues } from './jobInputValues';
 import { errorMessage } from '@/lib/errors';
 import type { Job, JobRun } from '@/types';
 import type { RunInputs } from '@/api/hooks';
@@ -29,21 +33,6 @@ function parseMap<T extends object>(label: string, text: string, schema: z.ZodTy
 		throw new Error(`${label} must fit in 32 entries and 8192 bytes.`);
 	}
 	return result.data;
-}
-
-function parseInputs(useDefaults: boolean, parameters: string, tags: string, metadata: string) {
-	const inputs: RunInputs = {};
-	if (!useDefaults) {
-		inputs.parameters = parseJobParameters(parameters);
-		if (
-			Object.keys(inputs.parameters).length > 32 ||
-			Object.values(inputs.parameters).some((v) => v.length > 4096)
-		)
-			throw new Error('Use at most 32 parameters of up to 4096 characters each.');
-	}
-	if (tags.trim()) inputs.tags = parseMap('Tags', tags, tagsSchema);
-	if (metadata.trim()) inputs.metadata = parseMap('Metadata', metadata, metadataSchema);
-	return inputs;
 }
 
 function InputArea({
@@ -100,18 +89,28 @@ export function RunInputsDialog({
 	onRun,
 }: Props) {
 	const defaults = formatJobParameters(job.parameters);
-	const [editedParameters, setParameters] = useState<string>();
-	const prior = formatJobParameters(previous?.parameters);
-	const parameters = editedParameters ?? (previous ? prior : defaults);
+	const [editedParameters, setEditedParameters] = useState<string | InputValues>();
+
+	const parameters = editedParameters ?? (previous ? previous.parameters : job.parameters) ?? {};
+	const schema = job.parameter_schema;
+	const typed = schema && typeof parameters !== 'string';
 	const [useDefaults, setUseDefaults] = useState(false);
 	const [tags, setTags] = useState('');
 	const [metadata, setMetadata] = useState('');
 	const [error, setError] = useState('');
+	function setParameters(value: string | InputValues) {
+		setEditedParameters(value);
+		setError('');
+	}
 	const submit = async () => {
 		if (pending || refreshing || retryRefresh) return;
 		setError('');
 		try {
-			await onRun(parseInputs(useDefaults, parameters, tags, metadata));
+			const inputs: RunInputs = {};
+			if (!useDefaults) inputs.parameters = parseJobInputs(schema, parameters);
+			if (tags.trim()) inputs.tags = parseMap('Tags', tags, tagsSchema);
+			if (metadata.trim()) inputs.metadata = parseMap('Metadata', metadata, metadataSchema);
+			await onRun(inputs);
 		} catch (err) {
 			setError(errorMessage(err));
 		}
@@ -144,11 +143,13 @@ export function RunInputsDialog({
 					)}
 				</div>
 				{previous && (
-					<div className="grid grid-cols-2 gap-3">
+					<div className="grid gap-3 sm:grid-cols-2">
 						<div>
 							Previous parameters
 							<pre className="mt-1 whitespace-pre-wrap rounded-md bg-muted p-2">
-								{previous.parameters ? prior || 'None' : 'Unavailable or empty'}
+								{previous.parameters
+									? formatJobParameters(previous.parameters) || 'None'
+									: 'Unavailable or empty'}
 							</pre>
 						</div>
 						<div>
@@ -165,25 +166,40 @@ export function RunInputsDialog({
 							aria-label="Use current defaults at submission"
 							type="checkbox"
 							checked={useDefaults}
-							onChange={(e) => setUseDefaults(e.target.checked)}
+							onChange={(e) => {
+								setUseDefaults(e.target.checked);
+								setError('');
+							}}
 						/>
 						Use current defaults at submission
 					</label>
-					<div className="mt-3">
-						<InputArea
-							label="Parameters"
-							rows={3}
-							disabled={useDefaults}
-							value={useDefaults ? defaults : parameters}
-							onChange={setParameters}
-							placeholder="region=eu"
-						/>
+					<div className="mt-3 space-y-2">
+						{useDefaults && typed && !previous && (
+							<pre className="whitespace-pre-wrap rounded-md bg-muted p-2">
+								{defaults || 'None'}
+							</pre>
+						)}
+						{typed && !useDefaults && (
+							<JobInputs schema={schema} values={parameters} onChange={setParameters} />
+						)}
+						{!typed && (
+							<InputArea
+								label="Parameters"
+								rows={3}
+								disabled={useDefaults}
+								value={useDefaults ? defaults : parameterText(parameters)}
+								onChange={setParameters}
+								placeholder="region=eu"
+							/>
+						)}
+						<p className="text-muted-foreground">
+							{useDefaults
+								? 'The run will use the latest saved defaults.'
+								: typed
+									? 'These inputs replace all defaults for this run.'
+									: 'Enter one key=value per line. This replaces all defaults. Leave blank for no parameters.'}
+						</p>
 					</div>
-					<p className="text-muted-foreground">
-						{useDefaults
-							? 'Parameters will be omitted.'
-							: 'Enter one key=value per line. This replaces all defaults. Leave blank for no parameters.'}
-					</p>
 				</div>
 				<div>
 					{previous?.tags && (

@@ -5606,6 +5606,8 @@ components:
           $ref: '#/components/schemas/JobSchedule'
         parameters:
           $ref: '#/components/schemas/JobParameters'
+        parameter_schema:
+          $ref: '#/components/schemas/JobParameterSchema'
         retry:
           $ref: '#/components/schemas/JobRetryPolicy'
         timeout_seconds:
@@ -5667,12 +5669,123 @@ components:
       propertyNames: &a4
         type: string
         pattern: ^[A-Za-z][A-Za-z0-9_-]{0,63}$
-      description: String parameters passed to the notebook as `--key value` after
-        `--`, readable via `mo.cli_args()`. Parameters are visible to every
-        project member who can read the job or its run history; do not store
-        secrets here.
+      description: Stored as strings and passed as individual `--key=value` arguments
+        after `--`. marimo converts numeric and boolean strings in
+        `mo.cli_args()`. Job and run history readers can see these values. Do
+        not include secrets.
       example:
         region: eu-west-1
+    JobParameterSchema:
+      type: object
+      properties:
+        fields:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - string
+                required:
+                  - type
+                additionalProperties: false
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - boolean
+                required:
+                  - type
+                additionalProperties: false
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - choice
+                  choices:
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 128
+                      pattern: ^[^\r\n]+$
+                    minItems: 1
+                    maxItems: 50
+                    uniqueItems: true
+                required:
+                  - type
+                  - choices
+                additionalProperties: false
+              - type: object
+                properties:
+                  label:
+                    type: string
+                    minLength: 1
+                    maxLength: 120
+                  help:
+                    type: string
+                    minLength: 1
+                    maxLength: 500
+                  required:
+                    type: boolean
+                  type:
+                    type: string
+                    enum:
+                      - number
+                  min:
+                    type: number
+                  max:
+                    type: number
+                required:
+                  - type
+                additionalProperties: false
+          maxProperties: 32
+          propertyNames: *a4
+        unknown_keys:
+          type: string
+          enum:
+            - allow
+            - reject
+      required:
+        - fields
+      additionalProperties: false
+      description: Rules for saved defaults and complete replacement maps. Unknown
+        keys are allowed unless unknown_keys is reject. Use lowercase true or
+        false and finite decimal strings. Never include secrets.
     JobRetryPolicy:
       type: object
       properties:
@@ -5732,6 +5845,8 @@ components:
           $ref: '#/components/schemas/JobSchedule'
         parameters:
           $ref: '#/components/schemas/JobParameters'
+        parameter_schema:
+          $ref: '#/components/schemas/JobParameterSchema'
         retry:
           $ref: '#/components/schemas/JobRetryPolicy'
         timeout_seconds:
@@ -5804,6 +5919,116 @@ components:
             maxLength: 4096
           maxProperties: 32
           propertyNames: *a4
+        parameter_schema:
+          type:
+            - object
+            - 'null'
+          properties:
+            fields:
+              type: object
+              additionalProperties:
+                oneOf:
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - string
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - boolean
+                    required:
+                      - type
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - choice
+                      choices:
+                        type: array
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          pattern: ^[^\r\n]+$
+                        minItems: 1
+                        maxItems: 50
+                        uniqueItems: true
+                    required:
+                      - type
+                      - choices
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 120
+                      help:
+                        type: string
+                        minLength: 1
+                        maxLength: 500
+                      required:
+                        type: boolean
+                      type:
+                        type: string
+                        enum:
+                          - number
+                      min:
+                        type: number
+                      max:
+                        type: number
+                    required:
+                      - type
+                    additionalProperties: false
+              maxProperties: 32
+              propertyNames: *a4
+            unknown_keys:
+              type: string
+              enum:
+                - allow
+                - reject
+          required:
+            - fields
+          additionalProperties: false
         retry:
           type:
             - object
@@ -24492,7 +24717,7 @@ paths:
         - Jobs
       summary: Update a job
       description: Partial update. `null` clears an optional field (schedule,
-        parameters, retry, timeout, notifications).
+        parameters, parameter_schema, retry, timeout, notifications).
       parameters:
         - schema:
             type: string

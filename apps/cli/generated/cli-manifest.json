@@ -3468,10 +3468,18 @@
 						"repeatable": false
 					},
 					{
+						"name": "parameter_schema",
+						"cli_name": "parameter-schema",
+						"required": false,
+						"description": "Rules for saved defaults and complete replacement maps. Unknown keys are allowed unless unknown_keys is reject. Use lowercase true or false and finite decimal strings. Never include secrets.",
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
 						"name": "parameters",
 						"cli_name": "parameters",
 						"required": false,
-						"description": "String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.",
+						"description": "Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.",
 						"value_type": "object",
 						"repeatable": false
 					},
@@ -4026,7 +4034,7 @@
 						"name": "parameters",
 						"cli_name": "parameters",
 						"required": false,
-						"description": "String parameters passed to the notebook as `--key value` after `--`, readable via `mo.cli_args()`. Parameters are visible to every project member who can read the job or its run history; do not store secrets here.",
+						"description": "Stored as strings and passed as individual `--key=value` arguments after `--`. marimo converts numeric and boolean strings in `mo.cli_args()`. Job and run history readers can see these values. Do not include secrets.",
 						"value_type": "object",
 						"repeatable": false
 					},
@@ -4052,7 +4060,7 @@
 			"method": "PATCH",
 			"path": "/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}",
 			"summary": "Update a job",
-			"description": "Partial update. `null` clears an optional field (schedule, parameters, retry, timeout, notifications).",
+			"description": "Partial update. `null` clears an optional field (schedule, parameters, parameter_schema, retry, timeout, notifications).",
 			"parameters": [
 				{
 					"name": "if-match",
@@ -4130,6 +4138,13 @@
 					{
 						"name": "notifications",
 						"cli_name": "notifications",
+						"required": false,
+						"value_type": "object",
+						"repeatable": false
+					},
+					{
+						"name": "parameter_schema",
+						"cli_name": "parameter-schema",
 						"required": false,
 						"value_type": "object",
 						"repeatable": false

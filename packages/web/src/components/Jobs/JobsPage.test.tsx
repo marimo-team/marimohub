@@ -1209,6 +1209,171 @@ it('distinguishes exhausted retries from a skipped overlap', async () => {
 	expect(screen.queryByText(/Retries exhausted/)).toBeNull();
 });
 
+describe('typed run review', () => {
+	const saved = job({
+		parameters: { region: 'eu', count: '0', publish: 'false', note: '' },
+		parameter_schema: {
+			fields: {
+				region: { type: 'choice', required: true, choices: ['eu', 'us'] },
+				count: { type: 'number', min: -2 },
+				publish: { type: 'boolean' },
+				note: { type: 'string' },
+			},
+			unknown_keys: 'reject',
+		},
+	});
+
+	it('reviews stale inputs against current rules and sends only the corrected one-off values', async () => {
+		const world = makeFetch({
+			jobs: [saved],
+			runs: [
+				run({
+					parameters: { region: 'gone', count: '-3', extra: 'old' },
+					tags: { team: 'sales' },
+					metadata: { result: 1 },
+				}),
+			],
+		});
+		const user = setupUser();
+		renderPage(selected);
+		await user.click(await screen.findByRole('button', { name: 'Run again' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Queue run' });
+		await waitFor(() => expect(submit).toBeEnabled());
+		expect(dialog.getByText(/region=gone/)).toBeVisible();
+		expect(dialog.getByText(/region=eu/)).toBeVisible();
+		expect(dialog.getByRole('combobox', { name: 'region' })).toHaveValue('gone');
+		expect(dialog.getByLabelText('extra')).toHaveValue('old');
+		expect(dialog.queryByLabelText('Parameter key')).toBeNull();
+		await user.click(submit);
+		expect(await dialog.findByRole('alert')).toHaveTextContent(/listed choices/);
+		await user.selectOptions(dialog.getByRole('combobox', { name: 'region' }), 'us');
+		await user.click(submit);
+		expect(dialog.getByRole('alert')).toHaveTextContent(/at least -2/);
+		const count = dialog.getByLabelText('count');
+		await user.clear(count);
+		await user.type(count, '-2.0');
+		await user.click(submit);
+		expect(dialog.getByRole('alert')).toHaveTextContent(/Unknown parameter "extra"/);
+		expect(triggerCalls(world)).toHaveLength(0);
+		await user.click(dialog.getByRole('button', { name: 'Omit extra' }));
+		await user.click(dialog.getByRole('button', { name: 'Copy previous tags' }));
+		await user.click(submit);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		expect(triggerCalls(world)[0].body).toEqual({
+			parameters: { region: 'us', count: '-2' },
+			tags: { team: 'sales' },
+		});
+		expect(world.calls.some((c) => c.method === 'PATCH')).toBe(false);
+	});
+
+	it.each([false, true])(
+		'keeps edits when toggling current defaults, submit defaults %s',
+		async (useDefaults) => {
+			const world = makeFetch({ jobs: [saved] });
+			const user = setupUser();
+			renderPage();
+			await user.click(await screen.findByRole('button', { name: 'Run with inputs' }));
+			const dialog = within(await screen.findByRole('dialog'));
+			expect(dialog.getByLabelText('count')).toHaveValue('0');
+			expect(dialog.getByLabelText('publish')).toHaveValue('false');
+			await user.selectOptions(dialog.getByRole('combobox', { name: 'region' }), 'us');
+			const toggle = dialog.getByLabelText(/Use current defaults/);
+			await user.click(toggle);
+			expect(dialog.getByText(/region=eu/)).toBeVisible();
+			await user.click(toggle);
+			expect(dialog.getByRole('combobox', { name: 'region' })).toHaveValue('us');
+			if (useDefaults) await user.click(toggle);
+			await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+			await screen.findByRole('region', { name: 'Run run_02' });
+			expect(triggerCalls(world)[0].body).toEqual(
+				useDefaults ? {} : { parameters: { ...saved.parameters, region: 'us' } },
+			);
+		},
+	);
+
+	it('validates an in-progress override against refreshed rules without replacing edits', async () => {
+		const source = job({
+			parameters: { count: '1', extra: 'carry' },
+			parameter_schema: { fields: { count: { type: 'number' } } },
+		});
+		const options: World = { jobs: [source] };
+		const world = makeFetch(options);
+		const user = setupUser();
+		renderPage();
+		const open = await screen.findByRole('button', { name: 'Run with inputs' });
+		const gate = deferred();
+		options.jobsGate = gate.promise;
+		source.parameters = { count: '2' };
+		source.parameter_schema = {
+			fields: { count: { type: 'number', max: 2 } },
+			unknown_keys: 'reject',
+		};
+		await user.click(open);
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Queue run' });
+		const count = dialog.getByLabelText('count');
+		await user.clear(count);
+		await user.type(count, '3');
+		expect(submit).toBeDisabled();
+		gate.resolve();
+		await waitFor(() => expect(submit).toBeEnabled());
+		expect(count).toHaveValue('3');
+		expect(dialog.getByLabelText('extra')).toHaveValue('carry');
+		await user.click(submit);
+		expect(dialog.getByRole('alert')).toHaveTextContent(/at most 2/);
+		expect(triggerCalls(world)).toHaveLength(0);
+		await user.click(dialog.getByLabelText(/Use current defaults/));
+		expect(dialog.queryByRole('alert')).toBeNull();
+		await user.click(submit);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		expect(triggerCalls(world)[0].body).toEqual({});
+	});
+
+	it('does not fill an empty previous map with required saved defaults', async () => {
+		const world = makeFetch({ jobs: [saved], runs: [run({ parameters: {} })] });
+		const user = setupUser();
+		renderPage(selected);
+		await user.click(await screen.findByRole('button', { name: 'Run again' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		const submit = dialog.getByRole('button', { name: 'Queue run' });
+		await waitFor(() => expect(submit).toBeEnabled());
+		expect(dialog.getByRole('combobox', { name: 'region' })).toHaveValue('');
+		await user.click(submit);
+		expect(dialog.getByRole('alert')).toHaveTextContent(/region.*required/);
+		expect(triggerCalls(world)).toHaveLength(0);
+		await user.selectOptions(dialog.getByRole('combobox', { name: 'region' }), 'us');
+		await user.click(submit);
+		await screen.findByRole('region', { name: 'Run run_02' });
+		expect(triggerCalls(world)[0].body).toEqual({ parameters: { region: 'us' } });
+	});
+
+	it('keeps free-form keys and the typed draft after rejection', async () => {
+		const world = makeFetch({
+			jobs: [
+				job({
+					parameter_schema: { fields: { count: { type: 'number' } } },
+					parameters: { count: '1', extra: '--flag=1' },
+				}),
+			],
+			triggerError: jsonError('VALIDATION_ERROR', 'Updated rules', 422),
+		});
+		const user = setupUser();
+		renderPage();
+		await user.click(await screen.findByRole('button', { name: 'Run with inputs' }));
+		const dialog = within(await screen.findByRole('dialog'));
+		await user.type(dialog.getByLabelText('Parameter key'), 'text{Enter}');
+		await user.type(dialog.getByLabelText('text'), 'a=b');
+		expect(triggerCalls(world)).toHaveLength(0);
+		await user.click(dialog.getByRole('button', { name: 'Queue run' }));
+		expect(await dialog.findByText('Updated rules')).toBeVisible();
+		expect(dialog.getByLabelText('text')).toHaveValue('a=b');
+		expect(triggerCalls(world)[0].body).toEqual({
+			parameters: { count: '1', extra: '--flag=1', text: 'a=b' },
+		});
+	});
+});
+
 describe('run edge cases', () => {
 	it.each([false, true])(
 		'refreshes defaults before submission without replacing edits (edited %s)',
