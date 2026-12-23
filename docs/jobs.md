@@ -128,8 +128,7 @@ set bounds or choices, and mark a field as required. **Remove input rules**
 returns to free-form editing and keeps your values.
 
 Use **Omit** to leave out an optional text field or **Send empty** to pass
-an empty string. Duplicating a job copies rules and defaults into a disabled
-manual draft. Review them before creating the job.
+an empty string.
 
 In the API, `parameters` holds string defaults and `parameter_schema` validates
 both defaults and run overrides.
