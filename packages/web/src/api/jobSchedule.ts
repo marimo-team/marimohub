@@ -1,6 +1,7 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import type { JobSchedule } from '@/types';
+import { jobKeys } from './queryKeys';
 import { isApiErrorCode } from './request';
 import { apiClient, apiData } from './client';
 
@@ -45,13 +46,20 @@ export function useJobSchedulePreview(pid: string, nid: string, schedule: JobSch
 	};
 }
 
-export function useReloadJob(pid: string, nid: string) {
-	return useMutation({
-		mutationFn: (jid: string) =>
-			apiData(
-				apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}', {
-					params: { path: { pid, nid, jid } },
-				}),
-			),
+export function useSavedJob(pid: string, nid: string, jid?: string) {
+	return useQuery({
+		queryKey: [...jobKeys.all, 'detail', pid, nid, jid],
+		enabled: false,
+		gcTime: 0,
+		retry: false,
+		queryFn: jid
+			? ({ signal }) =>
+					apiData(
+						apiClient.GET('/api/v1/projects/{pid}/notebooks/{nid}/jobs/{jid}', {
+							params: { path: { pid, nid, jid } },
+							signal,
+						}),
+					)
+			: skipToken,
 	});
 }
