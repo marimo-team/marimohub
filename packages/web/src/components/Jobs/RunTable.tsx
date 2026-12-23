@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui';
-import type { RunHistory } from '@/api/hooks';
+import type { RunHistory } from '@/api/jobRuns';
 import { useNow } from '@/hooks/useNow';
 import { hasLiveDuration, runDurationMs } from '@/lib/jobs';
 import { formatAbsolute, formatElapsed, formatRelative } from '@/lib/time';

@@ -3,6 +3,8 @@ import { toast } from 'sonner';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSelector } from '@tanstack/react-store';
+import { JobAccessAlert } from './JobAccessAlert';
+import type { JobAccess } from './JobAccessAlert';
 import { useJobSchedulePreview, useReloadJob } from '@/api/jobSchedule';
 import { isApiErrorCode } from '@/api/request';
 import { Button } from '@/components/ui/Button';
@@ -183,7 +185,7 @@ function JobSettings({
 	);
 }
 
-interface JobFormDialogProps {
+interface JobFormDialogProps extends Partial<JobAccess> {
 	isOpen: boolean;
 	onClose: () => void;
 	projectId: string;
@@ -216,6 +218,8 @@ function OpenJobForm({
 	notebookTitle,
 	unsaved,
 	job: editTarget,
+	refreshing = false,
+	retryRefresh,
 	initialJob,
 	onSaved,
 }: JobFormDialogProps) {
@@ -284,10 +288,11 @@ function OpenJobForm({
 	);
 
 	const keepSavedSchedule = preview.invalid && sameSchedule(schedule, job?.schedule);
+	const accessPending = refreshing || !!retryRefresh;
 	const submitDisabled =
-		unavailable || (preview.blocked && !keepSavedSchedule) || overLimit || stale;
+		accessPending || unavailable || (preview.blocked && !keepSavedSchedule) || overLimit || stale;
 	async function reloadSaved() {
-		if (!job) return;
+		if (!job || accessPending) return;
 		try {
 			const fresh = await reload.mutateAsync(job.id);
 			setJob(fresh);
@@ -497,13 +502,14 @@ function OpenJobForm({
 				Editors can run jobs and see all results. Only editors can view logs.
 			</p>
 
+			<JobAccessAlert refreshing={refreshing} retryRefresh={retryRefresh} />
 			{stale && (
 				<div role="alert" className="rounded-md border p-3 text-sm">
 					<p>
 						This job changed while you were editing. Reloading replaces your draft with the saved
 						job.
 					</p>
-					<Button isDisabled={reload.isPending} onPress={() => void reloadSaved()}>
+					<Button isDisabled={accessPending || reload.isPending} onPress={() => void reloadSaved()}>
 						Reload saved job
 					</Button>
 				</div>

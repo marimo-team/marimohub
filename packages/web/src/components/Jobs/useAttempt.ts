@@ -1,6 +1,6 @@
 import { ApiRequestError } from '@/api/client';
 import { shouldRetryRequest } from '@/api/queryClient';
-import { useJobRunQuery } from '@/api/hooks';
+import { useJobRunQuery } from '@/api/jobRuns';
 import type { JobRun } from '@/types';
 
 type Scope = Pick<JobRun, 'project_id' | 'notebook_id'> & { job_id: string | null };
@@ -43,6 +43,7 @@ export function useAttempt(scope: Scope, runId?: string | null) {
 		run: query.isSuccess ? run : undefined,
 		forReview: query.isSuccess || retry ? run : undefined,
 		retry,
+		refreshing: query.isFetching,
 		loading: !!runId && (query.isPending || (!query.isFetchedAfterMount && query.isFetching)),
 	};
 }
