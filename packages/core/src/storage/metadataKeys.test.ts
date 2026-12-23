@@ -27,6 +27,8 @@ describe('metadata placement manifest', () => {
 	});
 
 	it.each([
+		'projects/p/notebooks/n/jobs/j/runs/r/snapshot.ndjson',
+		'projects/p/notebooks/n/jobs/j/runs/r/events.ndjson',
 		'projects/p/notebooks/n/workspace/meta.json',
 		'projects/p/notebooks/n/workspace_capture_index.json',
 		'projects/p/notebooks/n/workspace-generations/01ARZ3NDEKTSV4RRFFQ69G5FAV/meta.json',
@@ -48,6 +50,9 @@ describe('metadata placement manifest', () => {
 		'_system/search/projects/p/source/pages/page.json',
 		'_system/search/lock.json',
 		'_system/_maintenance.lock',
+		'_system/job-capture-uploads/u.json',
+		'_system/job-capture-cleanup-cursor.json',
+		'_system/job-capture-orphan-cursor.json',
 		'_system/notebook-gc-cursor.json',
 		'projects/p/integration-setup/user%2Fid.json',
 		'projects/p/notebooks/n/jobs/j//prune-runs.json',

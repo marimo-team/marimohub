@@ -7,7 +7,7 @@ import type { ProjectAlertDispatcher } from '../../ports/projectAlerts';
 import { paths } from '../../paths';
 import type { SandboxInstance } from '../../ports/sandbox';
 import type { JobRun } from '../../schema';
-import { ACTOR, RecordingCompute, setupTestEnv } from '../../testing';
+import { ACTOR, RecordingCompute, setupTestEnv, startLiveRun } from '../../testing';
 import type { CreateJobInput } from './JobsService';
 import { admit, JobScheduler } from './JobScheduler';
 import type { JobSchedulerConfig, JobSchedulerDeps } from './JobScheduler';
@@ -1206,6 +1206,30 @@ describe('JobScheduler', () => {
 		await s.tick();
 		expect(deliver).toHaveBeenCalledTimes(2);
 		expect(await env.bucket.head(paths.jobRunMarker(pid, run.run_id))).toBeNull();
+	});
+
+	it('retries abandoned capture cleanup before sending the completion alert', async () => {
+		const deliver = vi.fn(async () => 'delivered' as const);
+		const job = await createJob({ schedule: undefined, notifications: { on: ['success'] } });
+		const run = await env.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		await startLiveRun(env.jobRuns, run);
+		const files = paths.project(pid).notebook(nid).job(job.id).run(run.run_id);
+		await env.bucket.put(files.events, 'partial');
+		await env.jobRuns.transition(run, 'succeed');
+		const remove = env.bucket.delete.bind(env.bucket);
+		const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
+			if ([keys].flat().includes(files.events)) throw new Error('cleanup unavailable');
+			await remove(keys);
+		});
+		const s = scheduler(fakeRunner(env), { projectAlerts: { deliver, test: vi.fn() } });
+		await s.tick();
+		fault.mockRestore();
+		expect(await env.jobRuns.getMarker(run)).not.toBeNull();
+		expect(deliver).not.toHaveBeenCalled();
+		await s.tick();
+		expect(deliver).toHaveBeenCalledOnce();
+		expect(await env.jobRuns.getMarker(run)).toBeNull();
+		expect(await env.bucket.head(files.events)).toBeNull();
 	});
 
 	it('publishes the project locator before alerting so a failed write does not repeat alerts', async () => {

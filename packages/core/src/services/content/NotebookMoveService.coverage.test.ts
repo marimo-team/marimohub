@@ -28,6 +28,8 @@ const TRANSFERRED: Record<string, string> = {
 	'jobs/{job_id}/occurrences/{occurrence_key}.json': 'JobRunService.copyForMove',
 	'jobs/{job_id}/runs/{run_id}/run.json': 'JobRunService.copyForMove',
 	'jobs/{job_id}/runs/{run_id}/output.html': 'JobRunService.copyForMove',
+	'jobs/{job_id}/runs/{run_id}/snapshot.ndjson': 'JobRunService.copyForMove',
+	'jobs/{job_id}/runs/{run_id}/events.ndjson': 'JobRunService.copyForMove',
 	'jobs/{job_id}/runs/{run_id}/logs.txt': 'JobRunService.copyForMove',
 	'jobs/{job_id}/run-index/{reverse_ulid}.json': 'JobRunService.copyForMove',
 	'proposals/{proposal_id}/proposal.json': 'NotebookProposalService.copyForMove',

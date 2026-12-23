@@ -20,6 +20,7 @@ import type {
 import { paths } from '../../paths';
 import type { VersionPaths } from '../../paths';
 import { currentPublication } from '../content/localPublication';
+import { JOB_CAPTURE_FILES, MAX_JOB_CAPTURE_BYTES } from './liveCapture';
 import { readStored, VersionSchema } from '../../schema';
 import type { GitSourceRevision, JobDefinition, JobRun, Project, RunError } from '../../schema';
 import { utf8Tail } from '../../text';
@@ -35,10 +36,16 @@ import { resolveLaunchStrategyForSession } from '../runtime/launchStrategy';
 import { resolveNotebookLaunchSource } from '../runtime/notebookLaunchSource';
 import { SandboxProvisioner } from '../runtime/SandboxProvisioner';
 import type { BucketConfig, PreparedSandbox, SessionEnv } from '../runtime/SandboxProvisioner';
-import { listFileSizes, readCappedFile } from '../runtime/sandboxFiles';
+import {
+	CAPTURE_READ_TIMEOUT_MS,
+	listFileSizes,
+	readBoundedBytes,
+	readCappedFile,
+} from '../runtime/sandboxFiles';
 import { shellQuote } from '../runtime/shell';
 import type { JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
+import type { CaptureKind } from './jobCapture';
 import { jobLiveRunner } from './liveRunner';
 
 /** Where the export lands inside the sandbox working dir; never persisted to the workspace. */
@@ -373,12 +380,19 @@ export class JobRunner {
 					}),
 				),
 			);
+			const capture =
+				live && exitCode !== undefined
+					? await stopwatch.time('recording', () =>
+							this.collectCapture(prepared, context.run, deadlineAt),
+						)
+					: undefined;
 			final = (
 				await runs.transition(context.run, outcome.event, () => ({
 					finished_at: new Date().toISOString(),
 					...(exitCode !== undefined ? { exit_code: exitCode } : {}),
 					...(outcome.error ? { error: outcome.error } : {}),
 					output,
+					...(capture ? { capture } : {}),
 				}))
 			).run;
 		} catch (err) {
@@ -459,6 +473,36 @@ export class JobRunner {
 		} finally {
 			controller.abort();
 		}
+	}
+
+	private async collectCapture(
+		{ sandbox, workdir }: PreparedSandbox,
+		run: JobRun,
+		deadlineAt: number,
+	) {
+		// Leave time for the terminal CAS even if a sandbox or bucket stops responding.
+		const timeoutMs = Math.min(
+			CAPTURE_READ_TIMEOUT_MS,
+			deadlineAt - Date.now() - Millis.seconds(1),
+		);
+		if (timeoutMs <= 0) return;
+		const collect = (kind: CaptureKind) =>
+			withDeadline(
+				async (signal) => {
+					const file = await readBoundedBytes(
+						sandbox,
+						`${workdir}/__marimo__/${JOB_CAPTURE_FILES[kind]}`,
+						MAX_JOB_CAPTURE_BYTES,
+						timeoutMs,
+					);
+					if (!file?.success || signal.aborted) return;
+					return this.deps.runs.putCapture(run, kind, file.bytes, signal);
+				},
+				{ timeoutMs, timeoutError: () => new RunDeadlineError() },
+			).catch(() => {});
+		const [snapshot, events] = await Promise.all([collect('snapshot'), collect('events')]);
+		if (!snapshot && !events) return;
+		return { ...(snapshot && { snapshot }), ...(events && { events }) };
 	}
 
 	private async runExport(

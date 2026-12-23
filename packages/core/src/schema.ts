@@ -19,6 +19,8 @@ import { DomainError, ValidationError } from './errors';
 import type { AssignableRole } from './constants';
 import {
 	ASSIGNABLE_ROLES,
+	JOB_CAPTURE_FORMAT,
+	MAX_JOB_CAPTURE_BYTES,
 	NOTEBOOK_STATUSES,
 	PROJECT_STATUSES,
 	ROLES,
@@ -1489,7 +1491,27 @@ export const ProjectRunIndexSchema = z.object({
 });
 export type ProjectRunIndex = z.infer<typeof ProjectRunIndexSchema>;
 
+export const JOB_CAPTURE_KINDS = ['snapshot', 'events'] as const;
+export const JobCaptureUploadSchema = ProjectRunIndexSchema.extend({
+	id: z.uuid(),
+	project_id: ProjectIdSchema,
+	kind: z.enum(JOB_CAPTURE_KINDS),
+});
+export type JobCaptureUpload = z.infer<typeof JobCaptureUploadSchema>;
+
+export const JobCaptureFileSchema = z.object({
+	format: z.literal(JOB_CAPTURE_FORMAT),
+	status: z.enum(['complete', 'incomplete', 'truncated']),
+	bytes: z.number().int().positive().max(MAX_JOB_CAPTURE_BYTES),
+});
+
 export const JobRunSchema = z.looseObject({
+	capture: z
+		.object({
+			snapshot: JobCaptureFileSchema.optional(),
+			events: JobCaptureFileSchema.optional(),
+		})
+		.optional(),
 	scheduling_metadata: SchedulingMetadataSchema.optional(),
 	metadata: RunMetadataSchema.optional(),
 	initial_metadata: RunMetadataSchema.optional(),

@@ -1,3 +1,13 @@
+import {
+	captureFixture,
+	delayedCaptureUpload,
+	startLiveRun,
+	stageJobEvents,
+	SOURCE_MARKER,
+} from '../../testing/jobCapture';
+import { Millis } from '../../duration';
+import { toPublicJobRun } from '../../schema';
+import { toSharedJobRunSummary } from '../jobs/access';
 import { z } from 'zod';
 import {
 	ConflictError,
@@ -755,8 +765,114 @@ describe('NotebookMoveService', () => {
 		).toBe(1);
 	});
 
+	async function setupLateCapture() {
+		const context = await setup();
+		const { bucket, services, from, notebook } = context;
+		const job = await services.jobs.createJob(from.id, notebook.id, { name: 'Late' }, ACTOR);
+		const queued = await services.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
+		const run = await startLiveRun(services.jobRuns, queued);
+		const files = (pid: ProjectId) =>
+			paths.project(pid).notebook(notebook.id).job(job.id).run(run.run_id);
+		const raw = captureFixture(run, 'snapshot');
+		const snapshot = await services.jobRuns.putCapture(
+			run,
+			'snapshot',
+			new TextEncoder().encode(raw),
+		);
+		expect(snapshot).toBeDefined();
+		const upload = delayedCaptureUpload(bucket, files(from.id).events);
+		vi.spyOn(bucket, 'put').mockImplementation(upload.intercept);
+		const pending = services.jobRuns.putCapture(
+			run,
+			'events',
+			new TextEncoder().encode(captureFixture(run, 'events')),
+		);
+		await upload.dispatched;
+		await services.jobRuns.transition(run, 'succeed', () => ({ capture: { snapshot } }));
+		await services.jobRuns.deleteMarker(run);
+		return { ...context, files, raw, upload, pending };
+	}
+
+	it('excludes a late private capture during a move even before the upload returns', async () => {
+		const { bucket, services, from, to, input, files, upload, pending } = await setupLateCapture();
+		const copy = services.jobRuns.copyForMove.bind(services.jobRuns);
+		vi.spyOn(services.jobRuns, 'copyForMove').mockImplementation(async (...args) => {
+			await upload.commit();
+			return copy(...args);
+		});
+		await services.moves.move(input);
+		upload.acknowledge();
+		await pending;
+		expect(await bucket.head(files(to.id).record)).not.toBeNull();
+		expect(await bucket.head(files(to.id).events)).toBeNull();
+		expect(await bucket.head(files(from.id).events)).toBeNull();
+		expect((await bucket.list({ prefix: paths.jobCaptureUploadsPrefix })).objects).toHaveLength(0);
+	});
+
+	it.each(['first move', 'return move'])(
+		'reclaims late bytes with the retained receipt after the %s',
+		async (step) => {
+			const { bucket, services, from, to, notebook, input, files, raw, upload, pending } =
+				await setupLateCapture();
+			const receipt = () => moveRecord(bucket, notebook.id);
+			const now = Date.now() + Millis.days(8);
+			const sweep = () => services.jobRuns.pruneStaleMarkers(now);
+			const first = await services.moves.move(input);
+			const original = await receipt();
+			expect(original).toMatchObject({ phase: 'complete', source: from.id, destination: to.id });
+			let receiptId = original?.id;
+			await sweep();
+			const markers = await bucket.list({ prefix: paths.jobCaptureUploadsPrefix });
+			expect(markers.objects).toHaveLength(0);
+
+			let transfer = input;
+			if (step === 'return move') {
+				transfer = {
+					...input,
+					source: to.id,
+					destination: from.id,
+					expectedVersion: first.updated_at,
+				};
+				const pause = pauseCopy(services);
+				const moving = services.moves.move(transfer);
+				await pause.entered;
+				try {
+					const active = await receipt();
+					expect(active).toMatchObject({ phase: 'copying', source: to.id, destination: from.id });
+					expect(active?.id).not.toBe(receiptId);
+					receiptId = active?.id;
+					await upload.commit();
+					await sweep();
+					expect(await bucket.head(files(from.id).events)).not.toBeNull();
+				} finally {
+					pause.resume();
+					await moving;
+				}
+			} else {
+				await upload.commit();
+			}
+
+			const completed = await receipt();
+			expect(completed).toMatchObject({
+				id: receiptId,
+				phase: 'complete',
+				source: transfer.source,
+				destination: transfer.destination,
+			});
+			expect(await bucket.head(files(from.id).events)).not.toBeNull();
+			await sweep();
+			expect(await bucket.head(files(from.id).events)).toBeNull();
+			expect(await bucket.head(files(to.id).events)).toBeNull();
+			expect(await (await bucket.get(files(transfer.destination).snapshot))!.text()).toBe(raw);
+			expect(await receipt()).toEqual(completed);
+			expect((await services.moves.move(transfer)).project_id).toBe(transfer.destination);
+			upload.acknowledge();
+			await pending;
+		},
+	);
+
 	it('preserves identity, binary files, history, jobs and app slugs, and updates both catalog entries', async () => {
-		const { services, from, to, notebook, input } = await setup();
+		const { bucket, services, from, to, notebook, input } = await setup();
 		await services.notebooks.updateNotebook(from.id, notebook.id, { code: 'print(2)' }, ACTOR);
 		const before = await services.notebooks.getNotebook(from.id, notebook.id);
 		const versions = await services.notebooks.listVersions(from.id, notebook.id);
@@ -772,13 +888,16 @@ describe('NotebookMoveService', () => {
 			thumbnailPng(),
 		);
 		const run = await services.jobRuns.enqueue({ job, trigger: 'manual', timeoutSeconds: 60 });
-		await services.jobRuns.transition(run, 'provision');
-		await services.jobRuns.transition(run, 'start');
+		const { raw, events } = await stageJobEvents(services.jobRuns, run);
 		const output = await services.jobRuns.putOutputs(run, {
 			html: '<html>Results</html>',
 			logs: 'done',
 		});
-		await services.jobRuns.transition(run, 'succeed', () => ({ output, exit_code: 0 }));
+		await services.jobRuns.transition(run, 'succeed', () => ({
+			output,
+			capture: { events },
+			exit_code: 0,
+		}));
 		await services.jobRuns.deleteMarker(run);
 		await services.deepLinks.register(
 			'analysis',
@@ -810,6 +929,15 @@ describe('NotebookMoveService', () => {
 		expect(movedRun).toMatchObject({ project_id: to.id, status: 'succeeded', output });
 		expect(await services.jobRuns.readHtml(movedRun)).toBe('<html>Results</html>');
 		expect(await services.jobRuns.readLogs(movedRun)).toBe('done');
+		const files = (project: ProjectId) =>
+			paths.project(project).notebook(notebook.id).job(job.id).run(run.run_id);
+		expect(await bucket.head(files(from.id).events)).toBeNull();
+		expect(await (await bucket.get(files(to.id).events))!.text()).toBe(raw);
+		expect(movedRun.capture?.events).toEqual(events);
+		for (const view of [toPublicJobRun(movedRun), toSharedJobRunSummary(movedRun)]) {
+			expect(view).not.toHaveProperty('capture');
+			expect(JSON.stringify(view)).not.toContain(SOURCE_MARKER);
+		}
 		await expect(services.notebooks.getNotebook(from.id, notebook.id)).rejects.toMatchObject({
 			code: 'NOT_FOUND',
 		});

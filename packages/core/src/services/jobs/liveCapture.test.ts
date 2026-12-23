@@ -150,6 +150,15 @@ it('retries without analysis on a host that rejects that kind', async () => {
 	expect(requests).toEqual([null, null]);
 });
 
+it('requires a host run even when the follower finishes successfully', async () => {
+	const result = await runFixture(`
+follower.outcome = "succeeded"
+capture = Capture(follower, None, "events")
+capture.ready = True
+print(json.dumps(capture.result()))`);
+	expect(JSON.parse(result)).toEqual(['incomplete', 'no_run']);
+});
+
 it('does not count a restored terminal state as live execution', async () => {
 	const { summary } = await capture('events', [done + ready, null]);
 	expect(summary.status).toBe('incomplete');

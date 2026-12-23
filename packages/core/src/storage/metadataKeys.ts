@@ -9,9 +9,9 @@ export const MAINTENANCE_LOCK_KEY_PATTERN =
 	/^_system\/(?:_(?:maintenance|session_lifecycle|jobs|warm_pool)\.lock|search\/lock\.json|(?:app-pool-maintenance|retention-(?:notebook_gc|snapshot_expiry|jobs))-lock\.json)$/;
 
 const systemRecords = [
-	/^_system\/(catalog|host-retry-cleanup|idempotency-prune-cursor|preview-work|preview-cleanup-cursor|source-control-account-cleanup|snapshot-expiry-cursor|job-prune-cursor|notebook-gc-cursor|notebook-purge-cursor|project-purge-cursor)\.json$/,
+	/^_system\/(catalog|host-retry-cleanup|idempotency-prune-cursor|preview-work|preview-cleanup-cursor|source-control-account-cleanup|snapshot-expiry-cursor|job-prune-cursor|job-capture-(?:cleanup|orphan)-cursor|notebook-gc-cursor|notebook-purge-cursor|project-purge-cursor)\.json$/,
 	MAINTENANCE_LOCK_KEY_PATTERN,
-	/^_system\/(migrations|notebook-moves|deep-links|snapshots|warm-pools|identities|tokens|cli-authorizations|cli-device-user-codes|oauth-clients|oauth-authorizations|oauth-rate-limits|host-retries|host-retry-expiry|idempotency|sandbox-diagnostics|preview-projects|preview-receipts)\/[^/]+\.json$/,
+	/^_system\/(migrations|job-capture-uploads|notebook-moves|deep-links|snapshots|warm-pools|identities|tokens|cli-authorizations|cli-device-user-codes|oauth-clients|oauth-authorizations|oauth-rate-limits|host-retries|host-retry-expiry|idempotency|sandbox-diagnostics|preview-projects|preview-receipts)\/[^/]+\.json$/,
 	/^_system\/(sessions|version-prune-cutoffs|apps|app-pools|editors|job-runs|preview-automations|preview-active-projects|source-control-accounts)\/[^/]+\/[^/]+\.json$/,
 	/^_system\/session-index\/users\/[^/]+\.json$/,
 	/^_system\/reconcile\/orphans\/[^/]+\.json$/,
@@ -50,7 +50,7 @@ const notebookArtifacts = [
 	/^versions\/[^/]+\/(notebook\.py|pyproject\.toml|workspace\.zip|notebook\.html|session\.json)$/,
 	/^versions\/[^/]+\/(workspace|git)\/.+$/,
 	/^versions\/[^/]+\/captures\/[^/]+\/(notebook\.html|session\.json|page\.json)$/,
-	/^jobs\/[^/]+\/runs\/[^/]+\/(output\.html|logs\.txt)$/,
+	/^jobs\/[^/]+\/runs\/[^/]+\/(output\.html|logs\.txt|snapshot\.ndjson|events\.ndjson)$/,
 ];
 
 function uploadPlacement(key: string): StoragePlacement | undefined {

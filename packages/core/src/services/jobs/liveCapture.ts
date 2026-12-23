@@ -1,11 +1,15 @@
+import { JOB_CAPTURE_FORMAT, MAX_JOB_CAPTURE_BYTES } from '../../constants';
+
+export { MAX_JOB_CAPTURE_BYTES };
 export const JOB_SNAPSHOT_FILE = '.job_snapshot.ndjson';
 export const JOB_EVENTS_FILE = '.job_events.ndjson';
-export const MAX_JOB_CAPTURE_BYTES = 16 * 1024 * 1024;
+export const JOB_CAPTURE_FILES = { snapshot: JOB_SNAPSHOT_FILE, events: JOB_EVENTS_FILE };
+export const MAX_JOB_FRAME_BYTES = 8 * 1024 * 1024;
 
 export const LIVE_CAPTURE_PYTHON = String.raw`
 SUMMARY_BYTES = 4096
 CAPTURE_BYTES = ${MAX_JOB_CAPTURE_BYTES}
-FRAME_BYTES = 8 * 1024 * 1024
+FRAME_BYTES = ${MAX_JOB_FRAME_BYTES}
 SNAPSHOT_SECONDS = 3
 # Reserve server shutdown and shell exit time, including when uv consumed most of the budget.
 deadline = os.environ.pop("MARIMOHUB_JOB_DEADLINE", "")
@@ -142,6 +146,8 @@ class Capture:
             return "incomplete", self.gap
         if self.follower.outcome is None:
             return "incomplete", "interrupted"
+        if not self.follower.run_id:
+            return "incomplete", "no_run"
         if self.ready and self.completed_id == self.follower.run_id:
             return "complete", None
         return "incomplete", self.reason
@@ -161,7 +167,7 @@ class Capture:
             status, reason = self.result()
             lines = self.lines.copy()
             summary = encode_line({
-                "type": "summary", "format": "marimohub.job-events.v1", "kind": self.kind,
+                "type": "summary", "format": ${JSON.stringify(JOB_CAPTURE_FORMAT)}, "kind": self.kind,
                 **ATTEMPT, "host_notebook_id": self.follower.notebook_id,
                 "host_run_id": self.follower.run_id, "status": status, "reason": reason,
                 "count": len(lines), "connections": self.connections,

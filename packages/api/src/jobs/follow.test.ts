@@ -12,6 +12,7 @@ import type {
 } from '@marimo-hub/core';
 import {
 	ACTOR,
+	SOURCE_MARKER,
 	localResourceSecurity,
 	makeFakeSandbox,
 	makeSubjectContext,
@@ -82,7 +83,11 @@ describe('following a live run', () => {
 		cursors = [];
 		attached = [];
 		const { instance } = makeFakeSandbox({
-			files: { [`${WORKDIR}/__marimo__/.job_follow.html`]: SHELL },
+			files: {
+				[`${WORKDIR}/__marimo__/.job_follow.html`]: SHELL,
+				[`${WORKDIR}/__marimo__/.job_snapshot.ndjson`]: SOURCE_MARKER,
+				[`${WORKDIR}/__marimo__/.job_events.ndjson`]: SOURCE_MARKER,
+			},
 		});
 		exec = undefined;
 		sleepsAdvanceClock = false;
@@ -474,6 +479,7 @@ describe('following a live run', () => {
 
 		expect(html).toContain('"url": "https://hub.example/api/run-follow/v1"');
 		expect(html).not.toContain('marimohub-follow');
+		expect(html).not.toContain(SOURCE_MARKER);
 		expect(Date.parse(expires_at)).toBeLessThanOrEqual(Date.parse(run.deadline_at!));
 		expect(Date.parse(expires_at)).toBeGreaterThan(Date.now());
 		expect(attached).toEqual([[SANDBOX, { reconnectReference: 'ref-1' }]]);

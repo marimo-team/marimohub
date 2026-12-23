@@ -737,10 +737,10 @@ export class JobScheduler {
 			}
 			this.destroyed.set(finished.run_id, id);
 		}
-		// A locator write that fails must retry on the next tick before any alert is sent.
-		await this.deps.runs.publishProjectRun(finished);
-		await this.afterRun(finished, marker.continuation_run_id);
-		await this.deps.runs.deleteMarker(finished);
+		// A cleanup retry after notification would send the alert twice.
+		await this.deps.runs.deleteMarker(finished, (current) =>
+			this.afterRun(current, marker.continuation_run_id),
+		);
 		this.destroyed.delete(finished.run_id);
 	}
 
