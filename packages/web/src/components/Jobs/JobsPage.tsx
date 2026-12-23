@@ -376,6 +376,7 @@ export function JobsPage() {
 				onClose={m.createDialog.close}
 				projectId={m.projectId}
 				notebookId={m.notebookId}
+				notebookTitle={m.title}
 				onSaved={(job) => m.select({ job: job.id })}
 			/>
 			{m.editDialog.target && (
@@ -384,6 +385,7 @@ export function JobsPage() {
 					onClose={m.editDialog.close}
 					projectId={m.projectId}
 					notebookId={m.notebookId}
+					notebookTitle={m.title}
 					job={m.editDialog.target}
 				/>
 			)}

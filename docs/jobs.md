@@ -67,26 +67,35 @@ complete app.
 
 ## Create a schedule
 
-1. Open **Jobs & schedules** from the notebook’s actions menu.
-2. Select **New job** and enter a name.
-3. Enable **Run on a schedule**, then enter a cron expression and time zone.
-4. Select **Create job**.
+1. Save the notebook, open its title menu, and select **New job**.
+2. Name the job. For a weekday report at 09:00 in Berlin, choose **Weekdays**,
+   set **Time** to **09:00**, and search for **Europe/Berlin**.
+3. Compare the next five occurrences in Berlin and your local time zone.
+   The preview refreshes as each time passes.
+4. Enter any defaults as one `key=value` per line and select **Create job**.
+
+Repeated times run once, on the first pass. Missing times shift forward by the
+clock change. In Berlin, 02:30 becomes 03:30 on the spring transition day.
+Queue delays, overlap rules, and catch-up can affect dispatch. The reference
+Workers deployment checks every five minutes and can miss intervening occurrences.
+
+To edit a job, open **Jobs & schedules** from the notebook title menu. Expressions
+outside the presets open unchanged in **Custom cron**. If a saved schedule
+can’t be previewed, you can still edit other settings. If another editor saves
+first, **Reload saved job** replaces your draft with their version.
 
 <figure class="doc-screenshot doc-screenshot--narrow">
-  <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday cron schedule at 09:00 UTC (new tab)">
-    <img src="/screenshots/job-schedule.png" alt="New job form with a weekday cron schedule at 09:00 UTC" width="670" height="334" loading="lazy" decoding="async" />
+  <a href="/screenshots/job-schedule.png" target="_blank" rel="noreferrer" aria-label="Open full-size screenshot: New job form with a weekday schedule at 09:00 in Berlin (new tab)">
+    <img src="/screenshots/job-schedule.png" alt="New job form with a weekday schedule at 09:00 in Berlin" width="670" height="908" loading="lazy" decoding="async" />
   </a>
-  <figcaption>This schedule runs the notebook at 09:00 UTC, Monday through Friday.</figcaption>
+  <figcaption>When Berlin enters daylight saving time, 09:00 in Berlin shifts from 01:00 to midnight in Los Angeles.</figcaption>
 </figure>
 
 ## How it works
 
-- **A job belongs to a notebook.** Open **Jobs & schedules** from the notebook's
-  actions menu. On the notebook page, it is in the notebook menu. Click the
-  notebook title to open that menu. Define jobs there: a
-  name, an optional cron schedule with an IANA time zone, parameters, a
-  timeout, a retry policy, and what to do when the previous run is still active.
-  A job without a schedule is manual-only.
+- **A job belongs to one notebook.** Choose **Manual only** to run on demand.
+  For scheduled runs, select an hourly, daily, weekday, or weekly preset, or
+  enter a five-field cron expression and an IANA time zone.
 - **Runs pin notebook source and [Studio views](./persistence.md#studio-views).**
   Each run uses a fresh sandbox. Git-synced notebooks copy the complete workspace
   from the pinned version. Local notebooks use that version's entrypoint,
@@ -314,6 +323,7 @@ Job creation and manual triggers accept an `Idempotency-Key`.
 | Method   | Path                       | Notes                                                    |
 | -------- | -------------------------- | -------------------------------------------------------- |
 | `GET`    | `/`                        | List jobs, oldest first, with cursor pagination.         |
+| `POST`   | `/preview-schedule`        | Preview up to five occurrences without creating a job.   |
 | `POST`   | `/`                        | Create; validates cron/time zone/timeout.                |
 | `GET`    | `/{jid}`                   | Read (ETag = `updated_at`).                              |
 | `PATCH`  | `/{jid}`                   | Partial update; `null` clears an optional field.         |
@@ -325,6 +335,14 @@ Job creation and manual triggers accept an `Idempotency-Key`.
 | `GET`    | `/{jid}/runs/{rid}/html`   | Rendered output, raw `text/html`.                        |
 | `POST`   | `/{jid}/runs/{rid}/follow` | Live view during execution.                              |
 | `GET`    | `/{jid}/runs/{rid}/logs`   | Captured logs, raw `text/plain`, editor-only.            |
+
+`POST /preview-schedule` requires `notebook.write`. As with create and update,
+use recurring five-field cron and an IANA zone, for example
+`{ "cron": "0 9 * * 1-5", "timezone": "Europe/Berlin" }`.
+The response gives the server time in `evaluated_at` and up to five later UTC
+timestamps in `occurrences`. For an enabled job, the catalog’s `next_scheduled_at`
+matches the first occurrence at the same evaluation time. An impossible date
+such as February 31 yields an empty preview and no next scheduled time.
 
 The CLI exposes the same operations under `jobs …`, except `follow`.
 

@@ -48,6 +48,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useNotebookFrameLocation } from '@/hooks/useNotebookFrameLocation';
 import { canEditProject, canManageProject, canUseApps } from '@/lib/roles';
 import { OpenMenu } from './OpenMenu';
+import { JobFormDialog } from '@/components/Jobs/JobFormDialog';
 import { NotebookMenu } from './NotebookMenu';
 import { SessionControl } from './SessionControl';
 import type { SecondarySurfaceFrame } from './OpenMenu';
@@ -184,6 +185,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 	const locationTitle = asRecord(location.state)?.title;
 	const notebookTitle =
 		(typeof locationTitle === 'string' ? locationTitle : undefined) ?? target?.title ?? 'Notebook';
+	const newJob = useDisclosure();
 	const tagsModal = useDisclosure();
 	const renameModal = useDisclosure();
 	const thumbnailModal = useDisclosure();
@@ -552,6 +554,7 @@ function useNotebookPageModel({ variant = 'edit', target }: NotebookPageProps) {
 		openSecondaryFrame,
 		pid,
 		renameModal,
+		newJob,
 		tagsModal,
 		thumbnailModal,
 		resolvingMode,
@@ -641,6 +644,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 		openSecondaryFrame,
 		pid,
 		renameModal,
+		newJob,
 		tagsModal,
 		thumbnailModal,
 		resolvingMode,
@@ -708,6 +712,7 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 						}
 						gitSource={!isApp && notebook?.source.type === 'git' ? notebook.source : undefined}
 						canSync={!isViewer}
+						onNewJob={canEditNotebook ? newJob.open : undefined}
 						showJobs={!isApp && !!capabilities?.jobs?.available}
 						showPreviews={notebook?.source.type === 'git' && hasNotebookPreviews(capabilities)}
 						onRename={!isApp && !isViewer ? renameModal.open : undefined}
@@ -1079,6 +1084,15 @@ function renderNotebookPage(model: ReturnType<typeof useNotebookPageModel>) {
 				</div>
 			)}
 
+			{canEditNotebook && capabilities?.jobs?.available && newJob.isOpen && (
+				<JobFormDialog
+					isOpen
+					onClose={newJob.close}
+					projectId={pid!}
+					notebookId={nid!}
+					notebookTitle={title}
+				/>
+			)}
 			{canEditNotebook && notebook && (
 				<EditNotebookTagsDialog
 					isOpen={tagsModal.isOpen}

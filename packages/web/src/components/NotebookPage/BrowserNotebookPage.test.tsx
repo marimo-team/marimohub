@@ -2,11 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type * as ApiHooks from '@/api/hooks';
 import { BrowserNotebookPage } from './BrowserNotebookPage';
 import { createBrowserRuntime } from '@marimo-hub/notebook-bridge/browser-host';
 import { loadBrowserSource, saveBrowserSource, saveBrowserWorkspace } from '@/api/browserRuntime';
 
-vi.mock('@/api/hooks', () => ({
+vi.mock('@/api/hooks', async (importOriginal) => ({
+	...(await importOriginal<typeof ApiHooks>()),
+	useCapabilitiesQuery: () => ({ data: { jobs: { available: true } } }),
 	capabilitiesQueryOptions: () => ({
 		queryKey: ['capabilities'],
 		queryFn: async () => ({ browser_runtime_url: 'https://{id}.runtime.example/' }),
@@ -63,6 +66,24 @@ async function expectEditorClosed(destination: string) {
 }
 
 describe('browser notebook page', () => {
+	it('warns about unsaved browser changes without leaving the notebook', async () => {
+		const cache = new QueryClient();
+		cache.setQueryData(['capabilities'], {
+			browser_runtime_url: 'https://{id}.runtime.example/',
+			jobs: { available: true },
+		});
+		mount(cache);
+		await screen.findByText('Saved to Hub');
+		const { onState } = vi.mocked(createBrowserRuntime).mock.calls[0][0];
+		act(() => onState({ phase: 'ready', dirty: true }));
+		fireEvent.click(screen.getByRole('button', { name: 'New job' }));
+		const dialog = await screen.findByRole('dialog', { name: 'New job' });
+		expect(dialog).toHaveTextContent('latest saved version of Demo');
+		expect(dialog).toHaveTextContent('You have unsaved changes');
+		expect(handle.dispose).not.toHaveBeenCalled();
+		expect(handle.save).not.toHaveBeenCalled();
+	});
+
 	it.each(['loading', 'error'] as const)(
 		'can leave a %s runtime without losing edits',
 		async (phase) => {

@@ -24017,6 +24017,133 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/projects/{pid}/notebooks/{nid}/jobs/preview-schedule:
+    post:
+      operationId: jobs.previewSchedule
+      tags:
+        - Jobs
+      summary: Preview the next five occurrences of a notebook schedule
+      description: Returns UTC instants strictly after the server evaluation time.
+        Does not save a job or predict queue admission, overlap handling or
+        catch-up.
+      parameters:
+        - schema:
+            type: string
+            pattern: ^proj-[0-9a-z]{16}$
+            example: proj-7h2k9qm4xz7rp3w8
+          required: true
+          name: pid
+          in: path
+        - schema:
+            type: string
+            pattern: ^(?:nb-[0-9a-z]{16}|nb_[A-Za-z0-9_]{1,128})$
+            example: nb-3w8h2k9qm4xz7rp3
+          required: true
+          name: nid
+          in: path
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cron:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: Five-field cron expression (minute hour day-of-month month
+                    day-of-week).
+                  example: 0 6 * * 1-5
+                timezone:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: IANA time zone the cron fields are evaluated in.
+                  example: Europe/Berlin
+              required:
+                - cron
+                - timezone
+      responses:
+        '200':
+          description: Upcoming occurrences, empty if the schedule never matches
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    properties:
+                      evaluated_at:
+                        type: string
+                        format: date-time
+                      occurrences:
+                        type: array
+                        items:
+                          type: string
+                          format: date-time
+                        maxItems: 5
+                    required:
+                      - evaluated_at
+                      - occurrences
+                required:
+                  - success
+                  - data
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Access forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Request body too large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service unavailable
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                description: Seconds to wait before retrying.
+                example: '5'
+              required: true
+              description: Seconds to wait before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/projects/{pid}/notebooks/{nid}/jobs:
     get:
       operationId: jobs.list

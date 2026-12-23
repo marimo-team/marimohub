@@ -18,7 +18,7 @@ import type { EventService } from '../catalog/EventService';
 import { retentionBatch } from '../catalog/retentionCursor';
 import type { NotebookService } from '../content/NotebookService';
 import type { ProjectService } from '../content/ProjectService';
-import { occurrenceKey, parseCron, previousOccurrence } from './cron';
+import { occurrenceKey, parseStoredCron, previousOccurrence } from './cron';
 import { indexedJobs } from './JobsService';
 import type { IndexedJob, JobsService } from './JobsService';
 import type { JobRunService } from './JobRunService';
@@ -399,7 +399,7 @@ export class JobScheduler {
 		if (!job.enabled || !job.schedule) return null;
 		try {
 			return previousOccurrence(
-				parseCron(job.schedule.cron),
+				parseStoredCron(job.schedule.cron),
 				job.schedule.timezone,
 				now,
 				this.deps.config.catchupWindowMs,

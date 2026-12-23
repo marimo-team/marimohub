@@ -1,19 +1,14 @@
-/**
- * Five-field cron evaluation in an IANA time zone, on top of `croner` (zero
- * dependencies; a `Cron` built without a callback never starts a timer).
- * croner's defaults give standard cron semantics: Vixie OR when both day
- * fields are restricted, one fire for the repeated fall-back hour, and a
- * wall time lost to a spring-forward gap firing once the clock catches up.
- * Only the five-field form is admitted — croner would otherwise read a sixth
- * field as seconds — and nicknames such as `@daily` are rejected with it.
- */
-import { Cron } from 'croner';
+// Croner accepts seconds and nicknames by default. Jobs use five fields and
+// evaluate without a callback so constructing a schedule never starts a timer.
+import type { JobSchedule } from '../../schema';
+import { Cron, CronDate } from 'croner';
 import { BoundedLruMap } from '../../cache';
 import { ValidationError } from '../../errors';
 
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const compiledCrons = new BoundedLruMap<string, Cron>(1000);
 
-/** A validated five-field expression. */
 export interface CronSchedule {
 	readonly expression: string;
 }
@@ -22,8 +17,16 @@ function invalid(expression: string, detail: string): ValidationError {
 	return new ValidationError(`Invalid cron expression "${expression}": ${detail}`);
 }
 
-/** Parse a five-field cron expression; throws `ValidationError` on any problem. */
 export function parseCron(expression: string): CronSchedule {
+	const schedule = parseStoredCron(expression);
+	if (cronFor(schedule).getOnce()) {
+		throw invalid(expression, 'expected a recurring cron expression, not a one-time date');
+	}
+	return schedule;
+}
+
+// Older jobs could contain five-token dates that Croner interprets as one-time runs.
+export function parseStoredCron(expression: string): CronSchedule {
 	const fields = expression.trim().split(/\s+/);
 	if (fields.length !== 5) {
 		throw invalid(
@@ -33,7 +36,7 @@ export function parseCron(expression: string): CronSchedule {
 	}
 	const normalized = fields.join(' ');
 	try {
-		cronFor({ expression: normalized }, 'UTC');
+		cronFor({ expression: normalized });
 	} catch (err) {
 		throw invalid(
 			expression,
@@ -53,7 +56,8 @@ export function isValidCron(expression: string): boolean {
 }
 
 export function isValidTimeZone(timeZone: string): boolean {
-	if (timeZone.trim() !== timeZone || timeZone === '') return false;
+	// Intl also accepts numeric offsets on some runtimes, but jobs require an IANA zone.
+	if (timeZone.trim() !== timeZone || timeZone === '' || /^[+-]/.test(timeZone)) return false;
 	try {
 		new Intl.DateTimeFormat('en-US', { timeZone });
 		return true;
@@ -62,56 +66,128 @@ export function isValidTimeZone(timeZone: string): boolean {
 	}
 }
 
-function cronFor(schedule: CronSchedule, timeZone: string): Cron {
-	const key = `${schedule.expression}\0${timeZone}`;
+export function validateJobSchedule(schedule: JobSchedule): CronSchedule {
+	const parsed = parseCron(schedule.cron);
+	if (!isValidTimeZone(schedule.timezone)) {
+		throw new ValidationError(
+			`Unknown time zone "${schedule.timezone}"; use an IANA name such as UTC or Europe/Berlin`,
+		);
+	}
+	return parsed;
+}
+
+function cronFor(schedule: CronSchedule, timeZone?: string): Cron {
+	const key = `${schedule.expression}\0${timeZone ?? ''}`;
 	let cron = compiledCrons.get(key);
 	if (!cron) {
-		cron = new Cron(schedule.expression, { timezone: timeZone });
+		cron = new Cron(schedule.expression, timeZone ? { timezone: timeZone } : { utcOffset: 0 });
 		compiledCrons.set(key, cron);
 	}
 	return cron;
 }
 
-/**
- * The most recent occurrence at or before `atMs` that is no older than
- * `windowMs`, or `null`. The scheduler's missed-tick policy: at most the latest
- * missed occurrence fires, never the whole gap. Walks forward from the window
- * floor (croner has no backward search), so the cost is one `nextRun` per
- * occurrence inside the window.
- */
+// Catch-up considers only the latest occurrence in the inclusive window.
 export function previousOccurrence(
 	schedule: CronSchedule,
 	timeZone: string,
 	atMs: number,
 	windowMs: number,
 ): number | null {
-	const cron = cronFor(schedule, timeZone);
-	// `nextRun` is strictly after its argument; step back one millisecond so an
-	// occurrence exactly at the floor still counts.
-	let cursor = new Date(atMs - windowMs - 1);
+	let cursor = atMs - windowMs - 1;
 	let latest: number | null = null;
 	for (;;) {
-		const next = cron.nextRun(cursor);
-		if (next === null || next.getTime() > atMs) return latest;
-		latest = next.getTime();
+		const next = nextOccurrence(schedule, timeZone, cursor);
+		if (next === null || next > atMs) return latest;
+		latest = next;
 		cursor = next;
 	}
 }
 
-/** The first occurrence strictly after `afterMs`, or `null` when the schedule never matches. */
-export function nextOccurrence(
-	schedule: CronSchedule,
-	timeZone: string,
-	afterMs: number,
-): number | null {
-	return cronFor(schedule, timeZone).nextRun(new Date(afterMs))?.getTime() ?? null;
+function offsetAt(instant: number, zone: string): number {
+	const { year, month, day, hour, minute, second, ms } = new CronDate(new Date(instant), zone);
+	return Date.UTC(year, month, day, hour, minute, second, ms) - instant;
 }
 
-/**
- * Deterministic occurrence key (`20260902T0600Z`): the UTC minute of the
- * instant, so replicas with skewed clocks still compute the same key for the
- * same fire and collide on the create-if-absent claim.
- */
+function transition(zone: string, before: number, start: number, end: number): number {
+	let lo = start;
+	let hi = end;
+	while (hi - lo > 1) {
+		const mid = Math.floor((lo + hi) / 2);
+		if (offsetAt(mid, zone) === before) lo = mid;
+		else hi = mid;
+	}
+	return hi;
+}
+
+export function nextOccurrence(
+	schedule: CronSchedule,
+	zone: string,
+	afterMs: number,
+): number | null {
+	const cron = cronFor(schedule);
+	if (cron.getOnce()) {
+		return cronFor(schedule, zone).nextRun(new Date(afterMs))?.getTime() ?? null;
+	}
+
+	if (zone === 'UTC') return cron.nextRun(new Date(afterMs))?.getTime() ?? null;
+
+	// Match wall times on a UTC calendar. Croner's zone conversion can reorder
+	// or skip matches when a transition splits an hour.
+	const nextWall = (wall: number) => cron.nextRun(new Date(wall))?.getTime() ?? Infinity;
+	const offset = offsetAt(afterMs, zone);
+	const previous = offsetAt(afterMs - DAY, zone);
+	const change = offset - previous;
+	let cursor = afterMs + offset;
+	let shifted = Infinity;
+	const start = afterMs - Math.abs(change);
+	if (change !== 0 && offsetAt(start, zone) === previous) {
+		const at = transition(zone, previous, start, afterMs);
+		if (change < 0) {
+			// The first pass already covered the repeated wall times.
+			cursor = at + previous - 1;
+		} else {
+			const missing = nextWall(afterMs + previous);
+			if (missing < at + offset) shifted = missing - previous;
+		}
+	}
+
+	const next = Math.min(shifted, resolveWallTime(zone, nextWall(cursor), nextWall));
+	return Number.isFinite(next) ? next : null;
+}
+
+function resolveWallTime(zone: string, wall: number, nextWall: (after: number) => number): number {
+	if (!Number.isFinite(wall)) return Infinity;
+	// Start with the earlier offset so a repeated time fires on its first pass.
+	const before = offsetAt(wall - DAY, zone);
+	const first = wall - before;
+	const after = offsetAt(first, zone);
+	if (before === after) return first;
+
+	const adjusted = wall - after;
+	if (offsetAt(adjusted, zone) === after) return adjusted;
+
+	// A missing wall time shifts forward. A real match just after the jump
+	// can fire sooner, so consider both even when the cursor precedes the jump.
+	const at = transition(zone, before, adjusted, first);
+	return Math.min(first, nextWall(at + after - 1) - after);
+}
+
+export const JOB_PREVIEW_LIMIT = 5;
+
+export function previewJobSchedule(schedule: JobSchedule, atMs: number) {
+	const parsed = validateJobSchedule(schedule);
+	const occurrences: string[] = [];
+	let cursor = atMs;
+	while (occurrences.length < JOB_PREVIEW_LIMIT) {
+		const next = nextOccurrence(parsed, schedule.timezone, cursor);
+		if (next === null) break;
+		occurrences.push(new Date(next).toISOString());
+		cursor = next;
+	}
+	return { evaluated_at: new Date(atMs).toISOString(), occurrences };
+}
+
+// Replicas must claim the same UTC minute even when their clocks disagree.
 export function occurrenceKey(instantMs: number): string {
 	return `${new Date(instantMs).toISOString().slice(0, 16).replaceAll(/[-:]/g, '')}Z`;
 }
