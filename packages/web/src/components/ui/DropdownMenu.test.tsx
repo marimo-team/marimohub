@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { setupUser } from '@/test/render';
+import { installMatchMedia, setupUser } from '@/test/render';
 import { MoreHorizontal } from 'lucide-react';
 import { DropdownMenu } from './DropdownMenu';
 
@@ -38,6 +38,29 @@ describe('DropdownMenu', () => {
 		await user.click(screen.getByRole('menuitem', { name: 'Download notebook file' }));
 
 		expect(onAction).toHaveBeenCalledExactlyOnceWith('download-file');
+	});
+
+	it('opens a submenu with the keyboard and dispatches only the chosen action', async () => {
+		const user = setupUser();
+		installMatchMedia();
+		const onAction = vi.fn();
+		render(
+			<DropdownMenu
+				label="Actions"
+				options={[
+					{ id: 'download', label: 'Download', submenu: [{ id: 'file', label: 'Notebook file' }] },
+				]}
+				onAction={onAction}
+			/>,
+		);
+		await user.tab();
+		await user.keyboard('{Enter}{ArrowRight}');
+		expect(await screen.findByRole('menuitem', { name: 'Notebook file' })).toHaveFocus();
+		await user.keyboard('{ArrowLeft}');
+		expect(screen.getByRole('menuitem', { name: 'Download' })).toHaveFocus();
+		await user.keyboard('{ArrowRight}{Enter}');
+		expect(onAction).toHaveBeenCalledExactlyOnceWith('file');
+		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
 	it('renders separators before grouped options', async () => {

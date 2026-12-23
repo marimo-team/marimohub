@@ -20,7 +20,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 		const { createObjectURL, revokeObjectURL } = installDownloadMocks();
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Download notebook file');
+		await chooseNotebookAction(user, 'Download', 'Notebook file');
 
 		await waitFor(() =>
 			expect(
@@ -37,7 +37,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 		const { createObjectURL } = installDownloadMocks();
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Download outputs (HTML)');
+		await chooseNotebookAction(user, 'Download', 'Outputs (HTML)');
 
 		await waitFor(() =>
 			expect(calls.some((c) => c.method === 'GET' && c.url.endsWith('/notebooks/nb-1/html'))).toBe(
@@ -54,7 +54,7 @@ describe('Project — Notebook Actions: files and sessions', () => {
 		const toastLoading = vi.spyOn(toast, 'loading');
 		await renderProject();
 
-		await chooseNotebookAction(user, 'Download workspace');
+		await chooseNotebookAction(user, 'Download', 'Workspace');
 
 		await waitFor(() =>
 			expect(

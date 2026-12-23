@@ -291,25 +291,19 @@ describe('deleted notebook tombstones', () => {
 				within(row).getByRole('button', { name: 'Historical actions for Forecast' }),
 			);
 			const menu = await screen.findByRole('menu');
-			for (const label of [
-				'View static outputs',
-				'Version history',
-				'Download notebook file',
-				'Download outputs (HTML)',
-				'Download workspace',
-			]) {
-				expect(within(menu).getByRole('menuitem', { name: label })).toBeInTheDocument();
-			}
-			for (const label of [
-				'Jobs & schedules',
-				'Rename',
-				'Duplicate',
-				'Run as app',
-				'Sync settings',
-				'Delete',
-			]) {
-				expect(within(menu).queryByRole('menuitem', { name: label })).not.toBeInTheDocument();
-			}
+			expect(
+				within(menu)
+					.getAllByRole('menuitem')
+					.map((item) => item.textContent),
+			).toEqual(['View static outputs', 'Version history', 'Download']);
+
+			await user.click(within(menu).getByRole('menuitem', { name: 'Download' }));
+			const downloads = await screen.findByRole('menu', { name: 'Download' });
+			expect(
+				within(downloads)
+					.getAllByRole('menuitem')
+					.map((item) => item.textContent),
+			).toEqual(['Notebook file', 'Outputs (HTML)', 'Workspace']);
 
 			await user.click(within(menu).getByRole('menuitem', { name: 'View static outputs' }));
 			expect(await screen.findByText('snapshot page')).toBeInTheDocument();
@@ -351,7 +345,7 @@ describe('Project — Edit notebook tags', () => {
 		const user = setupUser();
 		const calls = makeFetch({ role: 'editor', notebooks: [{ ...notebook(), tags: initial }] });
 		await renderProject();
-		await chooseNotebookAction(user, 'Edit tags');
+		await chooseNotebookAction(user, 'Notebook details', 'Edit tags');
 		const dialog = within(await screen.findByRole('dialog', { name: 'Edit notebook tags' }));
 		const tags = dialog.getByRole('textbox', { name: 'Tags' });
 		const save = dialog.getByRole('button', { name: 'Save' });

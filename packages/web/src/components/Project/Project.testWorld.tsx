@@ -250,10 +250,10 @@ export async function renderProject(route = `/projects/${PID}`) {
 
 export async function chooseNotebookAction(
 	user: ReturnType<typeof userEvent.setup>,
-	label: string,
+	...path: string[]
 ) {
 	await user.click(screen.getByRole('button', { name: /Notebook actions for/ }));
-	await user.click(await screen.findByText(label));
+	for (const name of path) await user.click(await screen.findByRole('menuitem', { name }));
 }
 
 export function installDownloadMocks() {

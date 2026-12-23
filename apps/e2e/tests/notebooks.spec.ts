@@ -22,6 +22,19 @@ test('notebook lifecycle: create, list, delete', async ({ page }) => {
 	await expect(page.getByText('No notebooks yet')).toBeVisible();
 });
 
+test('notebook submenus fit a narrow viewport', async ({ page }) => {
+	const notebook = uniqueName('nb');
+	await createAndOpenProject(page, uniqueName('proj'));
+	await createNotebook(page, notebook);
+	await page.setViewportSize({ width: 375, height: 740 });
+
+	await notebookRow(page, notebook).getByRole('button', { name: 'Notebook actions' }).click();
+	await page.getByRole('menuitem', { name: 'Notebook details' }).click();
+	await expect(page.getByRole('menu', { name: 'Notebook details' })).toBeInViewport({ ratio: 1 });
+	await page.getByRole('menuitem', { name: 'Edit tags' }).click();
+	await expect(page.getByRole('dialog', { name: 'Edit notebook tags' })).toBeVisible();
+});
+
 async function createTemplate(page: Page) {
 	const source = uniqueName('Starters');
 	const title = uniqueName('Forecast');
@@ -30,6 +43,7 @@ async function createTemplate(page: Page) {
 	const row = notebookRow(page, title);
 	const actions = row.getByRole('button', { name: 'Notebook actions' });
 	await actions.click();
+	await page.getByRole('menuitem', { name: 'Notebook details' }).click();
 	await page.getByRole('menuitem', { name: 'Mark as template' }).click();
 	const badge = row.getByText('Template', { exact: true });
 	await expect(badge).toBeVisible();
@@ -67,6 +81,7 @@ test('a template unmarked in another tab cannot be used from an open preview', a
 	const dialog = await previewTemplate(other, title);
 
 	await actions.click();
+	await page.getByRole('menuitem', { name: 'Notebook details' }).click();
 	await page.getByRole('menuitem', { name: 'Unmark as template' }).click();
 	await expect(badge).toHaveCount(0);
 	await dialog.getByRole('button', { name: 'Create', exact: true }).click();
