@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Millis } from '../../duration';
 import { BUCKET_SCAN_CONCURRENCY } from '../../constants';
 import { NotFoundError } from '../../errors';
-import { createRunId, RunId, SandboxId } from '../../ids';
+import { createNotebookId, createRunId, RunId, SandboxId } from '../../ids';
 import type { NotebookId, ProjectId } from '../../ids';
 import { paths } from '../../paths';
 import type { JobDefinition, JobRun } from '../../schema';
@@ -320,26 +320,37 @@ describe('JobRunService', () => {
 		expect(await env.bucket.head(workspace)).not.toBeNull();
 	});
 
-	it('defers cleanup if a move receipt claiming completion is unreadable', async () => {
-		const key = paths.project(pid).notebook(nid).job(job.id).run(createRunId()).events;
-		await env.bucket.put(key, 'late');
+	it('isolates an unreadable move receipt and retries its upload and orphan cleanup', async () => {
+		const run = await liveRun();
+		const files = filesFor(run);
+		vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('marker unavailable'));
+		expect(await stage(run, 'events')).toBeDefined();
+		await runs.cancel(run, ACTOR);
+		await runs.deleteMarker(run);
+		const other = paths
+			.project(pid)
+			.notebook(createNotebookId())
+			.job(job.id)
+			.run(createRunId()).events;
+		await env.bucket.put(other, 'unrelated orphan');
+		await env.bucket.put(files.events, 'late');
 		await env.bucket.put(paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
 		await env.bucket.put(paths.notebookMove(nid), JSON.stringify({ phase: 'complete' }));
 		await sweep();
-		expect(await env.bucket.head(key)).not.toBeNull();
+		expect(await env.bucket.head(other)).toBeNull();
+		expect(await env.bucket.head(files.events)).not.toBeNull();
+		expect(await markers()).toHaveLength(1);
+		await env.bucket.delete(paths.notebookMove(nid));
+		await sweep();
+		expect(await env.bucket.head(files.events)).toBeNull();
+		expect(await markers()).toHaveLength(0);
 	});
 
 	it('preserves pending and published bytes if marker removal fails', async () => {
 		const run = await liveRun();
 		const files = filesFor(run);
-		const remove = env.bucket.delete.bind(env.bucket);
-		const fault = vi.spyOn(env.bucket, 'delete').mockImplementation(async (keys) => {
-			if ([keys].flat().some((key) => key.startsWith(paths.jobCaptureUploadsPrefix)))
-				throw new Error('marker unavailable');
-			await remove(keys);
-		});
+		vi.spyOn(env.bucket, 'delete').mockRejectedValueOnce(new Error('marker unavailable'));
 		const events = await stage(run, 'events');
-		fault.mockRestore();
 		expect(events).toBeDefined();
 		const [marker] = await markers();
 		expect(await (await env.bucket.get(marker.key))?.json()).toEqual({
@@ -1308,7 +1319,8 @@ describe('JobRunService', () => {
 
 		expect(await runs.pruneJob(job, retention, now)).toBe(10);
 
-		expect(get).toHaveBeenCalledTimes(10);
+		expect(get).toHaveBeenCalledWith(paths.notebookMove(nid));
+		expect(get).toHaveBeenCalledTimes(11);
 		expect(head).toHaveBeenCalledTimes(10);
 		expect(list).toHaveBeenCalledTimes(12);
 		expect(remove).toHaveBeenCalledTimes(30);

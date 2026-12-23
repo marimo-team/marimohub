@@ -1211,9 +1211,9 @@ byte counts. Either can be absent. Capture failures leave the outcome, HTML
 and logs intact. Both files can contain source and stay out of responses,
 user metadata, logs, follow pages and public links.
 
-Finalization removes unpublished files. Moves copy only published captures,
-preserving the original project ID in their summaries. Retention and hard
-deletion remove them with the run.
+Finalization removes unpublished files. Retention and hard deletion remove
+captures with the run. Moves copy only published captures and preserve the
+original project ID in their summaries.
 
 Before each upload, `JobRunService` records only the IDs and kind under
 `_system/job-capture-uploads/`. If marker creation fails, it removes the
@@ -1221,9 +1221,13 @@ marker and skips the upload. Maintenance checks up to 100 markers per pass
 and deletes late, unpublished files. For terminal or deleted runs, a marker
 with no file expires seven days after creation. Before retiring the first
 such marker, maintenance enables a rotating scan of 100 `projects/` keys per
-pass. The scan removes late, unpublished files, deferring cleanup during
-unfinished moves. A completed move receipt stays available for replay and
-does not block cleanup.
+pass.
+
+A move can copy files and indexes before `run.json`. Marker cleanup, orphan
+scans and retention defer deletion on both sides of an unfinished move.
+Cleanup retries a missing run if the move ID changed during the read.
+Moves wait for live run pruning already underway at the source. Completed
+receipts stay available for replay and allow cleanup to resume.
 
 Read `marimohub.job-events.v1` as UTF-8 NDJSON with a final LF. Check the
 last line’s summary against kind, count, Hub run, job, notebook, attempt

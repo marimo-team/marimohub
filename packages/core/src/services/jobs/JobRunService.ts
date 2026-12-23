@@ -100,6 +100,12 @@ export interface EnqueueRunInput {
 	runId?: RunId;
 }
 
+type JobRef = Pick<JobDefinition, 'project_id' | 'notebook_id' | 'id'>;
+
+function jobRefForRun({ project_id, notebook_id, job_id }: JobRunMarker | JobRun): JobRef {
+	return { project_id, notebook_id, id: job_id };
+}
+
 export interface ActiveRun {
 	marker: JobRunMarker;
 	/** Null when the marker outlived (or preceded) its record. */
@@ -286,7 +292,7 @@ export class JobRunService {
 	}
 
 	async withJobMutation<T>(
-		job: Pick<JobDefinition, 'project_id' | 'notebook_id' | 'id'>,
+		job: JobRef,
 		work: (previousOperation?: string | null) => Promise<T>,
 	): Promise<T> {
 		const key = paths.jobOperationClaim(job.project_id, job.notebook_id, job.id);
@@ -893,7 +899,7 @@ export class JobRunService {
 	 * underneath them), so they can repair a run record a crash never wrote.
 	 */
 	async claimOccurrence(
-		job: Pick<JobDefinition, 'project_id' | 'notebook_id' | 'id'>,
+		job: JobRef,
 		occurrenceKey: string,
 		runId: RunId,
 		firedAt: string,
@@ -1070,7 +1076,10 @@ export class JobRunService {
 			const created = await putIfAbsent(this.bucket, key, bytes, {
 				httpMetadata: { contentType: 'application/x-ndjson' },
 			}).catch(() => false);
-			if (await this.reconcileCaptureUpload(upload, created ? 'confirmed' : 'unknown')) return;
+			if ((await this.captureState(files.record, kind)) !== 'pending') {
+				await this.reconcileCaptureUpload(upload, created ? 'confirmed' : 'unknown');
+				return;
+			}
 			// A failed PUT can mean a lost acknowledgement or a different winning write.
 			if (!created) {
 				const object = await this.bucket.get(key);
@@ -1094,26 +1103,43 @@ export class JobRunService {
 		return run?.capture?.[kind] ? 'published' : 'unpublished';
 	}
 
+	// A move can copy bytes and indexes before run.json. Only completed receipts are stable.
+	private async cleanupMoveId(nid: NotebookId) {
+		const record = await readNotebookMove(this.bucket, paths.notebookMove(nid));
+		if (!record) return null;
+		return record.move.phase === 'complete' ? record.move.id : undefined;
+	}
+
+	private async captureCleanupState(nid: NotebookId, record: string, kind: CaptureKind) {
+		const before = await this.cleanupMoveId(nid);
+		if (before === undefined) return 'pending';
+		const state = await this.captureState(record, kind);
+		// A run can disappear and return at the same key while the read is in flight.
+		if (state === 'unpublished' && before !== (await this.cleanupMoveId(nid))) return 'pending';
+		return state;
+	}
+
 	// A PUT can outlive the run, its finalization marker, and even its project.
 	private async reconcileCaptureUpload(
 		upload: JobCaptureUpload,
 		state: 'confirmed' | 'unknown' | 'expired',
-	): Promise<boolean> {
+	): Promise<void> {
 		const files = this.runPaths(upload);
-		const capture = await this.captureState(files.record, upload.kind);
-		if (capture === 'pending') return false;
+		const key = files[upload.kind];
+		// Observe the file before checking the move and run so a later copy cannot
+		// be mistaken for an orphan based on an earlier missing record.
+		const exists = await this.bucket.head(key);
+		const capture = await this.captureCleanupState(upload.notebook_id, files.record, upload.kind);
+		if (capture === 'pending') return;
 		if (capture === 'unpublished') {
-			const key = files[upload.kind];
-			if (state === 'confirmed' || (await this.bucket.head(key))) {
-				await this.bucket.delete(key);
-			} else {
-				if (state !== 'expired') return true;
+			if (exists) await this.bucket.delete(key);
+			else if (state === 'unknown') return;
+			else if (state === 'expired') {
 				// Absence cannot prove a failed PUT. Enable discovery before dropping the locator.
 				await putIfAbsent(this.bucket, paths.jobCaptureOrphanCursor, JSON.stringify({ after: '' }));
 			}
 		}
 		await this.bucket.delete(paths.jobCaptureUpload(upload.id));
-		return true;
 	}
 
 	private async sweepCapturePage(
@@ -1164,10 +1190,7 @@ export class JobRunService {
 			if (!ProjectId.is(pid) || !NotebookId.is(nid) || !JobId.is(jid) || !RunId.is(rid)) return;
 			const files = paths.project(pid).notebook(nid).job(jid).run(rid);
 			if (key !== files[kind]) return;
-			// Copies can precede run.json. Completed moves retain their receipt for replay.
-			const record = await readNotebookMove(this.bucket, paths.notebookMove(nid));
-			if (record && record.move.phase !== 'complete') return;
-			if ((await this.captureState(files.record, kind)) === 'unpublished')
+			if ((await this.captureCleanupState(nid, files.record, kind)) === 'unpublished')
 				await this.bucket.delete(key);
 		});
 	}
@@ -1211,10 +1234,7 @@ export class JobRunService {
 	 * Cancel every non-terminal run of a job (so a delete leaves no sandbox
 	 * behind), returning the sandbox ids the caller must destroy.
 	 */
-	cancelRunsOfJob(
-		job: Pick<JobDefinition, 'project_id' | 'notebook_id' | 'id'>,
-		by: UserId,
-	): Promise<CancelledRuns> {
+	cancelRunsOfJob(job: JobRef, by: UserId): Promise<CancelledRuns> {
 		return this.cancelRunsWhere(
 			(marker) => marker.project_id === job.project_id && marker.job_id === job.id,
 			by,
@@ -1325,14 +1345,14 @@ export class JobRunService {
 	 * pages continue until `deadline`, so by default one page is listed.
 	 */
 	async pruneJob(
-		job: Pick<JobDefinition, 'project_id' | 'notebook_id' | 'id'>,
+		job: JobRef,
 		retentionMs: number,
 		now: number = Date.now(),
 		occurrenceRetentionMs: number = retentionMs,
 		maxRecords = Infinity,
 		deadline = 0,
 	): Promise<number> {
-		if (maxRecords <= 0) return 0;
+		if (maxRecords <= 0 || (await this.cleanupMoveId(job.notebook_id)) === undefined) return 0;
 		const cutoff = now - Math.max(retentionMs, occurrenceRetentionMs);
 		const jobPaths = paths.project(job.project_id).notebook(job.notebook_id).job(job.id);
 		// An all-zero suffix excludes the cutoff millisecond in the reversed index.
@@ -1341,14 +1361,7 @@ export class JobRunService {
 			`run_${encodeTime(Math.max(0, Math.ceil(cutoff)), 10)}${'0'.repeat(16)}`,
 		);
 		if (Number.isFinite(maxRecords))
-			return this.pruneJobBatch(
-				job.project_id,
-				jobPaths,
-				cutoff,
-				cutoffRunId,
-				maxRecords,
-				deadline,
-			);
+			return this.pruneJobBatch(job, jobPaths, cutoff, cutoffRunId, maxRecords, deadline);
 		let pruned = 0;
 		for await (const run of this.iterateRuns(
 			job.project_id,
@@ -1375,7 +1388,7 @@ export class JobRunService {
 	}
 
 	private async pruneJobBatch(
-		projectId: ProjectId,
+		job: JobRef,
 		jobPaths: JobPaths,
 		cutoff: number,
 		cutoffRunId: RunId,
@@ -1400,10 +1413,8 @@ export class JobRunService {
 				try {
 					const run = await this.loadRun(files.record);
 					if (!run) {
-						if (await this.bucket.head(paths.jobRunMarker(projectId, id))) continue;
-						await this.deleteUnpublishedCaptures(files);
-						await this.bucket.delete(paths.project(projectId).runIndex(id));
-						await this.bucket.delete(item.key);
+						if (await this.bucket.head(paths.jobRunMarker(job.project_id, id))) continue;
+						await this.pruneMissingRun(job, id);
 						continue;
 					}
 					if (await this.pruneRun(run, cutoff, jobPaths, item.key)) pruned++;
@@ -1463,25 +1474,41 @@ export class JobRunService {
 		)
 			return false;
 		if (await this.bucket.head(paths.jobRunMarker(run.project_id, run.run_id))) return false;
-		const files = jobPaths.run(run.run_id);
-		// A partial delete must leave the run discoverable for the next sweep.
-		await deleteByPrefix(this.bucket, files.base, run.live ? [files.record] : []);
-		// Keep the job index until project cleanup succeeds so bounded pruning can retry.
-		await this.bucket.delete(paths.project(run.project_id).runIndex(run.run_id));
-		await this.bucket.delete(indexKey);
+		const remove = async () => {
+			const files = jobPaths.run(run.run_id);
+			// A partial delete must leave the run discoverable for the next sweep.
+			await deleteByPrefix(this.bucket, files.base, run.live ? [files.record] : []);
+			// Keep the job index until project cleanup succeeds so bounded pruning can retry.
+			await this.bucket.delete(paths.project(run.project_id).runIndex(run.run_id));
+			await this.bucket.delete(indexKey);
+			return true;
+		};
+		if (!run.live) return remove();
+		// A move starting after the retention scan drains source mutations before copying.
+		return this.withJobMutation(jobRefForRun(run), async () => {
+			if ((await this.cleanupMoveId(run.notebook_id)) === undefined) return false;
+			return remove();
+		});
+	}
+
+	private async pruneMissingRun(job: JobRef, id: RunId): Promise<boolean> {
+		const before = await this.cleanupMoveId(job.notebook_id);
+		if (before === undefined) return false;
+		if (await this.runExists(job.project_id, job.notebook_id, job.id, id)) return false;
+		if (before !== (await this.cleanupMoveId(job.notebook_id))) return false;
+		const jobPaths = paths.project(job.project_id).notebook(job.notebook_id).job(job.id);
+		await this.deleteUnpublishedCaptures(jobPaths.run(id));
+		await this.bucket.delete(paths.project(job.project_id).runIndex(id));
+		await this.bucket.delete(jobPaths.runIndex(id));
 		return true;
 	}
 
-	async pruneDanglingMarker(marker: JobRunMarker): Promise<void> {
-		const index = paths
-			.project(marker.project_id)
-			.notebook(marker.notebook_id)
-			.job(marker.job_id)
-			.runIndex(marker.run_id);
-		await this.deleteUnpublishedCaptures(this.runPaths(marker));
-		await this.bucket.delete(paths.project(marker.project_id).runIndex(marker.run_id));
-		await this.bucket.delete(index);
+	async pruneDanglingMarker(marker: JobRunMarker): Promise<boolean> {
+		if (!(await this.bucket.head(paths.jobRunMarker(marker.project_id, marker.run_id))))
+			return false;
+		if (!(await this.pruneMissingRun(jobRefForRun(marker), marker.run_id))) return false;
 		await this.deleteMarker(marker);
+		return true;
 	}
 
 	/**
@@ -1494,14 +1521,7 @@ export class JobRunService {
 			const stale = !run && now - Date.parse(marker.created_at) > DANGLING_MARKER_GRACE_MS;
 			if (!stale) continue;
 			try {
-				// An unreadable record still needs its sandbox ownership marker.
-				if (
-					await this.runExists(marker.project_id, marker.notebook_id, marker.job_id, marker.run_id)
-				) {
-					continue;
-				}
-				await this.pruneDanglingMarker(marker);
-				pruned++;
+				if (await this.pruneDanglingMarker(marker)) pruned++;
 			} catch (err) {
 				logOperationalError(
 					'job_run_marker_prune_failed',
