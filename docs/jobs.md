@@ -33,7 +33,8 @@ Editors can start runs with `notebook.write` alone.
 
 Shared history shows run and source IDs, status, who started the run,
 timestamps, tags, metadata, and completed parameters. Only editors and the
-person who started the run can see active parameters, diagnostics, or output.
+person who started the run can see active parameters, the sanitized failure
+message, or rendered output.
 Tags filter history and never grant access.
 
 The hub checks current project and notebook access on every request.
@@ -276,10 +277,10 @@ for the intended notebooks before using this configuration in production.
 | Stop a run                        | Own runs, with current access     | Yes                          |
 | Read raw logs                     | No                                | Yes                          |
 
-Only callers with `project.read` can see notebook source in live or stored
-output. With app access alone, people can see rendered results, including
-charts, without code, console messages, or tracebacks. The hub withholds
-exports it cannot safely render.
+Unfiltered live and stored output requires both source access (`project.read`)
+and log access (`notebook.write`). Viewers and app users see rendered results,
+including charts, without code, console messages, or tracebacks, even on runs
+they started. The hub withholds exports it cannot safely filter.
 
 Keep secrets out of displayed results. Raw logs may contain environment
 values and tracebacks.
@@ -309,7 +310,7 @@ See [MCP jobs](./mcp.md#run-and-schedule-jobs) for inputs and examples.
 ## API
 
 The paths below are relative to `/api/v1/projects/{pid}/notebooks/{nid}/jobs`.
-HTML and logs return raw content on success. Other responses use the standard envelope.
+HTML and logs return `text/html` and `text/plain` on success. Other responses use the standard envelope.
 Job creation and manual triggers accept an `Idempotency-Key`.
 
 | Method   | Path                       | Notes                                                    |

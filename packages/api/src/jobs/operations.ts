@@ -272,18 +272,25 @@ export async function loadReadableRun(
 ) {
 	const target = await loadAuthorizedJob(deps, user, pid, nid, jid);
 	const run = await loadJobRun(deps, target.job, rid);
-	if (!(await getJobCapabilities(deps, target, target.job, run)).canReadHtml)
-		throw new NotFoundError('Run output not found');
-	return { target, run };
+	const capabilities = await getJobCapabilities(deps, target, target.job, run);
+	if (!capabilities.canReadHtml) throw new NotFoundError('Run output not found');
+	return { target, run, capabilities };
 }
 
-export async function recheckReadableRun(
-	deps: ApiDeps,
-	user: AuthenticatedPrincipal,
-	...ids: RunIds
-) {
+export async function loadRunView(deps: ApiDeps, user: AuthenticatedPrincipal, ...ids: RunIds) {
+	const { target, run, capabilities } = await loadReadableRun(deps, user, ...ids);
+	// Unfiltered exports and live events can contain both code and diagnostics.
+	const unfiltered =
+		capabilities.canReadLogs &&
+		(await authorizationService(deps).authorize(user, 'project.read', jobResource(target))).allowed;
+	return { user, run, unfiltered };
+}
+
+export type RunViewAccess = Awaited<ReturnType<typeof loadRunView>>;
+
+export async function recheckRunView(deps: ApiDeps, user: AuthenticatedPrincipal, ...ids: RunIds) {
 	if (await delegatedPrincipalFailure(deps, user)) throw new NotFoundError('Run not found');
-	return loadReadableRun(withRequestMemo(deps), user, ...ids);
+	return loadRunView(withRequestMemo(deps), user, ...ids);
 }
 
 function jobResource(target: AuthorizedNotebook) {
@@ -292,15 +299,6 @@ function jobResource(target: AuthorizedNotebook) {
 		project: target.project,
 		notebookLabels: target.notebook.security_labels ?? null,
 	};
-}
-
-export async function canReadRunSource(deps: ApiDeps, target: AuthorizedNotebook) {
-	const decision = await authorizationService(deps).authorize(
-		target.user,
-		'project.read',
-		jobResource(target),
-	);
-	return decision.allowed;
 }
 
 export async function getJobCapabilities(

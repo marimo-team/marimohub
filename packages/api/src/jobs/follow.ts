@@ -30,8 +30,8 @@ import type {
 import { HostProblemError, sseResponse } from '@marimo-hub/host-protocol';
 import type { ApiDeps, HonoEnv } from '../context';
 import { fail, principalDeadline, resolvePublicBaseUrlFor } from '../shared';
-import type { AuthorizedNotebook } from './operations';
-import { canReadRunSource, recheckReadableRun, requireJobs } from './operations';
+import type { RunViewAccess } from './operations';
+import { recheckRunView, requireJobs } from './operations';
 
 export const RUN_FOLLOW_PATH = '/api/run-follow/v1';
 
@@ -55,14 +55,11 @@ function connectFollower(deps: ApiDeps, run: JobRun, deadline: number) {
 
 export async function runFollowView(
 	deps: ApiDeps,
-	target: AuthorizedNotebook,
-	run: JobRun,
+	{ user, run, unfiltered }: RunViewAccess,
 	request: Request,
 ): Promise<{ html: string; expires_at: string } | null> {
 	const secret = requireJobs(deps).liveRuns?.signingSecret;
 	if (!secret) return null;
-	const { user } = target;
-	const includeSource = await canReadRunSource(deps, target);
 	const connection = connectFollower(
 		deps,
 		run,
@@ -72,7 +69,7 @@ export async function runFollowView(
 	const { sandbox, expiresAt } = connection;
 	const claims = {
 		principal: user,
-		includeSource,
+		includeSource: unfiltered,
 		projectId: run.project_id,
 		notebookId: run.notebook_id,
 		jobId: run.job_id,
@@ -83,7 +80,7 @@ export async function runFollowView(
 	const html = await readRunFollowShell(sandbox, connection.run, {
 		url: `${resolvePublicBaseUrlFor(request, deps.sandbox.appBaseUrl)}${RUN_FOLLOW_PATH}`,
 		token,
-		includeSource,
+		includeSource: unfiltered,
 	});
 	if (html === undefined || Date.now() >= expiresAt) return null;
 	// A sandbox read can outlast both a permission change and the run itself.
@@ -101,7 +98,7 @@ async function authorizeFollower(
 	deps: ApiDeps,
 	claims: Omit<RunFollowTokenClaims, 'audience'>,
 ): Promise<JobRun> {
-	const { target, run } = await recheckReadableRun(
+	const { run, unfiltered } = await recheckRunView(
 		deps,
 		claims.principal,
 		claims.projectId,
@@ -109,8 +106,7 @@ async function authorizeFollower(
 		claims.jobId,
 		claims.runId,
 	);
-	if (claims.includeSource && !(await canReadRunSource(deps, target)))
-		throw new NotFoundError('Run not found');
+	if (claims.includeSource && !unfiltered) throw new NotFoundError('Run not found');
 	return run;
 }
 
