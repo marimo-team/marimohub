@@ -443,14 +443,15 @@ describe('JobFormDialog', () => {
 		);
 	});
 
-	it('preserves typed edits and the original version when the parent refreshes the job', async () => {
-		const saved = job({ schedule: { cron: '5 * * * *', timezone: 'UTC' } });
+	it('preserves schedule and input edits against the original version on refresh', async () => {
+		const saved = job({ ...typedDefaults, schedule: { cron: '5 * * * *', timezone: 'UTC' } });
 		const patch = vi.fn(() => jsonOk(saved));
 		const calls = makeFetch({ patch });
 		const user = setupUser();
 		const { rerender, onClose, onSaved } = renderDialog(saved);
 		const name = await screen.findByLabelText('Name');
 		await user.type(name, ' draft');
+		await user.selectOptions(screen.getByLabelText('publish'), 'true');
 		const minute = screen.getByLabelText('Minute past hour');
 		expect(minute).toHaveValue('05');
 		await user.selectOptions(minute, '07');
@@ -468,11 +469,13 @@ describe('JobFormDialog', () => {
 			/>,
 		);
 		expect(name).toHaveValue('Existing draft');
+		expect(screen.getByLabelText('publish')).toHaveValue('true');
 		expect(screen.getByLabelText('Minute past hour')).toHaveValue('07');
 		await user.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(patch).toHaveBeenCalledWith(saved.updated_at));
 		expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({
 			name: 'Existing draft',
+			parameters: { ...saved.parameters, publish: 'true' },
 			schedule: { cron: '7 * * * *', timezone: 'UTC' },
 		});
 	});
