@@ -29,12 +29,14 @@ import type {
 } from '@marimo-hub/core';
 import type { z } from 'zod';
 import type { ApiDeps, JobsConfig } from '../context';
+import { withRequestMemo } from '../requestMemo';
 import { idempotentOperation } from '../idempotency';
 import { appendAudit } from '../log';
 import { decodeCursor, DEFAULT_PAGE_SIZE, encodeCursor, MAX_PAGE_SIZE } from '../pagination';
 import {
 	authorizationService,
 	assertProjectRole,
+	delegatedPrincipalFailure,
 	loadAuthorizedNotebookMeta,
 	loadSessionProject,
 } from '../shared';
@@ -261,20 +263,44 @@ export async function loadJobRun(deps: ApiDeps, job: JobDefinition, rid: RunId) 
 	return run;
 }
 
-/** A run whose rendered output the user may read. Anything else is a 404. */
+type RunIds = [pid: ProjectId, nid: NotebookId, jid: JobId, rid: RunId];
+
 export async function loadReadableRun(
 	deps: ApiDeps,
 	user: AuthenticatedPrincipal,
-	pid: ProjectId,
-	nid: NotebookId,
-	jid: JobId,
-	rid: RunId,
+	...[pid, nid, jid, rid]: RunIds
 ) {
 	const target = await loadAuthorizedJob(deps, user, pid, nid, jid);
 	const run = await loadJobRun(deps, target.job, rid);
 	if (!(await getJobCapabilities(deps, target, target.job, run)).canReadHtml)
 		throw new NotFoundError('Run output not found');
 	return { target, run };
+}
+
+export async function recheckReadableRun(
+	deps: ApiDeps,
+	user: AuthenticatedPrincipal,
+	...ids: RunIds
+) {
+	if (await delegatedPrincipalFailure(deps, user)) throw new NotFoundError('Run not found');
+	return loadReadableRun(withRequestMemo(deps), user, ...ids);
+}
+
+function jobResource(target: AuthorizedNotebook) {
+	return {
+		kind: 'project' as const,
+		project: target.project,
+		notebookLabels: target.notebook.security_labels ?? null,
+	};
+}
+
+export async function canReadRunSource(deps: ApiDeps, target: AuthorizedNotebook) {
+	const decision = await authorizationService(deps).authorize(
+		target.user,
+		'project.read',
+		jobResource(target),
+	);
+	return decision.allowed;
 }
 
 export async function getJobCapabilities(
@@ -284,11 +310,7 @@ export async function getJobCapabilities(
 	run?: JobRun,
 ): Promise<JobCapabilities> {
 	const authz = authorizationService(deps);
-	const resource = {
-		kind: 'project' as const,
-		project: target.project,
-		notebookLabels: target.notebook.security_labels ?? null,
-	};
+	const resource = jobResource(target);
 	const editor = await authz.authorize(target.user, 'notebook.write', resource);
 	const trigger = await authz.authorize(target.user, 'job.trigger', resource);
 	return jobCapabilities({

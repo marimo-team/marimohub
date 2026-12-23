@@ -2,7 +2,13 @@ import { createRunId, RunId, JobId } from '@marimo-hub/core/ids';
 import type { NotebookId } from '@marimo-hub/core/ids';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createServices, paths, SandboxId } from '@marimo-hub/core';
+import {
+	composeAuthenticators,
+	expandTokenGrantPreset,
+	createServices,
+	paths,
+	SandboxId,
+} from '@marimo-hub/core';
 import type {
 	AuthorizationAction,
 	JobRun,
@@ -738,6 +744,108 @@ describe('Job routes', () => {
 		expect(await services.jobRuns.listActive()).toEqual([]);
 	});
 
+	async function withPat(actions: AuthorizationAction[] | '*') {
+		const issued = await services.tokens.create(
+			{ name: 'jobs', grant: { actions, projects: [pid] } },
+			ACTOR,
+		);
+		const pat = createTestApi({
+			bucket,
+			deps: {
+				authenticator: composeAuthenticators(services.tokens, { authenticate: async () => null }),
+			},
+		});
+		return (method: string, path: string) =>
+			pat.request(method, path, undefined, { Authorization: `Bearer ${issued.token}` });
+	}
+
+	it('leaves a queued run unchanged when its owner uses a read-preset PAT', async () => {
+		const job = await createJob();
+		const url = `${base()}/${job.id}/runs`;
+		const queued = await expectOk(await request('POST', url), 'jobs.runs.trigger', 201);
+		const rid = RunId.parse(queued.run_id);
+		const read = () => services.jobRuns.getRun(pid, nid, job.id, rid);
+		const before = await read();
+		const reader = await withPat(expandTokenGrantPreset('read'));
+		await expectOk(await reader('GET', `${url}/${rid}`));
+		await expectError(await reader('POST', `${url}/${rid}/cancel`), 403);
+		expect(await read()).toEqual(before);
+		await expectOk(await as(EDITOR)('POST', `${url}/${rid}/cancel`));
+		expect((await read()).status).toBe('cancelled');
+	});
+
+	it.each(['ordinary', 'live'])(
+		'serves only rendered %s exports to output-only consumers',
+		async (kind) => {
+			const actor = uid('app-user');
+			await services.projects.addMember(pid, { user_id: actor }, 'app-user', ACTOR);
+			const job = await createJob({ name: 'report', consumer_execution: true });
+			const consumer = kind === 'ordinary' ? as(actor) : await withPat(['app.read', 'job.trigger']);
+			const url = `${base()}/${job.id}/runs`;
+			const queued = await expectOk(await consumer('POST', url), 'jobs.runs.trigger', 201);
+			const run = await services.jobRuns.getRun(pid, nid, job.id, RunId.parse(queued.run_id));
+			const provisioned = await services.jobRuns.transition(run, 'provision', () => ({
+				sandbox_id: SandboxId.parse('sb-0123456789abcdef'),
+			}));
+			const running = await services.jobRuns.transition(provisioned.run, 'start', () =>
+				kind === 'live' ? { live: { workdir: '/workspace' } } : {},
+			);
+			const hidden = `private-${kind}`;
+			const html = `<script type="module" src="https://example.org/assets/index.js"></script>
+			<script>window.__MARIMO_EXPORT_CONTEXT__={notebookCode:"${hidden}-export"}</script>
+			<script>Object.defineProperty(window,"__MARIMO_MOUNT_CONFIG__",{value:Object.freeze(${JSON.stringify(
+				{
+					version: '0.26.0',
+					notebook: {
+						version: '1',
+						cells: [{ id: 'c1', code: hidden, name: hidden, code_hash: hidden }],
+					},
+					session: {
+						version: '1',
+						cells: [
+							{
+								id: 'c1',
+								code_hash: hidden,
+								console: [{ text: hidden }],
+								outputs: [
+									{ type: 'data', data: { 'text/html': '<b>42</b>' }, code: hidden },
+									{ type: 'error', traceback: hidden },
+								],
+							},
+						],
+					},
+				},
+			)})})</script><marimo-code hidden>${hidden}-encoded</marimo-code>`;
+			const output = await services.jobRuns.putOutputs(running.run, { html });
+			await services.jobRuns.transition(running.run, 'succeed', () => ({ output }));
+			const path = `${url}/${queued.run_id}/html`;
+			const response = await consumer('GET', path);
+			expect(response.status).toBe(200);
+			expect(response.headers.get('content-security-policy')).toBe('sandbox allow-scripts');
+			const rendered = await response.text();
+			expect(rendered).not.toContain(hidden);
+			expect(rendered).toContain('42');
+			expect(rendered).toContain('"metadata":{"marimo_version":"0.26.0"');
+			expect(rendered).toContain('"console":[]');
+			expect(rendered).toContain('"showAppCode":false');
+			expect(await (await as(EDITOR)('GET', path)).text()).toBe(html);
+		},
+	);
+
+	it('rechecks source permission after reading a stored export', async () => {
+		const job = await createJob({ name: 'report', consumer_execution: true });
+		const url = `${base()}/${job.id}/runs`;
+		const who = createTestApi({ bucket, userId: VIEWER });
+		const run = await expectOk(await who.request('POST', url), 'jobs.runs.trigger', 201);
+		vi.spyOn(who.deps.services.jobRuns, 'readHtml').mockImplementationOnce(async () => {
+			await services.projects.updateMemberRole(pid, VIEWER, 'app-user', ACTOR);
+			return '<html>private-export</html>';
+		});
+		const response = await who.request('GET', `${url}/${run.run_id}/html`);
+		expect(response.status).toBe(404);
+		expect(await response.text()).not.toContain('private-export');
+	});
+
 	it('serves run output raw and logs to editors, enveloped 404 when absent', async () => {
 		const job = await createJob();
 		const queued = await expectOk(
@@ -758,6 +866,8 @@ describe('Job routes', () => {
 		expect(html.headers.get('content-security-policy')).toBe('sandbox allow-scripts');
 		expect(html.headers.get('x-marimohub-run-id')).toBe(queued.run_id);
 		expect(await html.text()).toBe('<html>out</html>');
+		const outputOnly = await withPat(['app.read']);
+		await expectError(await outputOnly('GET', `${runPath}/html`), 404, 'NO_RUN_OUTPUT');
 
 		const viewerHtml = await as(VIEWER)('GET', `${runPath}/html`);
 		expect(viewerHtml.status).toBe(404);

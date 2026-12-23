@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ProjectId, NotebookId, JobId, RunId } from '../../ids';
+import { fromBase64Url } from '../../internal/base64url';
 import { describe, expect, it } from 'vitest';
 import type { AuthenticatedPrincipal } from '../../ports/auth';
 import type { SandboxInstance, SandboxProvider } from '../../ports/sandbox';
@@ -31,6 +32,7 @@ const PRINCIPAL = {
 
 const CLAIMS = {
 	principal: PRINCIPAL,
+	includeSource: false,
 	projectId: ProjectId.create(),
 	notebookId: NotebookId.create(),
 	jobId: JobId.create(),
@@ -170,9 +172,30 @@ describe('run follow tokens', () => {
 			atob(token.slice('mhub_follow_'.length).replaceAll('-', '+').replaceAll('_', '/')),
 		).not.toContain('follower@example.com');
 		expect(await verifyRunFollowToken(token, 'secret', 1_000)).toMatchObject({
+			audience: 'marimohub:run-follow:v2',
+			includeSource: false,
 			runId: CLAIMS.runId,
 			principal: { email: 'follower@example.com' },
 		});
+	});
+
+	it('prevents a v1 replica with the same secret from opening an output-only token', async () => {
+		const token = await signRunFollowToken(CLAIMS, 'secret');
+		const bytes = fromBase64Url(token.slice('mhub_follow_'.length));
+		const legacyAudience = 'marimohub:run-follow:v1';
+		const encoder = new TextEncoder();
+		const digest = await crypto.subtle.digest(
+			'SHA-256',
+			encoder.encode(`${legacyAudience}:secret`),
+		);
+		const key = await crypto.subtle.importKey('raw', digest, 'AES-GCM', false, ['decrypt']);
+		await expect(
+			crypto.subtle.decrypt(
+				{ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: encoder.encode(legacyAudience) },
+				key,
+				bytes.slice(12),
+			),
+		).rejects.toMatchObject({ name: 'OperationError' });
 	});
 
 	it('rejects expired, tampered, foreign-secret, and malformed tokens', async () => {
