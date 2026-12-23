@@ -128,16 +128,29 @@ MARIMO_INTEGRATION_PYTHON="$PWD/.context/marimo-test/bin/python" \
 
 ## Live job run integration tests
 
-These tests run and follow notebooks with the live job runner. They need a marimo
-release that serves the host protocol:
+Set `MARIMO_HOST_INTEGRATION_PYTHON` to run this optional suite. Use a marimo
+release that emits `analysis` events. To test export fallback, also point
+`MARIMO_LEGACY_INTEGRATION_PYTHON` at a release without the host protocol.
 
 ```bash
 MARIMO_HOST_INTEGRATION_PYTHON="/path/to/python-with-host-protocol-marimo" \
   pnpm --filter @marimo-hub/core test src/services/jobs/liveRunner.integration.test.ts
 ```
 
-For the export fallback, point `MARIMO_LEGACY_INTEGRATION_PYTHON` at an interpreter
-with a pre-host-protocol marimo release. The default test run skips this suite.
+After a live run, the suite checks two private files in `__marimo__/`.
+Keep both out of logs and shared fixtures. They can contain source and outputs.
+
+- `.job_events.ndjson` records host events without requiring a viewer. Read in
+  `seq` order. IDs may repeat across reconnects.
+- `.job_snapshot.ndjson` captures final state through `ready`, including cell failures.
+
+Check the final summary for `complete`, `incomplete` or `truncated`. Treat missing
+files or summaries as unavailable. Export-only runs skip capture, and live runs
+can skip publication to leave time for shutdown.
+
+`liveCapture.test.ts` checks exact byte boundaries without a host. Each file
+has a separate 16 MiB budget and each SSE frame is limited to 8 MiB. A real
+host can disconnect or time out before the snapshot reaches its limit.
 
 ## Thumbnail and app security tests
 
