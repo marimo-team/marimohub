@@ -2168,8 +2168,7 @@ describe('SandboxProvisioner', () => {
 
 			// No asset-url arg unless configured.
 			expect(calls.startProcess[0].cmd).not.toContain('--asset-url');
-			// Binds all interfaces so the external ingress can reach the kernel.
-			expect(calls.startProcess[0].cmd).toContain('--host 0.0.0.0');
+			expect(calls.startProcess[0].cmd).toContain("--host '' --port");
 		});
 
 		it.each([false, true])(

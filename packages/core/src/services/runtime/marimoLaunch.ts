@@ -26,7 +26,7 @@ export interface MarimoLaunchParams extends RuntimeContributions {
 	skipPyprojectSetup?: boolean;
 	notebookFile: string;
 	port: number;
-	/** Bind 0.0.0.0 so the external ingress can reach the kernel. */
+	/** Empty binds IPv4 and IPv6, so ingress can reach the kernel on IPv6-only clusters. */
 	host: string;
 	/** Launch mode; picks the subcommand in `LAUNCH_MODES`. Default `edit`. */
 	mode?: MarimoLaunchMode;
@@ -88,7 +88,7 @@ const commonFlags = ({
 		tokenPasswordFile !== undefined
 			? `--token --token-password-file ${shellQuote(tokenPasswordFile)}`
 			: '--no-token';
-	return `--headless ${tokenArg} --host ${host} --port ${port}${assetUrlArg}${baseUrlArg}${originArg}`;
+	return `--headless ${tokenArg} --host ${shellQuote(host)} --port ${port}${assetUrlArg}${baseUrlArg}${originArg}`;
 };
 
 interface ModeLaunch {

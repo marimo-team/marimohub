@@ -1887,7 +1887,7 @@ export class SandboxProvisioner {
 						),
 					notebookFile: options.entryNotebook ?? DEFAULT_LOCAL_ENTRY_NOTEBOOK,
 					port: MARIMO_PORT,
-					host: '0.0.0.0',
+					host: '',
 					mode: options.launchMode,
 					jobRunner: options.jobRunner,
 					assetUrl: options.assetUrl,

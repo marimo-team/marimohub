@@ -171,12 +171,17 @@ describe('buildMarimoLaunch', () => {
 		expect(start).toContain('--convert');
 	});
 
+	it('passes an empty host as its own argument so marimo binds every address family', () => {
+		const { start } = buildMarimoLaunch({ ...BASE, host: '' });
+		expect(start).toContain("--host '' --port 2718");
+	});
+
 	it('app drops --convert but keeps host/port/asset-url/base-url', () => {
 		const { start } = buildMarimoLaunch({ ...BASE, mode: 'app' });
 		expect(start).toContain('marimo --quiet run');
 		expect(start).not.toContain('--convert');
 		expect(start).toContain(
-			"--headless --token --token-password-file '/tmp/.marimohub-kernel-token' --host 0.0.0.0 --port 2718",
+			"--headless --token --token-password-file '/tmp/.marimohub-kernel-token' --host '0.0.0.0' --port 2718",
 		);
 		// A hidden-but-real option on `marimo run` — the CDN fast path applies to apps.
 		expect(start).toContain("--asset-url='https://cdn.example.com/assets'");
